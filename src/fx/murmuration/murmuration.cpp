@@ -106,6 +106,8 @@ void Murmuration::reset() noexcept {
 	hits_ = 0;
 	mix_.reset();
 	distance_ = {};
+	motion_ = {};
+	motionOn_ = false;
 	agitation_ = 0.0f;
 	feedback_ = 0.0;
 	mixPower_ = 0.0;
@@ -201,6 +203,7 @@ void Murmuration::startGrain(int bird) noexcept {
 	const PanGains pan = panGains(b.pos[0], target_.wingspan);
 	g.gainL = pan.left;
 	g.gainR = pan.right;
+	g.x = b.pos[0];
 	g.ratio = pitchRatio(b.pos[1], target_.altitude, target_.steps);
 	const double seconds = grainSeconds(target_.grainSize);
 	g.length = std::max(2, static_cast<int>(std::lround(seconds * sampleRate_)));
@@ -418,6 +421,58 @@ void Murmuration::tick() noexcept {
 	measureAgitation();
 }
 
+void Murmuration::advanceMotion() noexcept {
+	// ONE TICK OF EVERY BIRD'S MOTION: each LFO moves on at its own rate, and what it does at the tick's end is worked out
+	// once — the samples between glide to it. At amount 0 nothing is done at all.
+	const MotionAt at = decodeMotion(target_.motion);
+	motionOn_ = at.amount > 0.0f;
+	motionZone_ = at.zone;
+	if (!motionOn_) {
+		return;
+	}
+	const double hz = std::exp2(std::clamp(static_cast<double>(target_.motionRate), kMotionRateLog2Min, kMotionRateLog2Max));
+	const double tickSeconds = static_cast<double>(kTickSamples) / sampleRate_;
+	for (int k = 0; k < birdCount_; ++k) {
+		MotionState& m = motion_[static_cast<size_t>(k)];
+		const BirdMotion bm = birdMotion(k, at.amount);
+		const double f = hz * bm.rate;
+		m.phase += f * tickSeconds;
+		m.phase -= std::floor(m.phase);
+		const double sv = std::sin(6.283185307179586 * (m.phase + bm.phase));
+		m.from = m.to;
+		m.to = motionEffect(at.zone, sv, static_cast<double>(at.amount) * bm.depth);
+		// VIBRATO'S SWING: a head rocking by A samples at f Hz moves at up to 2πfA samples a second, a pitch of
+		// 1 ± 2πfA/sr — so ±kVibratoSemitones asks A = (2^(V/12) - 1)·sr / (2πf).
+		m.lagScale = (std::exp2(kVibratoSemitones / 12.0) - 1.0) * sampleRate_ / (6.283185307179586 * std::max(f, 0.01));
+		// GLINT: the bird's distance amount pushed further, so its filter's step and gain at the tick's end.
+		const double far = std::min(1.0, distanceAmount(birds_[static_cast<size_t>(k)].pos[2], target_.distance) + m.to.glint);
+		m.distFrom = m.distTo;
+		m.gainFrom = m.gainTo;
+		m.distTo = distanceStep(far, sampleRate_);
+		m.gainTo = distanceGain(far);
+	}
+}
+
+Murmuration::MotionNow Murmuration::motionNow(int bird) const noexcept {
+	MotionNow now;
+	if (!motionOn_) {
+		return now;
+	}
+	const MotionState& m = motion_[static_cast<size_t>(bird)];
+	// WHERE IN THE TICK THIS SAMPLE IS: the tick ran at its first sample, so the glide reaches `to` at its last.
+	const double u = static_cast<double>(sampleCount_ % static_cast<uint64_t>(kTickSamples) + 1) / kTickSamples;
+	const auto glide = [u](double a, double b) { return a + (b - a) * u; };
+	now.amp = glide(m.from.amp, m.to.amp);
+	now.lag = glide(m.from.lagCycles, m.to.lagCycles) * m.lagScale;
+	now.pan = glide(m.from.pan, m.to.pan);
+	if (motionZone_ == MotionZone::Glint) {
+		now.glint = true;
+		now.distStep = glide(m.distFrom, m.distTo);
+		now.distGain = glide(m.gainFrom, m.gainTo);
+	}
+	return now;
+}
+
 void Murmuration::measureAgitation() noexcept {
 	// HOW UNSETTLED THE FLOCK IS — the birds' RMS distance from home — which is what Linger's feedback follows.
 	double sum = 0.0;
@@ -459,6 +514,7 @@ void Murmuration::processFrames(float* left, float* right, int frames, bool mono
 		// THE FLOCK MOVES ON THE FIXED GRID — and the written power's history takes its entry for this tick.
 		if (sampleCount_ % static_cast<uint64_t>(kTickSamples) == 0) {
 			tick();
+			advanceMotion();
 			// THE MAKE-UP'S MEASURE: this tick's returned energy against the energy written one pass before it. A tick
 			// with too little of either says nothing and leaves the estimate where it was.
 			const size_t back = std::min(writtenHistory_.size() - 1, loopLength_ / static_cast<size_t>(kTickSamples));
@@ -596,8 +652,9 @@ void Murmuration::processFrames(float* left, float* right, int frames, bool mono
 			for (int k = 0; k < birdCount_; ++k) {
 				Tap& t = taps_[static_cast<size_t>(k)];
 				const Bird& b = birds_[static_cast<size_t>(k)];
+				const MotionNow mo = motionNow(k);
 				const double lagTarget = tapDelaySeconds(b.pos[2], target_.depth) * sampleRate_;
-				const PanGains pan = panGains(b.pos[0], target_.wingspan);
+				const PanGains pan = panGains(b.pos[0] + static_cast<float>(mo.pan), target_.wingspan);
 				t.lag += (lagTarget - t.lag) * tapGlide_;
 				t.gainL += (pan.left - t.gainL) * tapGlide_;
 				t.gainR += (pan.right - t.gainR) * tapGlide_;
@@ -620,17 +677,22 @@ void Murmuration::processFrames(float* left, float* right, int frames, bool mono
 				if (std::fabs(t.distStep - distanceStep(far, sampleRate_)) < 1.0e-9) {
 					t.distStep = distanceStep(far, sampleRate_);
 				}
+				// MOTION on the tap: its read head rocked (Vibrato), its filter swept (Glint), its level moved (Tremolo,
+				// Flutter) — what is heard; the loop takes the plain read.
+				const double readLag = t.lag + mo.lag;
+				const double step = mo.glint ? mo.distStep : t.distStep;
+				const double gain = (mo.glint ? mo.distGain : t.distGain) * mo.amp;
 				DistanceState& d = distance_[static_cast<size_t>(k)];
-				const double xlRead = readAt(bufL_, t.lag);
-				d.l = t.distStep >= 1.0 ? xlRead : d.l + (xlRead - d.l) * t.distStep; // step 1 IS the read, exactly
-				wetL += t.gainL * t.distGain * d.l;
+				const double xlRead = readAt(bufL_, readLag);
+				d.l = step >= 1.0 ? xlRead : d.l + (xlRead - d.l) * step; // step 1 IS the read, exactly
+				wetL += t.gainL * gain * d.l;
 				loopWetL += xlRead;
 				plainMix += xlRead;
 				readsPower += xlRead * xlRead;
 				if (!mono) {
-					const double xr2 = readAt(bufR_, t.lag);
-					d.r = t.distStep >= 1.0 ? xr2 : d.r + (xr2 - d.r) * t.distStep;
-					wetR += t.gainR * t.distGain * d.r;
+					const double xr2 = readAt(bufR_, readLag);
+					d.r = step >= 1.0 ? xr2 : d.r + (xr2 - d.r) * step;
+					wetR += t.gainR * gain * d.r;
 					loopWetR += xr2;
 				}
 			}
@@ -652,22 +714,29 @@ void Murmuration::processFrames(float* left, float* right, int frames, bool mono
 				if (g.phase >= g.length) {
 					startGrain(k);
 				}
-				const double lag = g.reversed ? g.startLag + (1.0 + g.ratio) * static_cast<double>(g.phase)
-				                              : g.startLag - (g.ratio - 1.0) * static_cast<double>(g.phase);
+				const MotionNow mo = motionNow(k);
+				const double lag = (g.reversed ? g.startLag + (1.0 + g.ratio) * static_cast<double>(g.phase)
+				                               : g.startLag - (g.ratio - 1.0) * static_cast<double>(g.phase)) +
+				                   mo.lag;
 				const double w = grainEnvelope(static_cast<double>(g.phase) / static_cast<double>(g.length), target_.envelope);
 				windows += w;
 				// DISTANCE: the bird's read through its own one-pole, at its own gain (both exactly 1 at home).
+				// MOTION on the grain: Swirl moves its pan, Glint its filter, Tremolo and Flutter its level.
+				const PanGains swirled = mo.pan != 0.0 ? panGains(g.x + static_cast<float>(mo.pan), target_.wingspan)
+				                                       : PanGains { g.gainL, g.gainR };
+				const double step = mo.glint ? mo.distStep : g.distStep;
+				const double gain = (mo.glint ? mo.distGain : g.distGain) * mo.amp;
 				DistanceState& d = distance_[static_cast<size_t>(k)];
 				const double xlRead = readAt(bufL_, lag);
-				d.l = g.distStep >= 1.0 ? xlRead : d.l + (xlRead - d.l) * g.distStep; // step 1 IS the read, exactly
-				wetL += w * g.gainL * g.distGain * d.l;
+				d.l = step >= 1.0 ? xlRead : d.l + (xlRead - d.l) * step; // step 1 IS the read, exactly
+				wetL += w * swirled.left * gain * d.l;
 				loopWetL += w * xlRead;
 				plainMix += w * xlRead;
 				readsPower += w * xlRead * xlRead;
 				if (!mono) {
 					const double xr2 = readAt(bufR_, lag);
-					d.r = g.distStep >= 1.0 ? xr2 : d.r + (xr2 - d.r) * g.distStep;
-					wetR += w * g.gainR * g.distGain * d.r;
+					d.r = step >= 1.0 ? xr2 : d.r + (xr2 - d.r) * step;
+					wetR += w * swirled.right * gain * d.r;
 					loopWetR += w * xr2;
 				}
 				++g.phase;
@@ -737,6 +806,7 @@ void Murmuration::publish() noexcept {
 		for (size_t a = 0; a < 3; ++a) {
 			v[birdReading(static_cast<size_t>(k), a)] = birds_[static_cast<size_t>(k)].pos[a];
 		}
+		v[levelReading(static_cast<size_t>(k))] = motionOn_ ? static_cast<float>(motion_[static_cast<size_t>(k)].to.amp) : 1.0f;
 	}
 	sink_.publish(sink_.context, v.data(), v.size());
 }
@@ -808,6 +878,23 @@ namespace {
 bool formatText(size_t control, double value, const device::TextView&, char* out, size_t size) {
 	if (out == nullptr || size == 0) {
 		return false;
+	}
+	// THE ZONED BOXES READ AS THEIR ZONE'S OWN AMOUNT, 0..1 within it (the dropdown names the zone): Shimmer's interval,
+	// an arp's notes, the Motion's depth.
+	if (static_cast<Param>(control) == Param::Arp) {
+		const ArpZoneAt at = decodeArp(static_cast<float>(value));
+		if (at.zone == ArpZone::Shimmer) {
+			const double semis = arpShift(static_cast<float>(value), 0);
+			std::snprintf(out, size, semis == 0.0 ? "0 st" : "%+.1f st", semis);
+		}
+		else {
+			std::snprintf(out, size, "%d notes", arpSteps(at.position));
+		}
+		return true;
+	}
+	if (static_cast<Param>(control) == Param::Motion) {
+		std::snprintf(out, size, "%.0f%%", 100.0 * static_cast<double>(decodeMotion(static_cast<float>(value)).amount));
+		return true;
 	}
 	if (static_cast<Param>(control) == Param::GrainSize || static_cast<Param>(control) == Param::Rate) {
 		// A TIME ALL THE WAY DOWN: the LogSeconds convention would print the bottom "off", and a 5 ms grain is a grain.

@@ -75,6 +75,7 @@ public:
 		float x = 0.5f;
 		float y = 0.5f;
 		float depth = 0.0f;
+		float level = 1.0f; ///< the bird's level under Motion (Tremolo, Flutter): the dot pulses with it
 	};
 	struct Model {
 		int birds = 0;

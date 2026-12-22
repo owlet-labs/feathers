@@ -910,6 +910,196 @@ TEST_CASE("the predator ignores DC and rumble: a step, an offset or a 15 Hz swel
 	CHECK(h.hitsForTest() == e.hitsForTest() + 1);
 }
 
+TEST_CASE("a faint tail cannot startle the flock: hits under -50 dBFS are not hits, and -40 dBFS ones are") {
+	// HEARD: the detector going wild at very little output. Its two followers are level-free, so a faint tail's wobble
+	// was a hit at -80 dBFS; the floor now asks a hit to be audible.
+	const auto hits = [](double amp) {
+		std::vector<float> in(static_cast<size_t>(2.0 * kSampleRate), 0.0f);
+		for (int n = 0; n < 6; ++n) {
+			const size_t at = static_cast<size_t>((0.2 + 0.3 * n) * kSampleRate);
+			for (size_t i = 0; i < static_cast<size_t>(0.01 * kSampleRate); ++i) {
+				in[at + i] = static_cast<float>(amp * std::sin(2.0 * kPi * 2000.0 * static_cast<double>(i) / kSampleRate));
+			}
+		}
+		mur::Murmuration e;
+		e.prepare(kSampleRate);
+		e.setTarget(quiet());
+		(void)render(e, in, 256);
+		return e.hitsForTest();
+	};
+	CHECK(hits(std::pow(10.0, -60.0 / 20.0)) == 0);
+	CHECK(hits(std::pow(10.0, -40.0 / 20.0)) == 6);
+}
+
+TEST_CASE("Motion's golden triangles: every bird its own phase, depth and rate, spread and never aligned") {
+	// THE TRIANGLE: 0..1..0 over a cycle, at k/φ^j.
+	for (int k = 0; k < mur::kMaxBirds; ++k) {
+		for (int j = 1; j <= 3; ++j) {
+			const double t = mur::phiTriangle(k, j);
+			CHECK(t >= 0.0);
+			CHECK(t <= 1.0);
+		}
+	}
+	// PHASES ARE DISTINCT: no two of thirty-two birds within 1% of a cycle of each other.
+	std::vector<double> phases;
+	for (int k = 0; k < mur::kMaxBirds; ++k) {
+		phases.push_back(mur::birdMotion(k, 1.0f).phase);
+	}
+	for (size_t a = 0; a < phases.size(); ++a) {
+		for (size_t b = a + 1; b < phases.size(); ++b) {
+			CHECK(std::fabs(phases[a] - phases[b]) > 0.005);
+		}
+	}
+	// DEPTH 0.35..1; RATE within a quarter at full amount, and the same for every bird at amount 0.
+	for (int k = 0; k < mur::kMaxBirds; ++k) {
+		const mur::BirdMotion full = mur::birdMotion(k, 1.0f);
+		CHECK(full.depth >= 0.35);
+		CHECK(full.depth <= 1.0);
+		CHECK(full.rate >= 0.75);
+		CHECK(full.rate <= 1.25);
+		CHECK(mur::birdMotion(k, 0.0f).rate == 1.0);
+	}
+	// THE EFFECTS' BOUNDS at depth d and every LFO value.
+	for (double sv = -1.0; sv <= 1.0; sv += 0.25) {
+		const double d = 0.6;
+		const auto trem = mur::motionEffect(mur::MotionZone::Tremolo, sv, d);
+		CHECK(trem.amp >= 1.0 - d - 1e-12);
+		CHECK(trem.amp <= 1.0);
+		const auto flut = mur::motionEffect(mur::MotionZone::Flutter, sv, d);
+		CHECK(flut.amp >= 1.0 - d - 1e-12);
+		CHECK(flut.amp <= 1.0);
+		CHECK(std::fabs(mur::motionEffect(mur::MotionZone::Swirl, sv, d).pan) <= d);
+		CHECK(mur::motionEffect(mur::MotionZone::Vibrato, sv, d).lagCycles >= 0.0); // only ever reads further back
+		const double g = mur::motionEffect(mur::MotionZone::Glint, sv, d).glint;
+		CHECK(g >= 0.0);
+		CHECK(g <= d);
+	}
+	// THE ZONES: Tremolo at the start of the lap, then Vibrato, Swirl, Flutter, Glint, each 0..1 within.
+	CHECK(mur::decodeMotion(0.0f).zone == mur::MotionZone::Tremolo);
+	CHECK(mur::decodeMotion(0.0f).amount == 0.0f);
+	CHECK(mur::decodeMotion(2.5f / mur::kMotionZones).zone == mur::MotionZone::Swirl);
+	CHECK(mur::decodeMotion(2.5f / mur::kMotionZones).amount == doctest::Approx(0.5));
+}
+
+TEST_CASE("Motion at amount 0 in any zone is no motion; in Tremolo the birds pulse apart") {
+	std::vector<float> in = sine(static_cast<size_t>(1.0 * kSampleRate), 330.0, 0.4f, 0);
+	const auto play = [&](float motion, mur::Murmuration* keep = nullptr) {
+		mur::Settings s {};
+		s.cohesion = 0.2f;
+		s.mix = 1.0f;
+		s.motion = motion;
+		mur::Murmuration local;
+		mur::Murmuration& e = keep != nullptr ? *keep : local;
+		e.prepare(kSampleRate);
+		e.setTarget(s);
+		return render(e, in, 256, &in);
+	};
+	const Run none = play(mur::kMotionCoordDefault);
+	for (int zone = 0; zone < static_cast<int>(mur::kMotionZones); ++zone) {
+		CAPTURE(zone);
+		const Run zero = play(static_cast<float>(zone) / static_cast<float>(mur::kMotionZones)); // the zone's start: amount 0
+		CHECK(zero.left == none.left);
+		CHECK(zero.right == none.right);
+	}
+	// TREMOLO AT FULL: at any moment the birds sit at different levels — the golden phases keep them apart.
+	mur::Murmuration e;
+	(void)play(0.999f / static_cast<float>(mur::kMotionZones), &e);
+	double lo = 1.0, hi = 0.0;
+	for (int k = 0; k < e.birdCount(); ++k) {
+		lo = std::min(lo, e.motionLevelForTest(k));
+		hi = std::max(hi, e.motionLevelForTest(k));
+	}
+	CHECK(hi - lo > 0.3);
+	CHECK(lo >= 0.0);
+	CHECK(hi <= 1.0);
+}
+
+TEST_CASE("Swirl moves a gathered flock across the field; Vibrato keeps its level; Glint darkens it") {
+	// A GATHERED FLOCK reads one sample at unity pan: left and right are the same signal. Swirl pans each bird away from
+	// the centre on its own LFO, so left and right part.
+	std::vector<float> in = sine(static_cast<size_t>(1.5 * kSampleRate), 440.0, 0.4f, 0);
+	const auto play = [&](float motion) {
+		mur::Settings s = quiet();
+		s.cohesion = 1.0f;
+		s.mix = 1.0f;
+		s.linger = 0.0f;
+		s.distance = 0.0f;
+		s.wingspan = 1.0f;
+		s.motion = motion;
+		s.motionRate = static_cast<float>(std::log2(3.0));
+		mur::Murmuration e;
+		e.prepare(kSampleRate);
+		e.setTarget(s);
+		settle(e, 6.0);
+		return render(e, in, 256, &in);
+	};
+	const auto energy = [](const std::vector<float>& v, bool diff) {
+		double sum = 0.0;
+		for (size_t i = static_cast<size_t>(0.5 * kSampleRate); i < v.size(); ++i) {
+			const double x = diff ? static_cast<double>(v[i]) - static_cast<double>(v[i - 1]) : static_cast<double>(v[i]);
+			sum += x * x;
+		}
+		return sum;
+	};
+	const float zone = static_cast<float>(mur::kMotionZones);
+	const Run still = play(0.0f);
+	const Run swirl = play((2.0f + 0.999f) / zone);
+	double sideStill = 0.0, sideSwirl = 0.0;
+	for (size_t i = static_cast<size_t>(0.5 * kSampleRate); i < in.size(); ++i) {
+		sideStill += std::pow(static_cast<double>(still.left[i] - still.right[i]), 2.0);
+		sideSwirl += std::pow(static_cast<double>(swirl.left[i] - swirl.right[i]), 2.0);
+	}
+	CHECK(sideStill == 0.0);
+	CHECK(sideSwirl > 0.01 * energy(still.left, false));
+	// VIBRATO changes the signal, not its level.
+	const Run vib = play((1.0f + 0.999f) / zone);
+	CHECK(vib.left != still.left);
+	CHECK(10.0 * std::log10(energy(vib.left, false) / energy(still.left, false)) == doctest::Approx(0.0).epsilon(1.5));
+	CHECK(std::fabs(10.0 * std::log10(energy(vib.left, false) / energy(still.left, false))) < 1.5);
+	// GLINT darkens: on NOISE (a single tone's level and top end fall alike under a low-pass), the top end falls further
+	// than the level.
+	uint32_t state = 4242u;
+	for (float& x : in) {
+		state ^= state << 13; state ^= state >> 17; state ^= state << 5;
+		x = static_cast<float>(0.8 * (static_cast<double>(state) / 4294967295.0 - 0.5));
+	}
+	const Run noiseStill = play(0.0f);
+	const Run glint = play((4.0f + 0.999f) / zone);
+	const double levelDrop = 10.0 * std::log10(energy(glint.left, false) / energy(noiseStill.left, false));
+	const double topDrop = 10.0 * std::log10(energy(glint.left, true) / energy(noiseStill.left, true));
+	CHECK(topDrop < levelDrop - 0.5);
+}
+
+TEST_CASE("the zoned boxes read as their zone's own amount, and the picture is told each bird's level") {
+	char text[32] {};
+	const auto fmt = [&](mur::Param p, double v) {
+		REQUIRE(mur::kTextOps.format(static_cast<size_t>(p), v, {}, text, sizeof(text)));
+		return std::string(text);
+	};
+	CHECK(fmt(mur::Param::Arp, mur::kArpCoordDefault) == "0 st");
+	CHECK(fmt(mur::Param::Arp, 0.99 / mur::kArpZones) == "+11.8 st");
+	CHECK(fmt(mur::Param::Arp, (2.0 + 0.999) / mur::kArpZones) == "6 notes");
+	CHECK(fmt(mur::Param::Motion, (1.0 + 0.5) / mur::kMotionZones) == "50%");
+	// THE LEVELS PUBLISHED are the engine's.
+	struct Capture {
+		std::vector<float> values;
+	} cap;
+	device::ReadingsSink sink {};
+	sink.context = &cap;
+	sink.publish = [](void* ctx, const float* v, size_t n) { static_cast<Capture*>(ctx)->values.assign(v, v + n); };
+	mur::Settings s {};
+	s.motion = 0.8f / static_cast<float>(mur::kMotionZones); // Tremolo, 80%
+	mur::Murmuration e;
+	e.prepare(kSampleRate);
+	e.setTarget(s);
+	e.setReadingsSink(sink);
+	(void)render(e, sine(static_cast<size_t>(0.3 * kSampleRate), 200.0, 0.3f), 256);
+	REQUIRE(cap.values.size() == static_cast<size_t>(mur::Reading::kCount));
+	for (int k = 0; k < e.birdCount(); ++k) {
+		CHECK(cap.values[mur::levelReading(static_cast<size_t>(k))] == static_cast<float>(e.motionLevelForTest(k)));
+	}
+}
+
 TEST_CASE("Mix 0 is the dry signal to the bit, whatever the flock is doing") {
 	mur::Settings s {};
 	s.mix = 0.0f;

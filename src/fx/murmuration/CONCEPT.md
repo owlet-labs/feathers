@@ -17,7 +17,9 @@ pitch, distance in depth is delay. A gathered flock is the dry sound; a scattere
   itself until the birds settle) and what each pass round that loop does to the pitch: Arp (a Shimmer interval, or a
   little arpeggio climbing from each hit) at Sync's division of the beat or Rate's free time; Regen (a constant echo
   round the same loop — clean when the flock is gathered; at its top the loop sustains) with its Tone, and Startle
-  (whether loud echoes startle the flock again); Mix, Flock
+  (whether loud echoes startle the flock again); Motion (each bird's own movement — Tremolo, Vibrato, Swirl,
+  Flutter or Glint — one amount, with every bird at its own golden-ratio phase, depth and rate, so no two birds sound
+  alike) and its Rate; Mix, Flock
   (how many birds), Seed (which flock).
 
 The flock itself, drawn live from the engine, is the card's hero: what the player watches is what they hear.
@@ -38,3 +40,5 @@ The flock itself, drawn live from the engine, is the card's hero: what the playe
 7. For echoes, raise **Regen**: gathered, a clean synced delay; scattered, an echoing cloud — and with **Startle**
    on, one that keeps startling itself. Regen at the top sustains like a delay past 100%. **Tone** darkens or brightens each echo. For harmonised spray, set **Steps** to fifths and octaves; for
    reverse swells, raise **Reverse**.
+8. To tell the birds apart, pick a **Motion** and turn it up: a flock that tremolos, wavers, swirls, flutters or glints,
+   every bird out of step with the rest.

@@ -8138,5 +8138,30 @@ TEST_CASE("Murmuration's window hides Rate while the loop is synced, and lays ou
 		CHECK(geometryFindings(window, size.x, size.y) == 0);
 		CHECK(window.widgetForTest(mur::Param::Rate)->isVisible() == (sync == static_cast<int>(mur::Sync::Free)));
 		CHECK(window.widgetForTest(mur::Param::Arp)->isVisible());
+		CHECK(window.widgetForTest(mur::Param::Motion)->isVisible());
+	}
+}
+
+TEST_CASE("Murmuration's zoned boxes are fenced: a drag runs one zone 0 to 1 and stops at its edge") {
+	namespace mur = fx::murmuration;
+	// THE FENCE'S LAW: held inside the zone the drag started in, short of the next zone's start.
+	const double w = 1.0 / 5.0;
+	CHECK(ui::ValueBox::fenced(0.43, 0.7, w) == doctest::Approx(0.6 - w * 1.0e-6)); // past the top: held at it
+	CHECK(ui::ValueBox::fenced(0.43, 0.3, w) == doctest::Approx(0.4));              // below the bottom: held at it
+	CHECK(ui::ValueBox::fenced(0.43, 0.47, w) == 0.47);                             // inside: untouched
+	CHECK(ui::ValueBox::fenced(0.43, 9.0, 0.0) == 9.0);                             // no fence: untouched
+	// AND THE WINDOW'S ARP AND MOTION BOXES ARE FENCED, one zone per full drag.
+	Fixture f;
+	const DeviceInstanceId id = f.add(mur::kTraits.tag);
+	REQUIRE(id != kNoInstance);
+	ui::WidgetRegistry registry;
+	ui::MurmurationExpanded window(f.bridge, registry, id);
+	for (const mur::Param p : { mur::Param::Arp, mur::Param::Motion }) {
+		CAPTURE(static_cast<int>(p));
+		auto* cell = dynamic_cast<ui::ZoneCoordCell*>(window.widgetForTest(p));
+		REQUIRE(cell != nullptr);
+		const double zones = static_cast<double>(p == mur::Param::Arp ? mur::kArpZones : mur::kMotionZones);
+		CHECK(cell->box().dragFenceForTest() == doctest::Approx(1.0 / zones));
+		CHECK(cell->box().dragSpanForTest() == doctest::Approx(1.0 / zones));
 	}
 }

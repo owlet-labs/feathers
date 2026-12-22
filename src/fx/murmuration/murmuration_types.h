@@ -111,6 +111,8 @@ enum class Param : int {
 	Regen,    ///< a constant feedback round the same loop, ungated by the flock, 0..1
 	Tone,     ///< Regen's tilt, 0..1 centred: darker below, brighter above
 	Startle,  ///< whether Regen's echoes reach the predator (Off/On): Off, they enter after it
+	Motion,   ///< a zoned coordinate: each bird's own modulation — Tremolo, Vibrato, Swirl, Flutter, Glint (`decodeMotion`)
+	MotionRate, ///< log2(Hz): the Motion's base rate; each bird runs a little off it
 	Roost,    ///< freeze the buffer (Off/On)
 	Mix,      ///< dry to flock, 0..1
 	Seed,     ///< the flock's random stream
@@ -172,7 +174,10 @@ inline constexpr double kOnsetFastSeconds = 0.001;
 inline constexpr double kOnsetSlowSeconds = 0.100;
 inline constexpr float kOnsetRatio = 2.0f;  // +6 dB over the slow level
 inline constexpr float kRearmRatio = 1.25f;
-inline constexpr float kOnsetFloor = 1.0e-4f; // -80 dBFS: a hit out of near-silence still needs to be audible
+/// A HIT MUST BE AUDIBLE: under -50 dBFS nothing counts, however sharp. The detector compares two followers of the same
+/// signal, so it is level-free above this — and a faint tail's or echo's own wobble could otherwise startle the flock
+/// from near-silence (heard: the detector going wild at very little output, at -80 dBFS this was).
+inline constexpr float kOnsetFloor = 3.16e-3f;
 inline constexpr double kMinHitSeconds = 0.030;
 
 /// HOW FAR A HIT THROWS THE BIRDS at full Fear, in cube-units: to the wall. The kick is a VELOCITY sized so that the
@@ -373,6 +378,101 @@ struct LoopGains {
 		return x;
 	}
 	return tilt < 0.0 ? (1.0 + tilt) * x - tilt * low : (1.0 - tilt) * x + tilt * (x - low);
+}
+
+//--------------------------------------------------------------------------------------------------//
+// MOTION — each bird's own modulation, so no two sound alike.                                        //
+//--------------------------------------------------------------------------------------------------//
+//
+// **ONE ZONED COORDINATE**: the zone is the kind of motion, the position 0..1 within it the ONE amount — and behind that
+// one number, three golden-ratio triangles give every bird its own phase, depth and rate (`birdMotion`): bird k reads a
+// triangle wave at k/φ, k/φ² and k/φ³, points that never line up and never repeat, so the flock never pulses together.
+// The amount scales the depth AND the spread of rates, so turning it up makes the birds both move more and diverge more.
+//   - TREMOLO: each bird's level pulses.      - VIBRATO: each bird's pitch wavers (its read head rocks back and forth).
+//   - SWIRL: each bird drifts across the field. - FLUTTER: each bird is chopped by a soft gate.
+//   - GLINT: each bird brightens and darkens (its Distance filter swept).
+// ZONE 0 AT POSITION 0 — the default — IS NO MOTION AT ALL, exactly: nothing is computed into the render.
+
+enum class MotionZone : int { Tremolo, Vibrato, Swirl, Flutter, Glint, kCount };
+inline constexpr device::ZoneName kMotionZoneNames[] = {
+	{ "Tremolo", "Each bird's level pulses, every bird at its own phase and rate" },
+	{ "Vibrato", "Each bird's pitch wavers, its read head rocking back and forth" },
+	{ "Swirl", "Each bird drifts back and forth across the stereo field" },
+	{ "Flutter", "Each bird is chopped by its own soft gate — a shimmering stutter" },
+	{ "Glint", "Each bird brightens and darkens, its Distance filter swept" },
+};
+inline constexpr uint32_t kMotionZones = static_cast<uint32_t>(MotionZone::kCount);
+static_assert(std::size(kMotionZoneNames) == kMotionZones);
+inline constexpr double kMotionOneZone = 1.0 / static_cast<double>(kMotionZones);
+inline constexpr float kMotionCoordDefault = 0.0f; ///< Tremolo at amount 0: no motion
+/// MOTION'S DEAD START: an amount under this is none at all, so a zone's start reached through a float round trip (2/5 is
+/// not exact) is "off" rather than a motion of a ten-millionth that would put the motion in the render.
+inline constexpr float kMotionDeadZone = 0.005f;
+inline constexpr double kMotionCoordMax = 8388608.0;
+
+struct MotionAt {
+	MotionZone zone = MotionZone::Tremolo;
+	float amount = 0.0f;
+};
+[[nodiscard]] inline MotionAt decodeMotion(float coord) noexcept {
+	if (!std::isfinite(coord)) {
+		return {};
+	}
+	const double c = static_cast<double>(coord);
+	const double lap = c - std::floor(c);
+	const double scaled = lap * static_cast<double>(kMotionZones);
+	const int zone = std::clamp(static_cast<int>(std::floor(scaled)), 0, static_cast<int>(kMotionZones) - 1);
+	const float amount = static_cast<float>(scaled - static_cast<double>(zone));
+	return { static_cast<MotionZone>(zone), amount < kMotionDeadZone ? 0.0f : amount };
+}
+
+/// THE MOTION RATE KNOB, in log2(Hz): 0.05..16 Hz, default 1.5 Hz.
+inline constexpr double kMotionRateLog2Min = -4.321928094887363; // log2(0.05)
+inline constexpr double kMotionRateLog2Max = 4.0;                // log2(16)
+inline constexpr double kMotionRateLog2Default = 0.584962500721156; // log2(1.5)
+
+/// THE GOLDEN TRIANGLE: a triangle wave 0..1..0 over one cycle, read at a point. Bird k reads it at k/φ^j.
+inline constexpr double kInvPhi = 0.6180339887498949;
+[[nodiscard]] inline double phiTriangle(int bird, int power) noexcept {
+	double x = static_cast<double>(bird + 1);
+	for (int j = 0; j < power; ++j) {
+		x *= kInvPhi;
+	}
+	const double f = x - std::floor(x);
+	return 1.0 - std::fabs(2.0 * f - 1.0);
+}
+
+/// ONE BIRD'S PLACE IN THE MOTION: its phase offset (0..1), its depth (0.35..1 of the amount), and its rate factor (the
+/// base rate times 1 ± a quarter at full amount) — all from the golden triangles, so they are fixed per bird and spread.
+struct BirdMotion {
+	double phase = 0.0;
+	double depth = 1.0;
+	double rate = 1.0;
+};
+[[nodiscard]] inline BirdMotion birdMotion(int bird, float amount) noexcept {
+	const double a = static_cast<double>(std::clamp(amount, 0.0f, 1.0f));
+	return { phiTriangle(bird, 1), 0.35 + 0.65 * phiTriangle(bird, 2), 1.0 + 0.5 * a * (phiTriangle(bird, 3) - 0.5) };
+}
+
+/// WHAT ONE BIRD'S MOTION DOES at an LFO value s (-1..1) and a depth d (0..1), as the render applies it.
+struct MotionEffect {
+	double amp = 1.0;      ///< its level
+	double lagCycles = 0.0; ///< Vibrato: its read head, in cycles of a ±kVibratoSemitones swing (scaled by the render)
+	double pan = 0.0;      ///< Swirl: added to its across
+	double glint = 0.0;    ///< Glint: added to its distance amount
+};
+inline constexpr double kVibratoSemitones = 0.7;
+[[nodiscard]] inline MotionEffect motionEffect(MotionZone zone, double s, double d) noexcept {
+	MotionEffect e;
+	switch (zone) {
+	case MotionZone::Tremolo: e.amp = 1.0 - d * (0.5 + 0.5 * s); break;
+	case MotionZone::Vibrato: e.lagCycles = d * (1.0 + s); break; // 0..2d: the head only ever reads further back
+	case MotionZone::Swirl: e.pan = d * s; break;
+	case MotionZone::Flutter: e.amp = 1.0 - d * (0.5 - 0.5 * std::tanh(6.0 * s)); break;
+	case MotionZone::Glint: e.glint = d * (0.5 + 0.5 * s); break;
+	default: break;
+	}
+	return e;
 }
 
 /// THE GRAINS' NORMALISATION FLOOR: the reads are divided by the windows' sum, but never by less than this, so a
@@ -688,6 +788,18 @@ inline constexpr fx::ParamDesc kParamDescs[] = {
 	 .min = 0.0, .max = 1.0, .def = 0.0, .stepped = true, .unit = fx::ParamUnit::Choice, .names = kOffOnNames,
 	 .modulatable = true, .offsetsMayLeaveRange = false,
 	 .tooltip = "Whether Regen's echoes startle the flock again — on, a loud echo scatters the birds like a new hit"},
+	{.key = "murm_motion", .name = "Murmuration Motion",
+	 .min = -kMotionCoordMax, .max = kMotionCoordMax, .def = static_cast<double>(kMotionCoordDefault), .stepped = false,
+	 .unit = fx::ParamUnit::Number, .names = {},
+	 .modulatable = true, .offsetsMayLeaveRange = false,
+	 .tooltip = "Each bird's own movement, so no two sound alike. Its zone is the kind — Tremolo, Vibrato, Swirl, Flutter, "
+	            "Glint — and turning within it is how much, the birds diverging further as it rises",
+	 .zones = kMotionZones, .modSpan = kMotionOneZone, .zoneNames = kMotionZoneNames, .shortName = "Motion"},
+	{.key = "murm_motion_rate", .name = "Murmuration Motion Rate",
+	 .min = kMotionRateLog2Min, .max = kMotionRateLog2Max, .def = kMotionRateLog2Default, .stepped = false,
+	 .unit = fx::ParamUnit::LogHertz, .names = {},
+	 .modulatable = true, .offsetsMayLeaveRange = false,
+	 .tooltip = "How fast the birds move — each one a little faster or slower than this, so they drift apart"},
 	{.key = "murm_roost", .name = "Murmuration Roost",
 	 .min = 0.0, .max = 1.0, .def = 0.0, .stepped = true, .unit = fx::ParamUnit::Choice, .names = kOffOnNames,
 	 .modulatable = true, .offsetsMayLeaveRange = false,
@@ -730,6 +842,8 @@ struct Settings {
 	float regen = 0.0f;
 	float tone = 0.5f;
 	bool startle = false;
+	float motion = kMotionCoordDefault;
+	float motionRate = static_cast<float>(kMotionRateLog2Default);
 	bool roost = false;
 	float mix = 0.5f;
 	int seed = 1;
@@ -756,10 +870,14 @@ void setValueOf(State* state, Param param, float value);
 
 /// THE READINGS, published once a block: how many birds there are, how many hits the predator has heard (mod 65536, so
 /// the card can flash on a new one), then every bird's position — across, height, depth — in -1..1.
-enum class Reading : size_t { Birds, HitSeq, Positions, kCount = Positions + 3 * kMaxBirds };
+enum class Reading : size_t { Birds, HitSeq, Positions, Levels = Positions + 3 * kMaxBirds, kCount = Levels + kMaxBirds };
 static_assert(static_cast<size_t>(Reading::kCount) <= 224, "the readings store holds 224 values per device");
 [[nodiscard]] constexpr size_t birdReading(size_t bird, size_t axis) noexcept {
 	return static_cast<size_t>(Reading::Positions) + 3 * bird + axis;
+}
+/// EACH BIRD'S LEVEL UNDER MOTION (Tremolo, Flutter: its amp; 1 otherwise), so the picture can show it pulse.
+[[nodiscard]] constexpr size_t levelReading(size_t bird) noexcept {
+	return static_cast<size_t>(Reading::Levels) + bird;
 }
 
 extern const device::AudioOps kAudioOps;

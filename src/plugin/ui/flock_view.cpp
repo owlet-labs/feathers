@@ -303,6 +303,7 @@ bool FlockView::refresh() {
 		trail[0] = dotOf(host_.readingAt(device_, mur::birdReading(static_cast<size_t>(k), 0)),
 		                 host_.readingAt(device_, mur::birdReading(static_cast<size_t>(k), 1)),
 		                 host_.readingAt(device_, mur::birdReading(static_cast<size_t>(k), 2)));
+		trail[0].level = std::clamp(host_.readingAt(device_, mur::levelReading(static_cast<size_t>(k))), 0.0f, 1.0f);
 	}
 	model_.filled = std::min(kTrail, model_.filled + 1);
 	model_.flash *= kFlashDecay;
@@ -318,7 +319,7 @@ bool FlockView::refresh() {
 	for (int k = 0; k < birds && !moved; ++k) {
 		const Dot& a = before.trails[static_cast<size_t>(k)][0];
 		const Dot& b = model_.trails[static_cast<size_t>(k)][0];
-		moved = a.x != b.x || a.y != b.y || a.depth != b.depth;
+		moved = a.x != b.x || a.y != b.y || a.depth != b.depth || a.level != b.level;
 	}
 	return moved;
 }
@@ -369,9 +370,10 @@ void FlockView::draw(visage::Canvas& canvas) {
 			canvas.setColor(withAlpha(kInk, fade * (1.0f - 0.6f * trail[age].depth)));
 			canvas.segment(px(trail[age - 1]), py(trail[age - 1]), px(trail[age]), py(trail[age]), 1.0f, true);
 		}
+		// EACH BIRD PULSES WITH ITS OWN MOTION: a quieter bird is a smaller, fainter dot.
 		const Dot& d = trail[0];
-		const float diameter = 6.0f - 3.5f * d.depth;
-		canvas.setColor(withAlpha(kInk, 0.85f - 0.55f * d.depth));
+		const float diameter = (6.0f - 3.5f * d.depth) * (0.55f + 0.45f * d.level);
+		canvas.setColor(withAlpha(kInk, (0.85f - 0.55f * d.depth) * (0.35f + 0.65f * d.level)));
 		canvas.circle(px(d) - 0.5f * diameter, py(d) - 0.5f * diameter, diameter);
 	}
 

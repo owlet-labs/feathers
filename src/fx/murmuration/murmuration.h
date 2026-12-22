@@ -93,6 +93,8 @@ public:
 	/// THE LOOP'S STEP IN SAMPLES, and how many passes it has made since the cloud began (the arp's note index).
 	[[nodiscard]] size_t loopLengthForTest() const noexcept { return loopLength_; }
 	[[nodiscard]] uint64_t passForTest() const noexcept { return pass_; }
+	/// BIRD k's LEVEL UNDER MOTION right now (1 with no Tremolo or Flutter).
+	[[nodiscard]] double motionLevelForTest(int bird) const noexcept { return motion_[static_cast<size_t>(bird)].to.amp; }
 	/// THIS PASS'S PITCH RATIO round the loop (1: the shifter is out of it).
 	[[nodiscard]] double passRatioForTest() const noexcept { return passRatio_; }
 	/// HOW ALIKE THE CLOUD'S READS ARE, as measured (1: all the same read).
@@ -109,6 +111,7 @@ private:
 		int length = 1;
 		int phase = 0;
 		bool reversed = false;  ///< played backwards (Reverse): the read head runs into the past
+		float x = 0.0f;         ///< its bird's across at the start, for Swirl's moving pan
 		double distGain = 1.0; ///< Distance's gain for this grain (its bird's depth at the start)
 		double distStep = 1.0; ///< Distance's one-pole step for this grain: 1 is no filter
 	};
@@ -153,6 +156,33 @@ private:
 	std::array<Grain, kMaxBirds> grains_ {};
 	std::array<Tap, kMaxBirds> taps_ {};
 	std::array<DistanceState, kMaxBirds> distance_ {};
+	/// EACH BIRD'S MOTION: its LFO's phase (cycles), and what the motion does now and at the end of this tick — the render
+	/// glides between the two, so a tick's step is never heard.
+	struct MotionState {
+		double phase = 0.0;
+		MotionEffect from {};
+		MotionEffect to {};
+		double distFrom = 1.0; ///< Glint: the distance one-pole's step at the tick's two ends
+		double distTo = 1.0;
+		double gainFrom = 1.0;
+		double gainTo = 1.0;
+		double lagScale = 0.0; ///< Vibrato: samples per lag cycle at this bird's rate
+	};
+	std::array<MotionState, kMaxBirds> motion_ {};
+	bool motionOn_ = false;
+	MotionZone motionZone_ = MotionZone::Tremolo;
+	/// ONE BIRD'S MOTION AT THIS SAMPLE, glided across the tick: its level, its read head's extra lag, its pan's offset,
+	/// and (Glint) its distance filter's step and gain — or the bird's own when Glint is not the motion.
+	struct MotionNow {
+		double amp = 1.0;
+		double lag = 0.0;
+		double pan = 0.0;
+		bool glint = false;
+		double distStep = 1.0;
+		double distGain = 1.0;
+	};
+	[[nodiscard]] MotionNow motionNow(int bird) const noexcept;
+	void advanceMotion() noexcept;
 	int birdCount_ = 16;
 	bool tapsMode_ = false;
 	bool respacePending_ = true; ///< lay the grains or taps out at the next processed sample (see processFrames)

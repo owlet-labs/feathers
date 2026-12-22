@@ -46,8 +46,9 @@
 //   └───────────────────────────────────────────────────────────────┘
 //   FLOCK                                 SPACE                  GRAINS
 //   [Flock] (◯)Cohesion [Regroup] [Seed]   (◯)Depth (◯)Distance   [Grain] (◯)Envelope [Steps ▾] (◯)Reverse
-//   LINGER                                  REGEN
-//   (◯)Linger [Arp ▾] [Sync ▾] (◯)Rate      (◯)Regen (◯)Tone [Startle]   Rate in Free only
+//   LINGER                                  REGEN                        MOTION
+//   (◯)Linger [Arp ▾] [Sync ▾] (◯)Rate      (◯)Regen (◯)Tone [Startle]   [Motion ▾] (◯)Rate
+//   (Linger's Rate in Free only. The zoned boxes are fenced: a drag runs its zone 0..1; the dropdown changes zone.)
 //   ─────────────────────────────────────────────────────────────────
 //   [Roost]                                                    (◯)Mix
 //
@@ -80,8 +81,9 @@ public:
 	static constexpr float kChipWidth = 64.0f;
 	static constexpr float kPictureHeight = 240.0f;
 	/// THE GROUPS' CELLS: Flock 4 (Flock, Cohesion, Regroup, Seed), Space 2 (Depth, Distance), Grains 4 (Grain Size,
-	/// Envelope, Steps, Reverse); under them Linger 4 (Linger, Arp, Sync, Rate) and Regen 2 (Regen, Tone).
-	static constexpr float kContentWidth = 10.0f * kCell + 2.0f * kGroupGap;
+	/// Envelope, Steps, Reverse); under them Linger 4 (Linger, Arp, Sync, Rate), Regen 3 (Regen, Tone, Startle) and
+	/// Motion 2 (Motion, Rate) — nine cells and two gaps, inside the first row's ten.
+	static constexpr float kContentWidth = 10.0f * kCell + 2.0f * kGroupGap; // the wider of the two rows of groups
 
 	//-- test seams ---------------------------------------------------------------------------------//
 	[[nodiscard]] visage::Frame* widgetForTest(fx::murmuration::Param p) const;
@@ -117,6 +119,9 @@ private:
 	std::unique_ptr<Knob> regen_;
 	std::unique_ptr<Knob> tone_;
 	std::unique_ptr<SwitchChip> startle_;
+	std::unique_ptr<ZoneCoordCell> motion_;
+	std::unique_ptr<Knob> motionRate_;
+	float motionX_ = 0.0f; ///< where the Motion group starts
 	std::unique_ptr<SwitchChip> roost_;
 	std::unique_ptr<Knob> linger_;
 	std::unique_ptr<ZoneCoordCell> arp_;

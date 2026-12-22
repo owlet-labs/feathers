@@ -939,7 +939,12 @@ TEST_CASE("scenes gesture: a drag's writes all go where its first step decided, 
 	SceneStand s;
 	const size_t level = fmSourceKey("fmsrc_level");
 	std::vector<std::string> lines;
-	s.lane->sceneOwner().setGestureSink([&](const std::string& line) { lines.push_back(line); });
+	// THE ROAD THE PLUGIN USES: its log is found by the bridge pointer the lane's gate carries, so the FM Rack's own cards reach it.
+	rack::setSceneLog(&s.bridge, [&](const std::string& line) { lines.push_back(line); });
+	struct Unset {
+		const void* host;
+		~Unset() { rack::setSceneLog(host, {}); }
+	} unset { &s.bridge };
 	ui::DeviceControl knob(*s.lane, s.source, fsrc::kDescriptor, level);
 	s.params.setBase(static_cast<clap_id>(ParamId::Path), 0.0);
 	s.blocks(40);
@@ -975,7 +980,12 @@ TEST_CASE("scenes gesture: with one sound held a drag writes the base and its li
 	SceneStand s;
 	const size_t level = fmSourceKey("fmsrc_level");
 	std::vector<std::string> lines;
-	s.lane->sceneOwner().setGestureSink([&](const std::string& line) { lines.push_back(line); });
+	// THE ROAD THE PLUGIN USES: its log is found by the bridge pointer the lane's gate carries, so the FM Rack's own cards reach it.
+	rack::setSceneLog(&s.bridge, [&](const std::string& line) { lines.push_back(line); });
+	struct Unset {
+		const void* host;
+		~Unset() { rack::setSceneLog(host, {}); }
+	} unset { &s.bridge };
 	ui::DeviceControl knob(*s.lane, s.source, fsrc::kDescriptor, level);
 	s.params.setBase(static_cast<clap_id>(ParamId::Path), 0.0);
 	s.blocks(40);
@@ -1005,7 +1015,7 @@ TEST_CASE("scenes gesture: with one sound held a drag writes the base and its li
 	knob.endGesture();
 	CHECK(s.lane->baseFieldAt(s.source, level) == doctest::Approx(0.4).epsilon(1e-5));
 	REQUIRE(lines.size() == 2);
-	CHECK(lines[1].find("to=base why=one-held") != std::string::npos);
+	CHECK(lines[1].find("to=base why=one-sound") != std::string::npos);
 	knob.setValue(0.6); // no gesture: no line
 	CHECK(lines.size() == 2);
 }

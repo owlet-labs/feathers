@@ -27,6 +27,7 @@
 #include "device/sidechain.h"
 #include "device/transport_snap.h" // the host's position put on its sample (`device::onSample`)
 #include "device/chain_tail.h"
+#include "rack/scene_log.h"
 #include "plugin/audition.h"
 #include "plugin/clap_checking.h"
 #include "plugin/feathers_entry.h"
@@ -152,6 +153,8 @@ public:
 		bridge_.setSceneOwner(&synth_.sceneOwner());
 		// ONE LINE PER FINISHED SCENE GESTURE goes to the instance's event log: where the write went and why (main thread, as the owner's writer is).
 		synth_.sceneOwner().setGestureSink([this](const std::string& line) { log_.say(line); });
+		// AND THE FM RACK'S OWN CARDS: their lane bridges find this log by the bridge pointer their gate carries (`rack/scene_log.h`).
+		rack::setSceneLog(&bridge_, [this](const std::string& line) { log_.say(line); });
 		// AND ITS CONTROLS TAKE THEIR HOST SLOTS FROM THIS PLUGIN'S POOL (host slots T11, design §7): the bridge
 		// owns it, and its address is fixed for the plugin's life.
 		synth_.setSlotLinkMaker(&ParamBridge::slotLinkOver, &bridge_);
@@ -314,6 +317,7 @@ public:
 	/// A HOST THAT DESTROYS US SAYS SO; a process that dies says so by this line's absence.
 	~FeathersPlugin() override {
 		log_.say("destroy");
+		rack::setSceneLog(&bridge_, {}); // before the bridge goes: a lane bridge looks it up by pointer
 		// **THE LANE LETS GO OF THE BRIDGE BEFORE THE BRIDGE GOES** (rack-teardown-uaf). `bridge_` is declared after
 		// `synth_`, so it is destroyed FIRST — and every chain in the lane holds an outer gate and a host-slot link
 		// pointing at it (`setOuterGateMaker`/`setSlotLinkMaker` in the constructor). The synth's teardown destroys

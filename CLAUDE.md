@@ -113,6 +113,10 @@ merged into. So the work is split between whoever writes a branch and whoever in
   persist says why in the code. The test shape: capture, save, load into a fresh instance, compare.
 
 ## UI rules
+- **Read `docs/design/device-ui.md` before laying out a card or window**, and name it in a subagent's brief.
+- **A device's `CONCEPT.md`** (beside its code) states its control concept and main usage story. Read it before
+  changing the device; write it first if there is none. Commit it with the code and keep it true. Its intent changes
+  only on explicit direction: if a task conflicts with it, ask.
 - **Honesty rule:** a control is enabled only if it changes sound through a real parameter. Verify by
   reading the engine, not by searching for parameter ids. A control that only an engine switch could enable
   is hidden, not greyed.

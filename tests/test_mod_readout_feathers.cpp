@@ -923,7 +923,9 @@ TEST_CASE("scenes host: a Shared control sends the host a gesture and a value, a
 	CHECK(kinds.back() == hs::SlotEventKind::End);
 	CHECK(std::count(kinds.begin(), kinds.end(), hs::SlotEventKind::Value) >= 1);
 	CHECK(host.baseFieldAt(s.root, master) == doctest::Approx(0.8f).epsilon(1e-5)); // the base, for every sound
-	CHECK_FALSE(s.bridge.fxBodies().scenes().has(s.root, "fmrack_master"));
+	for (size_t sound = 0; sound < 8; ++sound) {
+		CHECK(s.bridge.fxBodies().scenes().offsetOf(s.root, "fmrack_master", sound) == 0.0f); // no offset anywhere: the base took it
+	}
 	// THE DRAIN DOES NOT SNAP IT BACK: after the hand's gesture the converger rebuilds and the engine re-applies the host's last value over the base
 	// (`lastGen_` forgotten at a rebuild), and that last value is the hand's own, which the bus took.
 	s.sync();
@@ -1032,6 +1034,8 @@ TEST_CASE("scenes gesture: with one sound held a drag writes the base and its li
 	knob.endGesture();
 	CHECK(s.lane->baseFieldAt(s.source, level) == base);
 	CHECK(knob.value() == doctest::Approx(0.2).epsilon(1e-5)); // the knob shows base + B's offset
+	(void)s.lane->service();
+	s.blocks(40);
 	CHECK(s.lane->modulatedFieldAt(s.source, level) == doctest::Approx(0.2).epsilon(1e-4)); // and B alone plays it
 	REQUIRE(lines.size() == 1);
 	CHECK(lines[0].find("to=offset why=ok") != std::string::npos);

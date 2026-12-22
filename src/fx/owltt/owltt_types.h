@@ -169,9 +169,10 @@ enum class Param : uint8_t {
 	/// **RESONANCE HOME (Comb modes only)**: the centre of the comb teeth's resonance, the feedback gain of each split's comb as a share of `kCombMaxResonance`; Vibe's
 	/// per-split phase pattern then moves each around it. 0 is the plain comb. Appended; modulatable; hidden outside Comb (an engine choice, not a greyed knob).
 	ResHome = 53,
-	/// **HP WET AND SUB THRU, UPSTREAM OF THE SPLIT AND THE DETECTORS (every mode)**: the shared wet highpass (`fx/wet_highpass.h`, the Eroder's and the Smooth Shaper's) runs
-	/// FIRST. Only the high-passed signal feeds the crossover or comb and the band detectors; with Sub Thru on, what it took from the input is given back
-	/// after the bands, uncompressed, delayed as the bands are. HP Wet at its bottom is no filter, so the device is what it was to the bit. With Key Track on,
+	/// **HP WET AND SUB THRU, AFTER THE EFFECT AND INSIDE THE BLEND (every mode)**: the shared wet highpass (`fx/wet_highpass.h`, every device's) runs on
+	/// the bands' sum, after the Output Gain and the clip; the split hears the whole input, and every band detector hears its band high-passed, so the
+	/// bass never drives a gain. With Sub Thru on, the dry's crossover low is given back beside it, uncompressed, delayed as the bands are and through
+	/// their allpass. HP Wet at its bottom is no filter, so the device is what it was to the bit. With Key Track on,
 	/// HP Wet Semitones takes HP Wet's place: a distance above the played note, as on the Eroder. Appended.
 	HpWet = 54,
 	SubThru = 55,
@@ -890,8 +891,9 @@ inline constexpr device::ParamDesc kParamDescs[] = {
      .shortName = "Res"},
     {.key = "owltt_hp_wet", .name = "OWLTT HP Wet", .min = fx::kWetHighpassLog2Min, .max = fx::kWetHighpassLog2Max, .def = fx::kWetHighpassLog2Min,
      .stepped = false, .unit = device::Unit::LogHertz, .names = {}, .modulatable = true, .offsetsMayLeaveRange = false,
-     .tooltip = "Takes the low end out of what the bands hear: the high-passed signal alone feeds the crossover and every detector, so the bass never drives "
-                "a compressor. At the bottom there is no filter. With Key Track on, a distance in semitones from the played note takes this control's place",
+     .tooltip = "Takes the low end out of the output, after the bands and before Blend — and every detector hears the bands high-passed, so the bass "
+                "never drives a compressor. At the bottom there is no filter. With Key Track on, a distance in semitones from the played note takes this "
+                "control's place",
      .shortName = "HP Wet"},
     {.key = "owltt_sub_thru", .name = "OWLTT Sub Thru", .min = 0.0, .max = 1.0, .def = 0.0, .stepped = true, .unit = device::Unit::Choice,
      .names = kOffOnNames, .modulatable = false, .offsetsMayLeaveRange = false,

@@ -547,6 +547,10 @@ private:
 	/// takes are held back by the latency the bands run with (the Linear crossover's plus the lookahead's) in `subRing_` and added to the band sum, so they arrive
 	/// with the bands and uncompressed. All of it idle, and nothing run, while HP Wet is at its bottom.
 	fx::WetHighpass hp_ {};
+	/// **WHAT EACH BAND'S DETECTORS HEAR WHILE HP WET RUNS**: the band through the same 24 dB/oct highpass — the
+	/// crossovers are linear, so this is the band of a high-passed input, and the low end HP Wet takes never drives a
+	/// gain. The audio itself is split whole; HP Wet is applied after the effect, inside the Blend.
+	std::array<fx::WetHighpass, 3> detectHp_ {};
 	fx::HighpassSettings hpLatched_ {};
 	bool subThru_ = false;
 	std::array<std::vector<float>, 2> subRing_;

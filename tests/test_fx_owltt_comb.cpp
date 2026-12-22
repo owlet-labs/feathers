@@ -921,6 +921,36 @@ TEST_CASE("HP Wet at a partial Blend is flat at rest in every LR mode, Sub Thru 
 	}
 }
 
+TEST_CASE("HP Wet is after the effect: the master clip hears the bass it then takes out") {
+	// A LOUD 60 Hz AND A QUIET 3 kHz, the bands at rest and the master clip on, HP Wet at 400 Hz, Sub Thru off. HP Wet runs
+	// after the effect (`fx/wet_highpass.h`, every device's), so the clip saw the bass: its peaks squeeze the 3 kHz,
+	// which comes out with sidebands 120 Hz either side — where a highpass in front of the split left the 3 kHz clean.
+	Settings s = combAtRest(220.0, 440.0);
+	s.softClip = true;
+	s.hpWet = hpLog2(400.0);
+	s.subThru = false;
+	std::vector<float> in(48000);
+	for (size_t i = 0; i < in.size(); ++i) {
+		const double t = static_cast<double>(i) / kRate;
+		in[i] = static_cast<float>(1.4 * std::sin(2.0 * kPi * 60.0 * t) + 0.05 * std::sin(2.0 * kPi * 3000.0 * t));
+	}
+	const std::vector<float> out = throughDevice(s, in);
+	const auto amp = [&](double hz) {
+		double re = 0.0;
+		double im = 0.0;
+		double win = 0.0;
+		for (size_t i = 24000; i < out.size(); ++i) {
+			const double w = 0.5 - 0.5 * std::cos(2.0 * kPi * static_cast<double>(i - 24000) / 24000.0);
+			re += w * out[i] * std::cos(2.0 * kPi * hz * static_cast<double>(i) / kRate);
+			im += w * out[i] * std::sin(2.0 * kPi * hz * static_cast<double>(i) / kRate);
+			win += w;
+		}
+		return 2.0 * std::hypot(re, im) / win;
+	};
+	CHECK(amp(60.0) < 0.01);                   // the bass itself is gone from the output
+	CHECK(amp(3120.0) > 0.02 * amp(3000.0));   // and it left its mark on the top, through the clip
+}
+
 TEST_CASE("HP Wet: the low end does not drive the detectors, and Sub Thru gives it back uncompressed") {
 	// A loud 60 Hz and a quiet 3 kHz through LR2 Full at the default corners (200 Hz, 2 kHz): the sub sits in the Low band and compresses it, until HP Wet takes it out.
 	const auto run = [](bool hp, bool subThru, std::array<float, 3>& gains, std::vector<float>& out) {

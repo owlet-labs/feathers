@@ -59,6 +59,10 @@ struct OpsBalance {
 
 	std::unique_ptr<owltt::CombSplit> comb;
 	fx::WetHighpass hp;
+	/// WHAT EACH BAND'S DETECTOR HEARS WHILE HP WET RUNS: the band through the same 24 dB/oct highpass — the comb split
+	/// is linear, so this is the band of a high-passed input, and the low end HP Wet takes is never measured. The audio
+	/// is split whole; HP Wet is applied after the correction, as in every device that has it.
+	std::array<fx::WetHighpass, 3> detectHp {};
 	bool hpOn = false;
 	bool subThru = false;
 
@@ -156,6 +160,9 @@ struct OpsBalance {
 			comb->clear();
 		}
 		hp.reset();
+		for (fx::WetHighpass& d : detectHp) {
+			d.reset();
+		}
 		resetDetectors();
 		primed = false;
 		untilTick = 0;
@@ -170,9 +177,15 @@ struct OpsBalance {
 		hpOn = static_cast<double>(state.hpWet) > lo + device::kOffEndSlack;
 		const double hz = std::clamp(std::exp2(static_cast<double>(state.hpWet)), std::exp2(lo), std::exp2(fx::kWetHighpassLog2Max));
 		hp.set(fx::highpassAt(hpOn, hpOn ? hz : std::exp2(lo), sampleRate, kHpNyquistFraction));
+		for (fx::WetHighpass& d : detectHp) {
+			d.set(fx::highpassAt(hpOn, hpOn ? hz : std::exp2(lo), sampleRate, kHpNyquistFraction));
+		}
 		subThru = state.subThru;
 		if (!hpOn) {
 			hp.reset();
+			for (fx::WetHighpass& d : detectHp) {
+				d.reset();
+			}
 		}
 		const double rate = std::max(sampleRate, 1.0);
 		meanCoef = static_cast<float>(1.0 - std::exp(-1.0 / (rate * kMeanSeconds)));
@@ -246,18 +259,15 @@ struct OpsBalance {
 				widenNow = state.widen;
 			}
 
-			// HP WET FIRST: the split and the detectors hear the high-passed signal; the lows come back after, Sub Thru willing.
-			float wl = inL;
-			float wr = inR;
+			// THE SPLIT HEARS THE WHOLE INPUT; the detectors hear each band high-passed (below), so what HP Wet takes is never
+			// measured; HP Wet itself is applied after the correction, and Sub Thru gives back the dry's crossover low.
+			const float wl = inL;
+			const float wr = inR;
 			float lowL = 0.0f;
 			float lowR = 0.0f;
-			if (hpOn) {
-				if (subThru) {
-					lowL = hp.split(0, inL).low; // the crossover's low: the split's high is what `wet` hands the bands
-					lowR = hp.split(1, inR).low;
-				}
-				wl = hp.wet(0, inL);
-				wr = hp.wet(1, inR);
+			if (hpOn && subThru) {
+				lowL = hp.split(0, inL).low; // the crossover's low: its high is what HP Wet leaves of the output
+				lowR = hp.split(1, inR).low;
 			}
 
 			if (untilTick <= 0) {
@@ -288,8 +298,10 @@ struct OpsBalance {
 			float totalR = 0.0f;
 			for (size_t b = 0; b < nb; ++b) {
 				Detector& s = band[b];
-				s.mL += meanCoef * (bl[b] * bl[b] - s.mL);
-				s.mR += meanCoef * (br[b] * br[b] - s.mR);
+				const float hl = hpOn ? detectHp[b].wet(0, bl[b]) : bl[b];
+				const float hr = hpOn ? detectHp[b].wet(1, br[b]) : br[b];
+				s.mL += meanCoef * (hl * hl - s.mL);
+				s.mR += meanCoef * (hr * hr - s.mR);
 				s.eL += (s.mL > s.eL ? attackCoef : releaseCoef) * (s.mL - s.eL);
 				s.eR += (s.mR > s.eR ? attackCoef : releaseCoef) * (s.mR - s.eR);
 				if (s.mL < 1.0e-30f) s.mL = 0.0f;
@@ -343,6 +355,12 @@ struct OpsBalance {
 				if (s.aR < 1.0e-30f) s.aR = 0.0f;
 				if (s.oL < 1.0e-30f) s.oL = 0.0f;
 				if (s.oR < 1.0e-30f) s.oR = 0.0f;
+			}
+			// HP WET, AFTER THE CORRECTION (`fx/wet_highpass.h`): what leaves is the corrected bands high-passed, and the dry's
+			// crossover low beside them when Sub Thru gives it back.
+			if (hpOn) {
+				sumL = hp.wet(0, sumL);
+				sumR = hp.wet(1, sumR);
 			}
 			// THE WHOLE OUTPUT'S CORRELATION (bands after Widen, lows in), and the point pairs for the picture.
 			{

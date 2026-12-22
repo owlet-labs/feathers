@@ -288,9 +288,15 @@ void Owltt::latchHighpass() {
 	const double clamped = std::clamp(hz, std::exp2(fx::kWetHighpassLog2Min), std::exp2(fx::kWetHighpassLog2Max));
 	hpLatched_ = fx::highpassAt(on, on ? clamped : std::exp2(fx::kWetHighpassLog2Min), sampleRate_, kHpNyquistFraction);
 	hp_.set(hpLatched_);
+	for (fx::WetHighpass& d : detectHp_) {
+		d.set(hpLatched_);
+	}
 	subThru_ = target_.subThru;
 	if (!on) {
 		hp_.reset(); // a filter that is off holds no past: it resumes clean
+		for (fx::WetHighpass& d : detectHp_) {
+			d.reset();
+		}
 	}
 }
 
@@ -352,6 +358,9 @@ void Owltt::resetCrossovers() {
 
 void Owltt::reset() {
 	hp_.reset();
+	for (fx::WetHighpass& d : detectHp_) {
+		d.reset();
+	}
 	for (auto& ring : subRing_) {
 		std::fill(ring.begin(), ring.end(), 0.0f);
 	}
@@ -1281,9 +1290,11 @@ void Owltt::processStereoSlice(float* left, float* right, int frames) {
 			driveDb = driveRun[i];
 			drive = driveGainOf(std::clamp(driveDb, kDriveMinDb, kDriveMaxDb));
 		}
-		// HP WET FIRST: what the split and the detectors hear is the high-passed input (then the Drive); the low end it took is held for the sum (Sub Thru).
-		float heardL = left[i];
-		float heardR = right[i];
+		// THE SPLIT HEARS THE WHOLE INPUT (then the Drive): HP Wet is applied after the effect, inside the Blend, as in every
+		// device that has it — and the detectors hear each band high-passed (`detectHp_`), so the low end it takes still
+		// drives no gain. The low end the crossover takes from the dry is held for the sum (Sub Thru).
+		const float heardL = left[i];
+		const float heardR = right[i];
 		// THE DRY AS THE HP WET CROSSOVER PASSES IT (its whole: low + high, an allpass), for the Blend: against the raw
 		// input the high-passed bands would cancel round HP Wet's corner at a partial Blend (`fx/wet_highpass.h`).
 		float dryInL = left[i];
@@ -1296,11 +1307,9 @@ void Owltt::processStereoSlice(float* left, float* right, int frames) {
 			dryInL = spL.whole;
 			dryInR = spR.whole;
 			if (subThru_) {
-				subL = spL.low; // the crossover's low: its high is what `wet` hands the bands
+				subL = spL.low; // the crossover's low: its high is what HP Wet leaves of the wet
 				subR = spR.low;
 			}
-			heardL = hp_.wet(0, left[i]);
-			heardR = hp_.wet(1, right[i]);
 		}
 		const float inL = heardL * drive;
 		const float inR = heardR * drive;
@@ -1507,6 +1516,22 @@ void Owltt::processStereoSlice(float* left, float* right, int frames) {
 	}
 	const float link = std::clamp(target_.stereoLink, 0.0f, 1.0f);
 
+	// THE DETECTORS' FEED: each band as it is, or — while HP Wet runs — the band high-passed (the band of a high-passed
+	// input: the crossovers are linear), so what HP Wet removes never drives a gain. After the band's level and its M/S.
+	std::array<std::array<float, static_cast<size_t>(Owltt::kSliceFrames)>, 3> heardBandL {}, heardBandR {};
+	std::array<const float*, 3> detectL = { bandL[0], bandL[1], bandL[2] };
+	std::array<const float*, 3> detectR = { bandR[0], bandR[1], bandR[2] };
+	if (hpLatched_.on) {
+		for (size_t b = 0; b < 3; ++b) {
+			for (int i = 0; i < frames; ++i) {
+				heardBandL[b][static_cast<size_t>(i)] = detectHp_[b].wet(0, bandL[b][i]);
+				heardBandR[b][static_cast<size_t>(i)] = detectHp_[b].wet(1, bandR[b][i]);
+			}
+			detectL[b] = heardBandL[b].data();
+			detectR[b] = heardBandR[b].data();
+		}
+	}
+
 	std::array<std::array<float, 2>, 3> channelGains {};
 	for (size_t b = 0; b < 3; ++b) {
 		// THE DETECTOR'S SMOOTHING, ADVANCED BY THE BLOCK'S LENGTH rather than by one step per call.
@@ -1530,7 +1555,7 @@ void Owltt::processStereoSlice(float* left, float* right, int frames) {
 		// **IN M/S IT IS ALWAYS THE LOUDER OF MID AND SIDE, never their mean.** The mean is an L/R answer to a
 		// wide high band (`useAvgEnvelope`); applied to Mid and Side it would read a mono signal (Side 0) at
 		// half its level, 6 dB under what L/R reads it at, so switching to M/S would move every threshold.
-		bands_[b].updateLevel(bandL[b], bandR[b], static_cast<size_t>(frames), levelAlpha,
+		bands_[b].updateLevel(detectL[b], detectR[b], static_cast<size_t>(frames), levelAlpha,
 		                      1.0f - levelAlpha, useAvgEnvelope && !midSide, kPeakStride[b]);
 		const float bandSkew = std::clamp(upDownSkew_ + skewOffset_[b], -1.0f, 1.0f);
 		bandRatios_[b] = bands_[b].getEffectiveRatioDown(bandSkew);
@@ -1548,7 +1573,7 @@ void Owltt::processStereoSlice(float* left, float* right, int frames) {
 		// ends: at Link 1 it is `0 * own + shared`, the linked level to the bit, so both channels run the
 		// linked compressor's trajectory and the device is the one it was before LQ (pinned by "LQ: at the
 		// default stereo settings OWLTT renders bit-identically"); at Link 0 it is the channel's own.
-		const std::array<const float*, 2> buffers { bandL[b], bandR[b] };
+		const std::array<const float*, 2> buffers { detectL[b], detectR[b] };
 		for (size_t c = 0; c < 2; ++c) {
 			BandCompressor& channel = channels_[b][c];
 			channel.updateLevel(buffers[c], buffers[c], static_cast<size_t>(frames), levelAlpha, 1.0f - levelAlpha,
@@ -1646,10 +1671,6 @@ void Owltt::processStereoSlice(float* left, float* right, int frames) {
 			sumR += R;
 		}
 
-		if (hpLatched_.on && subThru_) {
-			sumL += subHeldL[i]; // the lows, uncompressed, in time with the bands, ahead of the Output Gain and the master clip
-			sumR += subHeldR[i];
-		}
 		// Output gain.
 		sumL *= smoothedOutputGain_;
 		sumR *= smoothedOutputGain_;
@@ -1661,6 +1682,17 @@ void Owltt::processStereoSlice(float* left, float* right, int frames) {
 		if (target_.softClip && target_.clipOnly != 1) { // the sum stage: Master and Both, not Bands
 			sumL = softClip(sumL, kOutputClipKnee);
 			sumR = softClip(sumR, kOutputClipKnee);
+		}
+
+		// HP WET, AFTER THE EFFECT AND INSIDE THE BLEND (`fx/wet_highpass.h`); Sub Thru adds the dry's crossover low, in time
+		// with the bands and through their allpass, after the Output Gain and the clip (it is the dry's, at unity).
+		if (hpLatched_.on) {
+			sumL = hp_.wet(0, sumL);
+			sumR = hp_.wet(1, sumR);
+			if (subThru_) {
+				sumL += subHeldL[i];
+				sumR += subHeldR[i];
+			}
 		}
 
 		// Track output peak (firmware: peakThisBuffer) — AFTER the clipper, where the firmware reads

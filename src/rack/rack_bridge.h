@@ -409,6 +409,7 @@ public:
 
 	/// THE RECORD'S ROW. Absent is the declared default, never zero (`device_row.h`'s rule).
 	float fieldAt(DeviceInstanceId device, size_t control) const override;
+	float baseFieldAt(DeviceInstanceId device, size_t control) const override;
 	/// THE BASE WRITE `setField` always was, with no per-sound routing in front of it.
 	void setFieldBase(DeviceInstanceId device, size_t control, float value);
 	void setFieldAs(DeviceInstanceId device, size_t control, float value, std::optional<uint32_t> sound) override;
@@ -425,9 +426,7 @@ public:
 		return d != nullptr && control < d->params.size()
 		       && scenes_.setFlag(device, d->params[control].key, perSound ? SceneFlag::PerSound : SceneFlag::Shared);
 	}
-	[[nodiscard]] float sceneShownAt(DeviceInstanceId device, size_t control) const override {
-		return sceneShown(sceneSite(), record_.descriptorOf(device), device, control, fieldAt(device, control));
-	}
+
 	/// INTO THE RECORD, at once; the engine has it after the next drain.
 	void setField(DeviceInstanceId device, size_t control, float value) override;
 	/// A MOMENTARY'S RELEASE: held until a drain has the rise (`HeldFalls`).

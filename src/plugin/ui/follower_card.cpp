@@ -46,13 +46,15 @@ class FollowerModeEdit final : public EditRecord {
 public:
 	FollowerModeEdit(backplane::DeviceHost& host, DeviceInstanceId id, std::vector<DeviceFieldChange> changes,
 	                 std::vector<backplane::Route> routes)
-	    : host_(host), device_(id), changes_(std::move(changes)), routes_(std::move(routes)) {}
+	    : host_(host), device_(id), changes_(std::move(changes)), routes_(std::move(routes)) {
+		stampSounds(host_, device_, changes_);
+	}
 
 	void undo() const override {
 		{
 			backplane::ControlGestureScope gesture(host_, device_);
 			for (const DeviceFieldChange& c : changes_) {
-				gesture.setField(c.control, c.before);
+				gesture.setFieldAs(c.control, c.before, c.sound);
 			}
 		}
 		(void)host_.takePrunedRoutes(); // a flip back prunes nothing this step made; whatever it reports is not ours
@@ -66,7 +68,7 @@ public:
 	void redo() const override {
 		backplane::ControlGestureScope gesture(host_, device_);
 		for (const DeviceFieldChange& c : changes_) {
-			gesture.setField(c.control, c.after);
+			gesture.setFieldAs(c.control, c.after, c.sound);
 		}
 		(void)host_.takePrunedRoutes();
 	}

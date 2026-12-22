@@ -152,6 +152,13 @@ void VerticalFader::refreshWatch() {
 }
 
 void VerticalFader::draw(visage::Canvas& canvas) {
+	drawFace(canvas);
+	if (controlEditsSound(control_)) {
+		drawPerSoundDot(canvas);
+	}
+}
+
+void VerticalFader::drawFace(visage::Canvas& canvas) {
 	refreshWatch();
 	const float w = width();
 	const float h = height();

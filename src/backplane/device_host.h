@@ -165,7 +165,10 @@ public:
 	/// **A WRITE TO A NAMED DESTINATION, for an undo**: `sound` set writes that sound's offset (whichever sound is named now, and even with one live
 	/// sound); unset writes the base (even when a sound is named now). A host that edits no sound writes as `setField` does.
 	virtual void setFieldAs(DeviceInstanceId device, size_t control, float value, std::optional<uint32_t> /*sound*/) { setField(device, control, value); }
-	/// **WHAT THE CONTROL SHOWS**: `fieldAt`, the base, unless an edit would go to a sound's offset, then that sound's value (base + its offset).
+	/// **THE STORED BASE**, whatever sound an edit goes to. `fieldAt` is what a hand sees and edits: the edited sound's value (base + its offset) while an
+	/// edit of a per-sound control would go to a sound, the base otherwise. A host that edits no sound answers the same for both.
+	[[nodiscard]] virtual float baseFieldAt(DeviceInstanceId device, size_t control) const { return fieldAt(device, control); }
+	/// What the control shows: `fieldAt`.
 	[[nodiscard]] virtual float sceneShownAt(DeviceInstanceId device, size_t control) const { return fieldAt(device, control); }
 
 	/// HOW MANY FIELDS THAT DEVICE'S ROW ACTUALLY CARRIES.
@@ -902,6 +905,16 @@ public:
 			begun_.push_back(index);
 		}
 		host_.setField(device_, index, value);
+	}
+	/// `setField` for an undo: the write goes to `sound`'s offset (or the base when none), whichever sound is named now (`DeviceHost::setFieldAs`).
+	void setFieldAs(size_t index, float value, std::optional<uint32_t> sound) {
+		const device::Descriptor* d = host_.descriptorOf(device_);
+		if (d != nullptr && index < d->params.size() && std::find(begun_.begin(), begun_.end(), index) == begun_.end()
+		    && heldValue(*d, index) != device::coerceControl(d->params[index], value)) {
+			host_.beginControlGesture(device_, index);
+			begun_.push_back(index);
+		}
+		host_.setFieldAs(device_, index, value, sound);
 	}
 
 private:

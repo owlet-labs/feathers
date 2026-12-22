@@ -21,6 +21,7 @@
 
 #include "plugin/ui/value_announce.h"
 #include "plugin/ui/value_box.h"
+#include "plugin/ui/per_sound_mark.h"
 
 #include "plugin/ui/menu_anchor.h"
 #include "plugin/ui/mod_route_menu.h"
@@ -279,7 +280,7 @@ ControlFace::ModLook ValueBox::modLookFor(const device::Modulatable& c) const {
 	if (&c != &control_ || !state.isDestination) {
 		return {};
 	}
-	return { true, lit(), barBounds().height() > 0.0f || state.routedElsewhere || state.amount != 0.0f };
+	return { true, lit(), barBounds().height() > 0.0f || state.routedElsewhere || state.amount != 0.0f, controlEditsSound(control_) };
 }
 
 visage::Bounds ValueBox::barBounds() const {
@@ -812,6 +813,13 @@ void ValueBox::refreshWatch() {
 }
 
 void ValueBox::draw(visage::Canvas& canvas) {
+	drawFace(canvas);
+	if (controlEditsSound(control_)) {
+		drawPerSoundDot(canvas); // an edit of this control goes to the named sound's own value
+	}
+}
+
+void ValueBox::drawFace(visage::Canvas& canvas) {
 	// **AND AGAIN HERE, BECAUSE A LAYOUT IS NOT THE LAST WORD.** `resized` catches every seated box in
 	// a headless fixture; a paint catches the case a layout cannot — a state installed after the last
 	// relayout and before the next frame. Once the state is found this is a pointer compare.

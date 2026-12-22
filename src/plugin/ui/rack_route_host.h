@@ -49,6 +49,7 @@ public:
 	const backplane::Axes& axes() const noexcept override { return host_.axes(); }
 	backplane::DeviceView devices() const noexcept override { return host_.devices(); }
 	float fieldAt(DeviceInstanceId device, size_t control) const override { return host_.fieldAt(device, control); }
+	float baseFieldAt(DeviceInstanceId device, size_t control) const override { return host_.baseFieldAt(device, control); }
 	void setField(DeviceInstanceId device, size_t control, float value) override { host_.setField(device, control, value); }
 	[[nodiscard]] SceneControl sceneControlOf(DeviceInstanceId device, size_t control) const override { return host_.sceneControlOf(device, control); }
 	bool setScenePerSound(DeviceInstanceId device, size_t control, bool perSound) override { return host_.setScenePerSound(device, control, perSound); }

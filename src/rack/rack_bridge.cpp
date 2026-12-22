@@ -460,6 +460,12 @@ bool RackBridge::isBoundMacroKnob(DeviceInstanceId device, size_t control) const
 }
 
 float RackBridge::fieldAt(DeviceInstanceId device, size_t control) const {
+	// **WHAT A HAND SEES AND EDITS**: with two or more live sounds and a per-sound control, the edited sound's value (base + its offset); otherwise the
+	// base. Every card reads this, so a plot, a box and an undo's "before" agree with where the next edit goes. The stored base is `baseFieldAt`.
+	return sceneShown(sceneSite(), record_.descriptorOf(device), device, control, baseFieldAt(device, control));
+}
+
+float RackBridge::baseFieldAt(DeviceInstanceId device, size_t control) const {
 	if (boundMacros_.read != nullptr && isBoundMacroKnob(device, control)) {
 		return boundMacros_.read(control); // the container's own Macro parameter: one store
 	}
@@ -477,7 +483,7 @@ float RackBridge::fieldAt(DeviceInstanceId device, size_t control) const {
 void RackBridge::setField(DeviceInstanceId device, size_t control, float value) {
 	// A PER-SOUND EDIT: with two or more live sounds, a control the scenes' writer takes has the named sound's offset written and the base left alone.
 	if (soundEdit_ != nullptr && !(boundMacros_.write != nullptr && isBoundMacroKnob(device, control))
-	    && routeSceneEdit(sceneSite(), record_.descriptorOf(device), device, control, value, fieldAt(device, control))) {
+	    && routeSceneEdit(sceneSite(), record_.descriptorOf(device), device, control, value, baseFieldAt(device, control))) {
 		return;
 	}
 	setFieldBase(device, control, value);
@@ -488,7 +494,7 @@ void RackBridge::setFieldAs(DeviceInstanceId device, size_t control, float value
 		setFieldBase(device, control, value); // an undo of a base edit writes the base, whatever sound is named now
 		return;
 	}
-	(void)writeSceneOffset(sceneSite(), record_.descriptorOf(device), device, control, value, fieldAt(device, control), *sound);
+	(void)writeSceneOffset(sceneSite(), record_.descriptorOf(device), device, control, value, baseFieldAt(device, control), *sound);
 }
 
 void RackBridge::setFieldBase(DeviceInstanceId device, size_t control, float value) {
@@ -506,7 +512,7 @@ void RackBridge::setFieldBase(DeviceInstanceId device, size_t control, float val
 	// edit and tells the host nothing (`SlotOwner::onHandWrite`, the T6b review's rule, Feathers' too). The
 	// dirty mark below is mainline's (JV) and asks the same question of the record's value.
 	heldFalls_.drop(device, control); // a plain write supersedes a held release
-	const float before = fieldAt(device, control);
+	const float before = baseFieldAt(device, control);
 	const bool recordHadIt = slots_ != nullptr ? slots_->recordHolds(device, control, value)
 	                                           : (nested_ != nullptr && nested_->recordHolds(device, control, value));
 	if (record_.setField(device, control, value)) {
@@ -530,7 +536,7 @@ void RackBridge::setFieldBase(DeviceInstanceId device, size_t control, float val
 float RackBridge::modulatedFieldAt(DeviceInstanceId device, size_t control) const {
 	const size_t slot = mirrorSlotOf(device);
 	if (slot == kNoSlot || control >= controlStride_ || control >= loadSize(m_.fieldsPresent[slot])) {
-		return fieldAt(device, control);
+		return baseFieldAt(device, control);
 	}
 	return loadFloat(m_.modulated[slot * controlStride_ + control]);
 }
@@ -700,7 +706,7 @@ bool RackBridge::inVoiceStage(DeviceInstanceId device) const {
 				continue; // a modulator or a note device stands outside the audio walk
 			}
 			const auto valueOf = [&](size_t c) {
-				return c < fieldsPresentAt(id) ? fieldAt(id, c) : c < d->params.size() ? static_cast<float>(d->params[c].def) : 0.0f;
+				return c < fieldsPresentAt(id) ? baseFieldAt(id, c) : c < d->params.size() ? static_cast<float>(d->params[c].def) : 0.0f;
 			};
 			bool poly = d->container == nullptr && d->traits.perVoiceControl >= 0
 			            && valueOf(static_cast<size_t>(d->traits.perVoiceControl)) >= 0.5f && device::polyAllowed(*d, valueOf);
@@ -711,7 +717,7 @@ bool RackBridge::inVoiceStage(DeviceInstanceId device) const {
 				float row[device::kMaxDeviceFields] {};
 				const size_t count = std::min({ d->params.size(), fieldsPresentAt(id), device::kMaxDeviceFields });
 				for (size_t c = 0; c < count; ++c) {
-					row[c] = fieldAt(id, c);
+					row[c] = baseFieldAt(id, c);
 				}
 				poly = d->audio->latencySamples(nullptr, row, count, engine_.sampleRate()) == 0;
 			}
@@ -1610,7 +1616,7 @@ void RackBridge::releaseField(DeviceInstanceId device, size_t control, float val
 	const device::Descriptor* d = record_.descriptorOf(device);
 	const float coerced = d != nullptr && control < d->params.size() ? device::coerceControl(d->params[control], value) : value;
 	const uint32_t adopted = drainedMirror_.load(std::memory_order_acquire);
-	if (adopted != 0 && heldFalls_.hold(device, control, fieldAt(device, control), coerced, adopted)) {
+	if (adopted != 0 && heldFalls_.hold(device, control, baseFieldAt(device, control), coerced, adopted)) {
 		return;
 	}
 	setField(device, control, value);

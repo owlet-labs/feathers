@@ -98,6 +98,8 @@ public:
 	ValueBox(device::Modulatable& control, std::string label);
 
 	void draw(visage::Canvas& canvas) override;
+	/// THE FACE ITSELF; `draw` adds the per-sound dot over it.
+	void drawFace(visage::Canvas& canvas);
 
 	/// **ALSO WHERE THE SUBSCRIPTION IS TAKEN — see `refreshWatch`.** A layout is the earliest moment
 	/// every seated box passes through, and unlike a paint it happens in a HEADLESS fixture, so a case

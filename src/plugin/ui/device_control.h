@@ -316,7 +316,17 @@ struct DeviceFieldChange {
 	size_t control = 0;
 	float before = 0.0f;
 	float after = 0.0f;
+	/// THE SOUND THE EDIT WENT TO (`DeviceHost::editSoundOf`), stamped when the record is made (`stampSounds`): undo and redo write that sound's offset, or the
+	/// base when none, whichever sound is named when they are pressed.
+	std::optional<uint32_t> sound = std::nullopt;
 };
+
+/// Stamp each change with the sound its control's edit goes to now. Called by every record built from changes, at the moment it is recorded.
+inline void stampSounds(const backplane::DeviceHost& host, DeviceInstanceId device, std::vector<DeviceFieldChange>& changes) {
+	for (DeviceFieldChange& c : changes) {
+		c.sound = host.editSoundOf(device, c.control);
+	}
+}
 
 /// **A WHOLE VERB'S WORTH OF FIELDS, AS ONE UNDO STEP.** The drawn device's Flatten, Reset and two Copies
 /// each move up to 120 fields, and each was up to 120 separate `DeviceValueEdit`s until this existed; a pad's
@@ -332,19 +342,21 @@ class DeviceFieldsEdit final : public EditRecord {
 public:
 	DeviceFieldsEdit(backplane::DeviceHost& host, DeviceInstanceId id, std::vector<DeviceFieldChange> changes,
 	                 const char* verb)
-	    : host_(host), device_(id), changes_(std::move(changes)), verb_(verb) {}
+	    : host_(host), device_(id), changes_(std::move(changes)), verb_(verb) {
+		stampSounds(host_, device_, changes_);
+	}
 
 	// ONE HOST GESTURE PER UNDO OR REDO, per control it moves (host slots, T6b review).
 	void undo() const override {
 		backplane::ControlGestureScope gesture(host_, device_);
 		for (const DeviceFieldChange& c : changes_) {
-			gesture.setField(c.control, c.before);
+			gesture.setFieldAs(c.control, c.before, c.sound);
 		}
 	}
 	void redo() const override {
 		backplane::ControlGestureScope gesture(host_, device_);
 		for (const DeviceFieldChange& c : changes_) {
-			gesture.setField(c.control, c.after);
+			gesture.setFieldAs(c.control, c.after, c.sound);
 		}
 	}
 	/// A STRING LITERAL FROM THE CALL SITE, which is what `EditRecord::verb`'s `const char*` already asks of

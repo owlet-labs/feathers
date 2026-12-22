@@ -17,6 +17,7 @@
 
 #pragma once
 
+#include "plugin/ui/per_sound_mark.h"
 #include "device/modulatable.h"
 #include "plugin/ui/frame_watchers.h"
 #include "plugin/ui/knob.h"
@@ -61,11 +62,15 @@ public:
 	void offeredControls(std::vector<Offered>& out) const override { out.push_back({ &control_, Road::Face }); }
 	/// `modMarks`, for the glow-honesty sweep (`ui::ControlFace::modLookFor`): nothing unless `setShowsModulation`.
 	[[nodiscard]] ModLook modLookFor(const device::Modulatable& c) const override {
-		if (&c != &control_ || !showsModulation_ || !control_.display().isDestination) {
+		if (&c != &control_ || !control_.display().isDestination) {
 			return {};
 		}
+		const bool perSound = controlEditsSound(control_);
+		if (!showsModulation_) {
+			return { false, false, false, perSound }; // a chip that draws no modulation still wears the per-sound dot
+		}
 		const ModMarks m = modMarks();
-		return { true, m.glow, m.ring };
+		return { true, m.glow, m.ring, perSound };
 	}
 
 	/// `control` is borrowed and must outlive the chip — the card owns both. **AND THAT NOW COVERS THE
@@ -123,6 +128,8 @@ public:
 	[[nodiscard]] float drawnCaptionSize() const;
 
 	void draw(visage::Canvas& canvas) override;
+	/// THE FACE ITSELF; `draw` adds the per-sound dot over it.
+	void drawFace(visage::Canvas& canvas);
 
 	/// **WHAT A SWITCH IS WORTH IN A LIST ROW.** `env_card.h`'s own `kChipHeight`, so a chip seated by
 	/// a generic surface and a chip drawn by a hand-written card are the same object at the same size.

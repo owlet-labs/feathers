@@ -85,6 +85,10 @@ public:
 	/// draws. inside measured it at 5.85 us for one card and 14-40 us for eight. The bridge answers a
 	/// field directly, from whichever chain holds the device.
 	float fieldAt(DeviceInstanceId device, size_t control) const override {
+		// WHAT A HAND SEES AND EDITS: the edited sound's value while an edit of this per-sound control would go to a sound, else the base.
+		return rack::sceneShown(bridge_.sceneSite(), bridge_.descriptorOf(device), device, control, baseFieldAt(device, control));
+	}
+	float baseFieldAt(DeviceInstanceId device, size_t control) const override {
 		if (bridge_.isBoundMacroKnob(device, control)) {
 			return static_cast<float>(bridge_.value(static_cast<clap_id>(hostMacroParam(control)))); // the host parameter itself
 		}
@@ -141,7 +145,7 @@ public:
 			return;
 		}
 		// A PER-SOUND EDIT: two or more live sounds, and a control the scenes' writer takes: the named sound's offset is written, the base is not.
-		if (rack::routeSceneEdit(bridge_.sceneSite(), bridge_.descriptorOf(device), device, control, value, fieldAt(device, control))) {
+		if (rack::routeSceneEdit(bridge_.sceneSite(), bridge_.descriptorOf(device), device, control, value, baseFieldAt(device, control))) {
 			return;
 		}
 		bridge_.setDeviceControl(device, control, value);
@@ -157,7 +161,7 @@ public:
 			bridge_.setDeviceControl(device, control, value);
 			return;
 		}
-		(void)rack::writeSceneOffset(bridge_.sceneSite(), bridge_.descriptorOf(device), device, control, value, fieldAt(device, control), *sound);
+		(void)rack::writeSceneOffset(bridge_.sceneSite(), bridge_.descriptorOf(device), device, control, value, baseFieldAt(device, control), *sound);
 	}
 	[[nodiscard]] std::optional<uint32_t> editSoundOf(DeviceInstanceId device, size_t control) const override {
 		return rack::editSoundFor(bridge_.sceneSite(), bridge_.descriptorOf(device), device, control);
@@ -168,7 +172,7 @@ public:
 			setField(device, control, value); // extra state: no engine reads a rise of it
 			return;
 		}
-		if (rack::routeSceneEdit(bridge_.sceneSite(), bridge_.descriptorOf(device), device, control, value, fieldAt(device, control))) {
+		if (rack::routeSceneEdit(bridge_.sceneSite(), bridge_.descriptorOf(device), device, control, value, baseFieldAt(device, control))) {
 			return;
 		}
 		bridge_.releaseDeviceControl(device, control, value);
@@ -184,9 +188,7 @@ public:
 		return owner != nullptr && desc != nullptr && control < desc->params.size()
 		       && owner->setFlag(device, desc->params[control].key, perSound ? rack::SceneFlag::PerSound : rack::SceneFlag::Shared);
 	}
-	[[nodiscard]] float sceneShownAt(DeviceInstanceId device, size_t control) const override {
-		return rack::sceneShown(bridge_.sceneSite(), bridge_.descriptorOf(device), device, control, fieldAt(device, control));
-	}
+
 	std::vector<backplane::Route> takePrunedRoutes() override { return bridge_.fragmentRecord().takePrunedRoutes(); }
 	/// THE HOST SLOTS' GESTURE ROAD (T6b) — the bridge owns the pool and the outbox.
 	void beginControlGesture(DeviceInstanceId device, size_t control) override {

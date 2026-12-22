@@ -20,6 +20,7 @@
 #include "device/modulatable.h"
 #include "plugin/ui/value_announce.h"
 #include "plugin/ui/frame_watchers.h"
+#include "plugin/ui/per_sound_mark.h"
 #include "plugin/ui/tooltip.h"
 
 #include <functional>
@@ -53,7 +54,7 @@ public:
 			return {};
 		}
 		const device::ModDisplay d = control_.display();
-		return { d.isDestination, d.isDestination && d.routable, d.isDestination && (d.amount != 0.0f || d.routedElsewhere) };
+		return { d.isDestination, d.isDestination && d.routable, d.isDestination && (d.amount != 0.0f || d.routedElsewhere), d.isDestination && controlEditsSound(control_) };
 	}
 
 	static constexpr float kSlop = 3.0f;
@@ -70,6 +71,7 @@ public:
 	void setAnnouncer(std::function<void(const std::string&)> announce) { announce_ = std::move(announce); }
 
 	void draw(visage::Canvas& canvas) override;
+	void drawFace(visage::Canvas& canvas);
 	void resized() override { refreshWatch(); }
 
 	[[nodiscard]] device::Modulatable& control() const noexcept { return control_; }

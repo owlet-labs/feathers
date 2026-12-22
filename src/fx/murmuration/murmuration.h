@@ -95,6 +95,9 @@ public:
 	[[nodiscard]] uint64_t passForTest() const noexcept { return pass_; }
 	/// BIRD k's LEVEL UNDER MOTION right now (1 with no Tremolo or Flutter).
 	[[nodiscard]] double motionLevelForTest(int bird) const noexcept { return motion_[static_cast<size_t>(bird)].to.amp; }
+	/// BIRD k's TWIN NOTE right now, in Hz (sample rate over its comb's delay), and Twin's amount at the tick's end.
+	[[nodiscard]] double twinHzForTest(int bird) const noexcept { return sampleRate_ / twins_[static_cast<size_t>(bird)].delayTo; }
+	[[nodiscard]] double twinForTest() const noexcept { return twinTo_; }
 	/// THIS PASS'S PITCH RATIO round the loop (1: the shifter is out of it).
 	[[nodiscard]] double passRatioForTest() const noexcept { return passRatio_; }
 	/// HOW ALIKE THE CLOUD'S READS ARE, as measured (1: all the same read).
@@ -183,6 +186,24 @@ private:
 	};
 	[[nodiscard]] MotionNow motionNow(int bird) const noexcept;
 	void advanceMotion() noexcept;
+	/// EACH BIRD'S TWIN: its comb's delay (samples) at the tick's two ends — the render glides between them, so a turn of
+	/// Pitch bends the note rather than stepping it.
+	struct TwinState {
+		double delayFrom = 2.0;
+		double delayTo = 2.0;
+	};
+	std::array<TwinState, kMaxBirds> twins_ {};
+	double twinFrom_ = 0.0; ///< Twin's amount at the tick's two ends
+	double twinTo_ = 0.0;
+	/// THE TWINS' LINES: kMaxBirds lines of twinLen_ each, per channel, one write head for all. Allocated in `prepare`.
+	std::vector<float> twinL_;
+	std::vector<float> twinR_;
+	size_t twinLen_ = 4;
+	size_t twinHead_ = 0;
+	size_t twinClear_ = 0; ///< samples still to write as silence after Twin went to 0, so no old ring waits in a line
+	void advanceTwin() noexcept;
+	/// BIRD k's READ x THROUGH ITS TWIN, at amount t and delay D: the comb's state written, what is heard returned.
+	[[nodiscard]] double twinned(std::vector<float>& line, int bird, double x, double t, double delay) noexcept;
 	/// THE CHOSEN ARP FAMILY'S OWN VALUE.
 	[[nodiscard]] float arpValueNow() const noexcept {
 		return target_.arpValue[static_cast<size_t>(std::clamp(target_.arpKind, 0, static_cast<int>(kArpKinds) - 1))];

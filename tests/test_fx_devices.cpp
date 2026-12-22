@@ -3159,8 +3159,12 @@ std::vector<std::string> honestyExpected() {
 	// REGEN, TONE AND STARTLE act on what the same loop feeds back, so the same holds for them (Regen's first echo is a whole
 	// step after the sound, and Startle only decides whether that echo reaches the predator). Startle by value: "with Startle
 	// on, Regen's echoes startle the flock again; off, they enter after the predator".
-	for (const char* control :
-	     { "Arp", "Shimmer", "Octaves", "Fifths", "Major", "Minor", "Sync", "Rate", "Regen", "Tone", "Startle" }) {
+	// TWIN SPREAD moves each twin's echo off Pitch's period, and at the default Pitch (220 Hz, 218 samples) the nearest
+	// spread echo is ~150 samples after a bird's first read — which, with the flock's own lag, lands past this 256-frame
+	// window (Pitch is heard because its top puts the echo 23 samples behind). Asserted by value: "Spread tunes every bird's
+	// twin apart; Pitch moves them together" and "Twin's laws".
+	for (const char* control : { "Arp", "Shimmer", "Octaves", "Fifths", "Major", "Minor", "Sync", "Rate", "Regen", "Tone",
+	                             "Startle", "Twin Spread" }) {
 		expected.push_back(std::string("Murmuration :: Murmuration ") + control);
 	}
 	// **SIDECHAIN INJECT'S GAIN (backlog NW) SCALES THE SIDECHAIN, WHICH THIS SWEEP NEVER HANDS IT**: the fixture runs devices

@@ -79,6 +79,9 @@ Row rowOf(const State& state) {
 	}
 	row[static_cast<size_t>(Param::MotionRate)] = s.motionRate;
 	row[static_cast<size_t>(Param::MotionDepth)] = s.motionDepth;
+	row[static_cast<size_t>(Param::Twin)] = s.twin;
+	row[static_cast<size_t>(Param::TwinPitch)] = s.twinPitch;
+	row[static_cast<size_t>(Param::TwinSpread)] = s.twinSpread;
 	row[static_cast<size_t>(Param::Roost)] = s.roost ? 1.0f : 0.0f;
 	row[static_cast<size_t>(Param::Mix)] = s.mix;
 	row[static_cast<size_t>(Param::Seed)] = static_cast<float>(s.seed);
@@ -126,6 +129,9 @@ State stateOf(const Row& row, size_t fieldsPresent) {
 	}
 	s.motionRate = read(Param::MotionRate);
 	s.motionDepth = read(Param::MotionDepth);
+	s.twin = read(Param::Twin);
+	s.twinPitch = read(Param::TwinPitch);
+	s.twinSpread = read(Param::TwinSpread);
 	s.roost = read(Param::Roost) >= 0.5f;
 	s.mix = read(Param::Mix);
 	s.seed = static_cast<int>(std::lround(read(Param::Seed)));

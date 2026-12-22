@@ -75,6 +75,10 @@ void Murmuration::prepare(double sampleRate) {
 	loopLineL_.assign(loopFrames, 0.0f);
 	loopLineR_.assign(loopFrames, 0.0f);
 	shifterWindow_ = std::max(2.0, kShifterWindowSeconds * sampleRate_);
+	// THE TWINS' LINES, sized from the lowest note any twin can take — never from a setting.
+	twinLen_ = static_cast<size_t>(std::ceil(sampleRate_ / kTwinLowestHz)) + 4u;
+	twinL_.assign(twinLen_ * static_cast<size_t>(kMaxBirds), 0.0f);
+	twinR_.assign(twinLen_ * static_cast<size_t>(kMaxBirds), 0.0f);
 	writtenHistory_.assign(loopFrames / static_cast<size_t>(kTickSamples) + 4u, 0.0);
 	fastUp_ = stepFor(kOnsetFastSeconds, sampleRate_);
 	onsetHighPassStep_ = 1.0 - std::exp(-2.0 * 3.141592653589793 * kOnsetHighPassHz / sampleRate_);
@@ -108,6 +112,12 @@ void Murmuration::reset() noexcept {
 	distance_ = {};
 	motion_ = {};
 	motionOn_ = false;
+	twins_ = {};
+	twinFrom_ = twinTo_ = 0.0;
+	std::fill(twinL_.begin(), twinL_.end(), 0.0f);
+	std::fill(twinR_.begin(), twinR_.end(), 0.0f);
+	twinHead_ = 0;
+	twinClear_ = 0;
 	agitation_ = 0.0f;
 	feedback_ = 0.0;
 	mixPower_ = 0.0;
@@ -458,6 +468,51 @@ void Murmuration::advanceMotion() noexcept {
 	}
 }
 
+void Murmuration::advanceTwin() noexcept {
+	// ONE TICK OF THE TWINS: the amount and every bird's note at the tick's end. A twin coming in from 0 starts on its
+	// note rather than gliding from wherever it last was.
+	const bool wasOff = twinTo_ == 0.0;
+	twinFrom_ = twinTo_;
+	twinTo_ = static_cast<double>(std::clamp(target_.twin, 0.0f, 1.0f));
+	if (twinTo_ == 0.0) {
+		if (!wasOff) {
+			twinClear_ = twinLen_; // it is going out: its lines are written silent behind it
+		}
+		return;
+	}
+	twinClear_ = 0;
+	const double longest = static_cast<double>(twinLen_ - 3);
+	// EVERY BIRD, NOT ONLY THE FLOCK'S: a bird the Flock knob adds comes in on its own note.
+	for (int k = 0; k < kMaxBirds; ++k) {
+		TwinState& t = twins_[static_cast<size_t>(k)];
+		t.delayFrom = t.delayTo;
+		t.delayTo = std::clamp(sampleRate_ / twinHz(k, target_.twinPitch, target_.twinSpread), 2.0, longest);
+		if (wasOff) {
+			t.delayFrom = t.delayTo;
+		}
+	}
+}
+
+double Murmuration::twinned(std::vector<float>& line, int bird, double x, double t, double delay) noexcept {
+	// THE COMB: what the twin sang `delay` samples ago (read between samples, so the note is any note), fed back with
+	// the bird's read; heard as the read crossfaded into the comb's power-held output.
+	const size_t base = static_cast<size_t>(bird) * twinLen_;
+	const double back = static_cast<double>(twinHead_) - delay + static_cast<double>(twinLen_);
+	const auto i0 = static_cast<size_t>(back);
+	const double frac = back - static_cast<double>(i0);
+	const size_t a = i0 % twinLen_;
+	const size_t b = (a + 1) % twinLen_;
+	const double past = static_cast<double>(line[base + a]) + (static_cast<double>(line[base + b]) - line[base + a]) * frac;
+	const double g = twinFeedback(t);
+	const double y = x + g * past;
+	const float written = std::fabs(y) < static_cast<double>(kFeedbackFloor) ? 0.0f : static_cast<float>(y);
+	line[base + twinHead_] = written;
+	if (written != 0.0f) {
+		sinceSound_ = 0; // the twin is still ringing: there is sound to come
+	}
+	return x + t * (twinNorm(g) * y - x);
+}
+
 Murmuration::MotionNow Murmuration::motionNow(int bird) const noexcept {
 	MotionNow now;
 	if (!motionOn_) {
@@ -520,6 +575,7 @@ void Murmuration::processFrames(float* left, float* right, int frames, bool mono
 		if (sampleCount_ % static_cast<uint64_t>(kTickSamples) == 0) {
 			tick();
 			advanceMotion();
+			advanceTwin();
 			// THE MAKE-UP'S MEASURE: this tick's returned energy against the energy written one pass before it. A tick
 			// with too little of either says nothing and leaves the estimate where it was.
 			const size_t back = std::min(writtenHistory_.size() - 1, loopLength_ / static_cast<size_t>(kTickSamples));
@@ -637,6 +693,15 @@ void Murmuration::processFrames(float* left, float* right, int frames, bool mono
 			}
 		}
 
+		// THE TWINS AT THIS SAMPLE: the amount glided across the tick (as Motion is), or none at all.
+		const double tickU = static_cast<double>(sampleCount_ % static_cast<uint64_t>(kTickSamples) + 1) / kTickSamples;
+		const bool twinOn = twinFrom_ > 0.0 || twinTo_ > 0.0;
+		const double twinAmt = twinFrom_ + (twinTo_ - twinFrom_) * tickU;
+		const auto twinDelay = [&](int k) {
+			const TwinState& t = twins_[static_cast<size_t>(k)];
+			return t.delayFrom + (t.delayTo - t.delayFrom) * tickU;
+		};
+
 		double wetL = 0.0;
 		double wetR = 0.0;
 		// THE COHERENCE IS MEASURED ON THE LEFT CHANNEL'S READS BEFORE PAN: pan does not change how alike two reads are,
@@ -690,14 +755,16 @@ void Murmuration::processFrames(float* left, float* right, int frames, bool mono
 				DistanceState& d = distance_[static_cast<size_t>(k)];
 				const double xlRead = readAt(bufL_, readLag);
 				d.l = step >= 1.0 ? xlRead : d.l + (xlRead - d.l) * step; // step 1 IS the read, exactly
-				wetL += t.gainL * gain * d.l;
+				// TWIN on the tap: what is heard rings through the bird's comb; the loop takes the plain read.
+				const double delay = twinOn ? twinDelay(k) : 0.0;
+				wetL += t.gainL * gain * (twinOn ? twinned(twinL_, k, d.l, twinAmt, delay) : d.l);
 				loopWetL += xlRead;
 				plainMix += xlRead;
 				readsPower += xlRead * xlRead;
 				if (!mono) {
 					const double xr2 = readAt(bufR_, readLag);
 					d.r = step >= 1.0 ? xr2 : d.r + (xr2 - d.r) * step;
-					wetR += t.gainR * gain * d.r;
+					wetR += t.gainR * gain * (twinOn ? twinned(twinR_, k, d.r, twinAmt, delay) : d.r);
 					loopWetR += xr2;
 				}
 			}
@@ -734,14 +801,17 @@ void Murmuration::processFrames(float* left, float* right, int frames, bool mono
 				DistanceState& d = distance_[static_cast<size_t>(k)];
 				const double xlRead = readAt(bufL_, lag);
 				d.l = step >= 1.0 ? xlRead : d.l + (xlRead - d.l) * step; // step 1 IS the read, exactly
-				wetL += w * swirled.left * gain * d.l;
+				// TWIN on the grain: the windowed read rings through the bird's comb, so the twin sings on across the
+				// bird's grains rather than being cut with each one. The loop takes the plain read.
+				const double delay = twinOn ? twinDelay(k) : 0.0;
+				wetL += swirled.left * gain * (twinOn ? twinned(twinL_, k, w * d.l, twinAmt, delay) : w * d.l);
 				loopWetL += w * xlRead;
 				plainMix += w * xlRead;
 				readsPower += w * xlRead * xlRead;
 				if (!mono) {
 					const double xr2 = readAt(bufR_, lag);
 					d.r = step >= 1.0 ? xr2 : d.r + (xr2 - d.r) * step;
-					wetR += w * swirled.right * gain * d.r;
+					wetR += swirled.right * gain * (twinOn ? twinned(twinR_, k, w * d.r, twinAmt, delay) : w * d.r);
 					loopWetR += w * xr2;
 				}
 				++g.phase;
@@ -753,6 +823,19 @@ void Murmuration::processFrames(float* left, float* right, int frames, bool mono
 			loopWetR *= norm;
 			plainMix *= norm;
 			readsPower *= norm;
+		}
+		// THE TWINS' HEAD moves on; a twin gone out writes its lines silent behind it, once round.
+		if (twinOn || twinClear_ > 0) {
+			if (!twinOn) {
+				for (int k = 0; k < kMaxBirds; ++k) {
+					twinL_[static_cast<size_t>(k) * twinLen_ + twinHead_] = 0.0f;
+					twinR_[static_cast<size_t>(k) * twinLen_ + twinHead_] = 0.0f;
+				}
+				--twinClear_;
+			}
+			if (++twinHead_ >= twinLen_) {
+				twinHead_ = 0;
+			}
 		}
 		// THE COHERENCE, MEASURED: the mix's power against the reads' own, followed; its root is what the mix lost to the
 		// reads disagreeing, and dividing by it keeps the cloud at the reads' level. Held through silence.

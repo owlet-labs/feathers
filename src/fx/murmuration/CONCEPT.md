@@ -21,7 +21,10 @@ pitch, distance in depth is delay. A gathered flock is the dry sound; a scattere
   (whether loud echoes startle the flock again); Motion (each bird's own movement — Tremolo, Vibrato, Swirl,
   Flutter or Glint — each kind with its own unbounded coordinate: 0 is still, and turning it walks a bank of phi
   triangles through how much the birds move, how far out of step, how unlike each other, and the wave's shape; every
-  bird at its own golden-ratio place in that, so no two sound alike) and its Rate; Mix, Flock
+  bird at its own golden-ratio place in that, so no two sound alike) and its Rate and Depth; Twin (every bird's twin,
+  a moment behind it and singing back into itself — a comb, so each bird rings at a note of its own) with its Pitch
+  (the twins' note) and Spread (how far apart the birds' notes are tuned, each at its golden-ratio place within an
+  octave either side); Mix, Flock
   (how many birds), Seed (which flock).
 
 The flock itself, drawn live from the engine, is the card's hero: what the player watches is what they hear.
@@ -44,3 +47,5 @@ The flock itself, drawn live from the engine, is the card's hero: what the playe
    reverse swells, raise **Reverse**.
 8. To tell the birds apart, pick a **Motion** and turn its value up from 0: a flock that tremolos, wavers, swirls,
    flutters or glints, every bird out of step with the rest; **Depth** sets how much of it you hear — and keep turning to find other flocks of it.
+9. For a ringing, pitched flock, raise **Twin**: every bird sings through its own comb, tuned round **Pitch** and
+   spread apart by **Spread** — a chord-cluster shimmer on the scatter, a single resonant note with Spread at 0.

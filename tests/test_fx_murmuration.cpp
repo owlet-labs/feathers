@@ -1587,3 +1587,215 @@ TEST_CASE("a non-finite input sample becomes silence and does not latch; output 
 		CHECK(std::fabs(out.right[i]) <= bound);
 	}
 }
+
+//--------------------------------------------------------------------------------------------------//
+// TWIN.                                                                                              //
+//--------------------------------------------------------------------------------------------------//
+
+TEST_CASE("Twin's laws: every bird its own note round Pitch, within Spread's octaves, and the comb's power held") {
+	// THE GOLDEN FRACTIONS: in -1..1, never two birds alike, and the first few already spread (no two of the first
+	// eight within 0.15 of an octave at full Spread — a triangle of the sequence folds pairs to within 0.09).
+	for (int a = 0; a < mur::kMaxBirds; ++a) {
+		CAPTURE(a);
+		CHECK(std::fabs(mur::twinOffset(a)) <= 1.0);
+		for (int b = 0; b < a; ++b) {
+			CHECK(mur::twinOffset(a) != mur::twinOffset(b));
+			if (a < 8) {
+				CHECK(std::fabs(mur::twinOffset(a) - mur::twinOffset(b)) > 0.15);
+			}
+		}
+	}
+	const auto pitch = static_cast<float>(mur::kTwinHzLog2Default);
+	for (int k = 0; k < mur::kMaxBirds; ++k) {
+		CHECK(mur::twinHz(k, pitch, 0.0f) == doctest::Approx(220.0));
+		CHECK(mur::twinHz(k, pitch, 1.0f) >= 110.0 * 0.9999);
+		CHECK(mur::twinHz(k, pitch, 1.0f) <= 440.0 * 1.0001);
+		CHECK(std::log2(mur::twinHz(k, pitch, 0.5f) / 220.0) == doctest::Approx(0.5 * mur::twinOffset(k)));
+	}
+	// THE LOWEST NOTE a twin can take is what its line is sized for.
+	CHECK(mur::twinHz(0, -100.0f, 0.0f) >= mur::kTwinLowestHz * std::exp2(mur::kTwinSpreadOctaves));
+	// THE MAKE-UP: white power through y = x + g·y[n-D] is 1/(1-g²); the norm squared undoes it exactly.
+	for (const double t : { 0.0, 0.3, 1.0 }) {
+		const double g = mur::twinFeedback(t);
+		CHECK(g < 1.0);
+		CHECK(mur::twinNorm(g) * mur::twinNorm(g) / (1.0 - g * g) == doctest::Approx(1.0));
+	}
+	CHECK(mur::twinFeedback(0.0) == 0.0);
+}
+
+TEST_CASE("Twin at 0 is no twin, to the bit, whatever Pitch and Spread say") {
+	std::vector<float> in = sine(static_cast<size_t>(0.6 * kSampleRate), 330.0, 0.4f, 0);
+	const auto run = [&](float pitch, float spread) {
+		mur::Settings s {};
+		s.cohesion = 0.2f;
+		s.mix = 1.0f;
+		s.twinPitch = pitch;
+		s.twinSpread = spread;
+		mur::Murmuration e;
+		e.prepare(kSampleRate);
+		e.setTarget(s);
+		return render(e, in, 256, &in);
+	};
+	const Run plain = run(static_cast<float>(mur::kTwinHzLog2Default), 0.5f);
+	const Run other = run(static_cast<float>(mur::kTwinHzLog2Max), 1.0f);
+	CHECK(plain.left == other.left);
+	CHECK(plain.right == other.right);
+}
+
+TEST_CASE("a gathered flock's twin is a comb at Pitch: the click comes back one period later, fed back, power held") {
+	// A GATHERED FLOCK IN TAPS reads the input exactly (the case above), so with every twin on one note (Spread 0) the
+	// output is that one comb's impulse response: √(1-g²)·(1, g, g², …) a period apart, the period read between
+	// samples (so each echo is split across the two samples either side, summing to its whole).
+	mur::Settings s = quiet();
+	s.mode = static_cast<int>(mur::Mode::Taps);
+	s.cohesion = 1.0f;
+	s.mix = 1.0f;
+	s.twin = 1.0f;
+	s.twinSpread = 0.0f;
+	mur::Murmuration e;
+	e.prepare(kSampleRate);
+	e.setTarget(s);
+	settle(e, 6.0);
+	std::vector<float> click(static_cast<size_t>(0.1 * kSampleRate), 0.0f);
+	click[0] = 0.5f;
+	const Run out = render(e, click, 256, &click);
+	const double g = mur::twinFeedback(1.0);
+	const double norm = mur::twinNorm(g);
+	const double period = kSampleRate / 220.0; // 218.18…
+	CHECK(out.left[0] == doctest::Approx(0.5 * norm));
+	for (int echo = 1; echo <= 3; ++echo) {
+		CAPTURE(echo);
+		const auto at = static_cast<size_t>(std::floor(echo * period));
+		double around = 0.0;
+		for (size_t i = at - 2; i <= at + 3; ++i) {
+			around += out.left[i];
+		}
+		// THE INTERPOLATED READ SMEARS LATER ECHOES over a few more samples, but never loses or adds energy's sum.
+		CHECK(around == doctest::Approx(0.5 * norm * std::pow(g, echo)).epsilon(1e-3));
+		CHECK(out.left[at - 6] == doctest::Approx(0.0).scale(1e-6)); // nothing between the teeth
+	}
+	CHECK(out.right[0] == out.left[0]);
+	CHECK(e.twinForTest() == 1.0);
+	for (int k = 0; k < e.birdCount(); ++k) {
+		CHECK(e.twinHzForTest(k) == doctest::Approx(220.0));
+	}
+}
+
+TEST_CASE("Spread tunes every bird's twin apart; Pitch moves them together") {
+	const auto notes = [](float pitch, float spread) {
+		mur::Settings s {};
+		s.twin = 0.5f;
+		s.twinPitch = pitch;
+		s.twinSpread = spread;
+		mur::Murmuration e;
+		e.prepare(kSampleRate);
+		e.setTarget(s);
+		settle(e, 0.1);
+		std::vector<double> hz;
+		for (int k = 0; k < e.birdCount(); ++k) {
+			hz.push_back(e.twinHzForTest(k));
+		}
+		return hz;
+	};
+	const std::vector<double> apart = notes(static_cast<float>(mur::kTwinHzLog2Default), 1.0f);
+	const std::vector<double> higher = notes(static_cast<float>(mur::kTwinHzLog2Default + 1.0), 1.0f);
+	const std::vector<double> together = notes(static_cast<float>(mur::kTwinHzLog2Default), 0.0f);
+	for (size_t k = 0; k < apart.size(); ++k) {
+		CAPTURE(k);
+		CHECK(apart[k] == doctest::Approx(mur::twinHz(static_cast<int>(k), static_cast<float>(mur::kTwinHzLog2Default), 1.0f)));
+		CHECK(higher[k] == doctest::Approx(2.0 * apart[k]));
+		CHECK(together[k] == doctest::Approx(220.0));
+		for (size_t j = 0; j < k; ++j) {
+			CHECK(std::fabs(std::log2(apart[k] / apart[j])) > 0.01);
+		}
+	}
+}
+
+TEST_CASE("a twin rings on past the buffer, is held as a tail while it does, and then ends in exact silence") {
+	// A GATHERED FLOCK IN TAPS reads the newest sample, so its reads — and the line's writes — end with the input. The
+	// buffer's and the line's own margin then runs out kBufferSeconds + kMaxLoopSeconds later; the lowest twins (a
+	// full Spread under the bottom Pitch, ~21 Hz) are still ringing then, and that alone must keep the tail held.
+	mur::Settings s = quiet();
+	s.mode = static_cast<int>(mur::Mode::Taps);
+	s.cohesion = 1.0f;
+	s.mix = 1.0f;
+	s.twin = 1.0f;
+	s.twinSpread = 1.0f;
+	s.twinPitch = static_cast<float>(mur::kTwinHzLog2Min);
+	mur::Murmuration e;
+	e.prepare(kSampleRate);
+	e.setTarget(s);
+	settle(e, 6.0);
+	std::vector<float> noise(static_cast<size_t>(0.5 * kSampleRate));
+	uint32_t r = 12345;
+	for (float& v : noise) {
+		r = r * 1664525u + 1013904223u;
+		v = 0.5f * (static_cast<float>(r >> 8) / 8388608.0f - 1.0f);
+	}
+	(void)render(e, noise, 256, &noise);
+	const auto margin = static_cast<size_t>((mur::kBufferSeconds + mur::kMaxLoopSeconds + 0.3) * kSampleRate);
+	std::vector<float> early(margin + 4800, 0.0f);
+	const Run tail = render(e, early, 256);
+	double late = 0.0;
+	for (size_t i = margin; i < early.size(); ++i) {
+		late = std::max(late, static_cast<double>(std::fabs(tail.left[i])));
+	}
+	CHECK(late > 0.0); // still singing
+	CHECK(e.holdsTail());
+	// THEN EXACT SILENCE, and the device lets go.
+	std::vector<float> rest(static_cast<size_t>(8.0 * kSampleRate), 0.0f);
+	const Run after = render(e, rest, 256);
+	CHECK(after.left.back() == 0.0f);
+	CHECK(after.right.back() == 0.0f);
+	CHECK_FALSE(e.holdsTail());
+}
+
+TEST_CASE("the loudest Twin stays in bounds on a tone sitting on a twin's own note") {
+	// THE WORST CASE: a sine exactly on every twin's note (Spread 0), a gathered flock, full Twin: the comb's peak gain
+	// √((1+g)/(1-g)) is what it can ring up, and no more.
+	mur::Settings s = quiet();
+	s.mode = static_cast<int>(mur::Mode::Taps);
+	s.cohesion = 1.0f;
+	s.mix = 1.0f;
+	s.twin = 1.0f;
+	s.twinSpread = 0.0f;
+	mur::Murmuration e;
+	e.prepare(kSampleRate);
+	e.setTarget(s);
+	settle(e, 6.0);
+	const std::vector<float> in = sine(static_cast<size_t>(1.0 * kSampleRate), 220.0, 0.25f);
+	const Run out = render(e, in, 256, &in);
+	double peak = 0.0;
+	for (const float v : out.left) {
+		peak = std::max(peak, static_cast<double>(std::fabs(v)));
+	}
+	const double g = mur::twinFeedback(1.0);
+	CHECK(peak <= 0.25 * std::sqrt((1.0 + g) / (1.0 - g)) * 1.01);
+	CHECK(peak > 0.25 * 1.5); // and it really rings up on its note
+}
+
+TEST_CASE("a twin turned off leaves nothing behind: turned on again over silence, it is silent") {
+	// TWIN OFF STOPS WRITING its lines, so an old ring would wait in them — and sing out the moment Twin came back.
+	mur::Settings s {};
+	s.cohesion = 0.0f;
+	s.reaction = 1.0f;
+	s.mix = 1.0f;
+	s.twin = 1.0f;
+	s.twinPitch = static_cast<float>(mur::kTwinHzLog2Min);
+	mur::Murmuration e;
+	e.prepare(kSampleRate);
+	e.setTarget(s);
+	const std::vector<float> burst = sine(static_cast<size_t>(0.6 * kSampleRate), 200.0, 0.7f);
+	(void)render(e, burst, 256, &burst);
+	mur::Settings off = s;
+	off.twin = 0.0f;
+	e.setTarget(off);
+	std::vector<float> silence(static_cast<size_t>(6.0 * kSampleRate), 0.0f);
+	(void)render(e, silence, 256);
+	e.setTarget(s);
+	std::vector<float> after(static_cast<size_t>(0.5 * kSampleRate), 0.0f);
+	const Run out = render(e, after, 256);
+	for (size_t i = 0; i < out.left.size(); ++i) {
+		CHECK(out.left[i] == 0.0f);
+	}
+}

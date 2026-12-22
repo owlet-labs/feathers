@@ -124,6 +124,9 @@ enum class Param : int {
 	Glint,
 	MotionRate, ///< log2(Hz): the Motion's base rate; each bird runs a little off it
 	MotionDepth, ///< 0..1: how much of the Motion is heard — every bird's movement scaled, whatever the kind
+	Twin,     ///< 0..1: each bird's twin, a moment behind it and singing back into itself — a comb on what it reads
+	TwinPitch, ///< log2(Hz): the twins' note, the comb's fundamental
+	TwinSpread, ///< 0..1: how far apart the birds' twins are tuned, up to ±kTwinSpreadOctaves (golden sequence)
 	Roost,    ///< freeze the buffer (Off/On)
 	Mix,      ///< dry to flock, 0..1
 	Seed,     ///< the flock's random stream
@@ -498,6 +501,45 @@ inline constexpr double kVibratoSemitones = 0.7;
 	default: break;
 	}
 	return e;
+}
+
+//--------------------------------------------------------------------------------------------------//
+// TWIN — every bird's twin, flying a moment behind it.                                              //
+//--------------------------------------------------------------------------------------------------//
+// Each bird's heard read goes through its OWN feedback comb: the twin is the read D samples ago, fed back into
+// itself, so the bird rings at 1/D — a note of its own. The twins are tuned round Pitch, each bird k at its own place
+// in ±Spread octaves from the golden sequence ((k+1)/φ², its fraction: `twinOffset`), so the flock rings as a cluster, never a unison.
+// Twin sets the comb's feedback and how much of it is heard; the comb's power gain for broadband sound is made up
+// (`twinNorm`), so turning Twin up colours the flock rather than swelling it. What is heard only: Linger's loop takes
+// the plain reads, as it does under Motion. AT 0 THERE IS NO TWIN AT ALL, exactly: nothing is computed into the render.
+inline constexpr double kTwinHzLog2Min = 5.321928094887363;  // log2(40)
+inline constexpr double kTwinHzLog2Max = 11.0;               // log2(2048)
+inline constexpr double kTwinHzLog2Default = 7.78135971352466; // log2(220)
+inline constexpr double kTwinSpreadOctaves = 1.0;
+inline constexpr double kTwinMaxFeedback = 0.85;
+/// THE LOWEST NOTE A TWIN CAN TAKE, which sizes its line: Pitch's bottom, a full Spread below it.
+inline constexpr double kTwinLowestHz = 20.0;
+/// BIRD k's TWIN, in octaves from Pitch at full Spread: -1..1 over the golden sequence's fractions — never two birds
+/// alike, and any first few birds already spread across the range (not folded, as a triangle of it would be).
+[[nodiscard]] inline double twinOffset(int bird) noexcept {
+	const double x = static_cast<double>(bird + 1) * (kInvPhi * kInvPhi);
+	return 2.0 * (x - std::floor(x)) - 1.0;
+}
+/// BIRD k's TWIN NOTE at a Pitch (log2 Hz) and Spread.
+[[nodiscard]] inline double twinHz(int bird, float pitchLog2, float spread) noexcept {
+	const double p = std::clamp(static_cast<double>(pitchLog2), kTwinHzLog2Min, kTwinHzLog2Max);
+	const double s = static_cast<double>(std::clamp(spread, 0.0f, 1.0f));
+	return std::exp2(p + kTwinSpreadOctaves * s * twinOffset(bird));
+}
+/// THE COMB'S FEEDBACK AT A TWIN AMOUNT.
+[[nodiscard]] inline double twinFeedback(double twin) noexcept {
+	return kTwinMaxFeedback * std::clamp(twin, 0.0, 1.0);
+}
+/// THE MAKE-UP that holds a broadband read's power through a comb of feedback g: y = x + g·y[n-D] passes white power
+/// 1/(1-g²), so √(1-g²) restores it. A note on the comb's own teeth still rings up — that is the point — by at most
+/// √((1+g)/(1-g)) (3.5× at kTwinMaxFeedback).
+[[nodiscard]] inline double twinNorm(double feedback) noexcept {
+	return std::sqrt(1.0 - feedback * feedback);
 }
 
 /// THE GRAINS' NORMALISATION FLOOR: the reads are divided by the windows' sum, but never by less than this, so a
@@ -917,6 +959,22 @@ inline constexpr fx::ParamDesc kParamDescs[] = {
 	 .unit = fx::ParamUnit::Percent, .names = {},
 	 .modulatable = true, .offsetsMayLeaveRange = false,
 	 .tooltip = "How much the birds move: the Motion's value picks the flock, this how much of it you hear", .shortName = "Depth"},
+	{.key = "murm_twin", .name = "Murmuration Twin",
+	 .min = 0.0, .max = 1.0, .def = 0.0, .stepped = false,
+	 .unit = fx::ParamUnit::Percent, .names = {},
+	 .modulatable = true, .offsetsMayLeaveRange = false,
+	 .tooltip = "Give every bird a twin a moment behind it, singing back into itself: each bird rings at a note of its "
+	            "own. 0 is no twin", .shortName = "Twin"},
+	{.key = "murm_twin_pitch", .name = "Murmuration Twin Pitch",
+	 .min = kTwinHzLog2Min, .max = kTwinHzLog2Max, .def = kTwinHzLog2Default, .stepped = false,
+	 .unit = fx::ParamUnit::LogHertz, .names = {},
+	 .modulatable = true, .offsetsMayLeaveRange = false,
+	 .tooltip = "The note the twins ring at — each bird's a little off it, as far as Spread lets it", .shortName = "Pitch"},
+	{.key = "murm_twin_spread", .name = "Murmuration Twin Spread",
+	 .min = 0.0, .max = 1.0, .def = 0.5, .stepped = false,
+	 .unit = fx::ParamUnit::Percent, .names = {},
+	 .modulatable = true, .offsetsMayLeaveRange = false,
+	 .tooltip = "How far apart the birds' twins are tuned: 0 all on one note, full up to an octave either side", .shortName = "Spread"},
 	{.key = "murm_roost", .name = "Murmuration Roost",
 	 .min = 0.0, .max = 1.0, .def = 0.0, .stepped = true, .unit = fx::ParamUnit::Choice, .names = kOffOnNames,
 	 .modulatable = true, .offsetsMayLeaveRange = false,
@@ -964,6 +1022,9 @@ struct Settings {
 	std::array<float, kMotionKinds> motionValue {};
 	float motionRate = static_cast<float>(kMotionRateLog2Default);
 	float motionDepth = 1.0f;
+	float twin = 0.0f;
+	float twinPitch = static_cast<float>(kTwinHzLog2Default);
+	float twinSpread = 0.5f;
 	bool roost = false;
 	float mix = 0.5f;
 	int seed = 1;

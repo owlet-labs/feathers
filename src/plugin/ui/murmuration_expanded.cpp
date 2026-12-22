@@ -60,6 +60,9 @@ MurmurationExpanded::MurmurationExpanded(backplane::DeviceHost& host, WidgetRegi
 	startle_ = std::make_unique<SwitchChip>(control(mur::Param::Startle), "Startle");
 	motionRate_ = knob(mur::Param::MotionRate, "Rate");
 	motionDepth_ = knob(mur::Param::MotionDepth, "Depth");
+	twin_ = knob(mur::Param::Twin, "Twin");
+	twinPitch_ = knob(mur::Param::TwinPitch, "Pitch");
+	twinSpread_ = knob(mur::Param::TwinSpread, "Spread");
 	roost_ = std::make_unique<SwitchChip>(control(mur::Param::Roost), "Roost");
 	linger_ = knob(mur::Param::Linger, "Linger");
 	// ARP AND MOTION: A KIND, AND EACH KIND ITS OWN VALUE — mode cells (Shaper's Colour), the dropdown printing the short
@@ -91,7 +94,7 @@ MurmurationExpanded::MurmurationExpanded(backplane::DeviceHost& host, WidgetRegi
 	mix_ = knob(mur::Param::Mix, "Mix");
 	for (visage::Frame* f : std::initializer_list<visage::Frame*> { mode_.get(), view_.get(), flock_.get(), cohesion_.get(),
 	                                                                regroup_.get(), seed_.get(), depth_.get(), distance_.get(), grain_.get(),
-	                                                                envelope_.get(), steps_.get(), reverse_.get(), regen_.get(), tone_.get(), startle_.get(), motion_.get(), motionRate_.get(), motionDepth_.get(), roost_.get(), linger_.get(), arp_.get(), sync_.get(), rate_.get(),
+	                                                                envelope_.get(), steps_.get(), reverse_.get(), regen_.get(), tone_.get(), startle_.get(), motion_.get(), motionRate_.get(), motionDepth_.get(), twin_.get(), twinPitch_.get(), twinSpread_.get(), roost_.get(), linger_.get(), arp_.get(), sync_.get(), rate_.get(),
 	                                                                mix_.get() }) {
 		addChild(f);
 	}
@@ -115,7 +118,7 @@ bool MurmurationExpanded::isLive(mur::Param p) const {
 
 void MurmurationExpanded::modulationBound(ModState* mod, EditHistory* history) {
 	for (Knob* k : { cohesion_.get(), depth_.get(), distance_.get(), envelope_.get(), reverse_.get(), linger_.get(),
-	                 rate_.get(), regen_.get(), tone_.get(), motionRate_.get(), motionDepth_.get(), mix_.get() }) {
+	                 rate_.get(), regen_.get(), tone_.get(), motionRate_.get(), motionDepth_.get(), twin_.get(), twinPitch_.get(), twinSpread_.get(), mix_.get() }) {
 		k->setModulation(mod, history);
 	}
 	for (size_t i = 0; i < static_cast<size_t>(mur::Param::kCount); ++i) {
@@ -124,7 +127,7 @@ void MurmurationExpanded::modulationBound(ModState* mod, EditHistory* history) {
 }
 
 visage::Point MurmurationExpanded::minimumSize() const {
-	const float h = kPad + kSwitchHeight + kRowGap + kPictureHeight + kRowGap + 2.0f * (kLabelHeight + kCellHeight + kRowGap) +
+	const float h = kPad + kSwitchHeight + kRowGap + kPictureHeight + kRowGap + 3.0f * (kLabelHeight + kCellHeight + kRowGap) +
 	                kCellHeight + kPad;
 	return { kPad * 2.0f + kContentWidth, h };
 }
@@ -151,7 +154,7 @@ void MurmurationExpanded::layOut() {
 	y += kSwitchHeight + kRowGap;
 
 	// THE HERO, as wide as the window and as tall as the rows below leave it.
-	const float below = kRowGap + 2.0f * (kLabelHeight + kCellHeight + kRowGap) + kCellHeight + kPad;
+	const float below = kRowGap + 3.0f * (kLabelHeight + kCellHeight + kRowGap) + kCellHeight + kPad;
 	const float pictureHeight = std::max(kPictureHeight, height() - y - below);
 	view_->setBounds(left, y, width, pictureHeight);
 	view_->setAltitudeLive(isLive(mur::Param::Altitude));
@@ -200,6 +203,14 @@ void MurmurationExpanded::layOut() {
 	motionDepth_->setBounds(motionX_ + 2.0f * kCell, y, kCell, kCellHeight);
 	y += kCellHeight + kRowGap;
 
+	// THE TWIN GROUP: how much of each bird's twin is heard, the note the twins ring at, and how far apart they are.
+	twinY_ = y;
+	y += kLabelHeight;
+	twin_->setBounds(left, y, kCell, kCellHeight);
+	twinPitch_->setBounds(left + kCell, y, kCell, kCellHeight);
+	twinSpread_->setBounds(left + 2.0f * kCell, y, kCell, kCellHeight);
+	y += kCellHeight + kRowGap;
+
 	// THE MASTER STRIP: Roost on the left; Mix — the one reached for most — last.
 	stripY_ = y - 0.5f * kRowGap;
 	roost_->setBounds(left, y + (kCellHeight - SwitchChip::kHeight) * 0.5f, kChipWidth, SwitchChip::kHeight);
@@ -244,6 +255,7 @@ void MurmurationExpanded::draw(visage::Canvas& canvas) {
 	canvas.text("LINGER", label, visage::Font::kLeft, kPad, lingerY_, 4.0f * kCell, kLabelHeight);
 	canvas.text("REGEN", label, visage::Font::kLeft, regenX_, lingerY_, 3.0f * kCell, kLabelHeight);
 	canvas.text("MOTION", label, visage::Font::kLeft, motionX_, lingerY_, 3.0f * kCell, kLabelHeight);
+	canvas.text("TWIN", label, visage::Font::kLeft, kPad, twinY_, 3.0f * kCell, kLabelHeight);
 	canvas.setColor(withAlpha(kLine, plot::kCoarseAlpha));
 	canvas.segment(kPad, stripY_, width() - kPad, stripY_, plot::kLineWidth, true);
 }
@@ -275,6 +287,9 @@ visage::Frame* MurmurationExpanded::widgetForTest(mur::Param p) const {
 	case mur::Param::Glint: return motion_.get();
 	case mur::Param::MotionRate: return motionRate_.get();
 	case mur::Param::MotionDepth: return motionDepth_.get();
+	case mur::Param::Twin: return twin_.get();
+	case mur::Param::TwinPitch: return twinPitch_.get();
+	case mur::Param::TwinSpread: return twinSpread_.get();
 	case mur::Param::Roost: return roost_.get();
 	case mur::Param::Linger: return linger_.get();
 	case mur::Param::ArpKind:

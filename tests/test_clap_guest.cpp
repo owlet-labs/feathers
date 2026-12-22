@@ -23,6 +23,7 @@
 #include "fx/plugin/plugin_body.h"
 #include "fx/delay/delay_lanes.h"
 #include "fx/delay/delay_types.h"
+#include "fx/fmrack/fm_rack_types.h"
 #include "fx/plugin/plugin_types.h"
 #include "hosting/clap_guest.h"
 #include "hosting/declared.h"
@@ -11955,3 +11956,84 @@ TEST_CASE("the plain frame never replaces a handler somebody installed, and give
 #endif
 #endif
 
+
+TEST_CASE("scenes: a hosted plugin inside the FM Rack's lane is shared by every sound: a row edit writes the base and no offset, and the rows rest through a puck move with no value event to the guest") {
+	namespace fr = feathers::fx::fmrack;
+	ScanOnly scanOnly;
+	Desk desk;
+	placeProbe(kProbePath, desk.search() / "found.clap");
+	Directory d(desk, { desk.search() });
+	d.directory->scan();
+	hosting::setPluginDirectoryForTest(d.directory.get());
+	const ui::PluginOffer offer = ui::currentPluginOffer();
+	REQUIRE(offer.plugins.size() == 1);
+
+	ParamSet params;
+	Synth synth { params };
+	ParamBridge bridge;
+	synth.activate(kRate, 4096);
+	synth.setCatalogue(hostCatalogue());
+	synth.setOuterGateMaker(&ParamBridge::outerGateOver, &bridge);
+	synth.setSlotLinkMaker(&ParamBridge::slotLinkOver, &bridge);
+	bridge.setSceneOwner(&synth.sceneOwner());
+	params.setBase(static_cast<clap_id>(ParamId::OscType), static_cast<double>(OscType::Fm));
+	REQUIRE(bridge.provisionRoot(true));
+	const DeviceInstanceId root = bridge.rootDevice();
+	std::vector<float> l(256, 0.0f), r(256, 0.0f);
+	const auto blocks = [&](int n) {
+		for (int i = 0; i < n; ++i) {
+			bridge.publishSoundWeights(synth.soundWeights());
+			params.setWeightSources(synth.soundWeights());
+			(void)synth.provisionDevices(bridge.chainState(), bridge.publishedChains().sequence(), &bridge.fxBodies());
+			(void)publishEditorLanes(bridge, params, synth);
+			synth.render(l.data(), r.data(), 256);
+		}
+	};
+	blocks(3);
+	void* surface = bridge.fxBodies().surfaceOf(root);
+	REQUIRE(surface != nullptr);
+	rack::RackBridge* lane = fr::laneOf(surface, 0)->bridge();
+	// THE PLUGIN DEVICE, in lane A beside the oscillator: added, then its body filed, then built.
+	const DeviceInstanceId plug = lane->addDevice(fx::plugin::kTraits.tag);
+	REQUIRE(plug != kNoInstance);
+	// THE PROBE WITH ITS GAIN BOUND TO ROW 0, so a base on the row is a value event the guest counts.
+	fx::plugin::Body named;
+	named.format = fx::plugin::kFormatClap;
+	named.id = probe::kPluginId;
+	named.path = kProbePath;
+	named.bindings = { gainBinding() };
+	std::vector<uint8_t> body;
+	REQUIRE(fx::plugin::encodeBody(named, &body));
+	REQUIRE(lane->fragmentBodies().store(plug, body.data(), body.size()));
+	lane->drain();
+	lane->setField(plug, kBound, 1.0f);
+	synth.noteOn(0, 60, 60, 1.0);
+	blocks(20);
+	rack::RackEngine& engine = fr::laneOf(surface, 0)->engine();
+	void* storage = engine.slotAtLane(engine.slotOf(plug)).storage.get();
+	REQUIRE(storage != nullptr);
+	const auto* guest = dynamic_cast<const hosting::ClapGuest*>(fx::plugin::hostedForTest(storage));
+	REQUIRE(guest != nullptr);
+	REQUIRE(std::popcount(bridge.soundWeights().live) >= 2);
+
+	// A SOUND IS NAMED, TWO ARE LIVE: a row edit goes to the BASE, because the Plugin's rows are never per sound.
+	bridge.setSoundEditTarget(1);
+	CHECK_FALSE(lane->sceneControlOf(plug, kBank0).capable);
+	CHECK_FALSE(lane->sceneOwner().setOffset(plug, fx::plugin::kDescriptor.params[kBank0].key, 1, 0.1f));
+	lane->setField(plug, kBank0, 0.7f);
+	CHECK(lane->baseFieldAt(plug, kBank0) == 0.7f);
+	CHECK(lane->fieldAt(plug, kBank0) == 0.7f);
+	CHECK_FALSE(lane->sceneTable().has(plug, fx::plugin::kDescriptor.params[kBank0].key));
+	blocks(8);
+	const uint32_t settled = reportOf(guest->raw()).valueEvents;
+	CHECK(settled >= 1); // NOT VACUOUS: the base edit itself reached the guest, so the counter can count
+
+	// THE PUCK MOVES A -> B -> A: the sounds' weights move, the Plugin's rows rest, and the guest hears nothing.
+	for (const double path : { 0.5, 1.0, 0.5, 0.0 }) {
+		params.setBase(static_cast<clap_id>(ParamId::Path), path);
+		blocks(30);
+		CAPTURE(path);
+		CHECK(reportOf(guest->raw()).valueEvents == settled);
+	}
+	CHECK(lane->baseFieldAt(plug, kBank0) == 0.7f);
+}

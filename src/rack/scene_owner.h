@@ -110,6 +110,7 @@ public:
 		case State::Unslotted: return "unslotted";
 		case State::Unavailable: return "none";
 		}
+		return "none";
 	}
 	static constexpr const char* whyName(Why w) noexcept {
 		switch (w) {

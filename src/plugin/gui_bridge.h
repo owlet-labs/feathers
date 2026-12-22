@@ -1120,7 +1120,14 @@ public:
 		return true;
 	}
 	/// THE OWNER OF THE ENGINE LANE'S SCENES (the synth's), handed once by the plugin; null where there is none (a fixture): every edit writes the base.
-	void setSceneOwner(rack::SceneOwner* owner) noexcept { sceneOwner_ = owner; }
+	/// **AND A CONTROL A DAW SLOT DRIVES IS SHARED BY EVERY SOUND**: handing the owner over installs the probe that asks this bridge's real slot pool, so the
+	/// owner's writer refuses such a control (the host moves its base) and no caller can seat an owner without it.
+	void setSceneOwner(rack::SceneOwner* owner) {
+		sceneOwner_ = owner;
+		if (owner != nullptr) {
+			owner->setBoundProbe([this](DeviceInstanceId device, size_t control) { return slotBoundTo(device, control) != hostslots::kNoSlot; });
+		}
+	}
 	[[nodiscard]] rack::SceneEditSite sceneSite() const noexcept {
 		return rack::SceneEditSite { sceneOwner_, this, &ParamBridge::soundEditOf };
 	}

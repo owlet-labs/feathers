@@ -216,6 +216,7 @@ struct SceneStand {
 		params.setBase(static_cast<clap_id>(ParamId::Level), 1.0);
 		params.setBase(static_cast<clap_id>(ParamId::VoiceLevel), 1.0);
 		synth.setOuterGateMaker(&ParamBridge::outerGateOver, &bridge);
+		synth.setSlotLinkMaker(&ParamBridge::slotLinkOver, &bridge); // as the plugin does: a control in the FM Rack takes its slot from the plugin's pool
 		bridge.setSceneOwner(&synth.sceneOwner());
 		REQUIRE(bridge.provisionRoot(true));
 		root = bridge.rootDevice();
@@ -814,4 +815,39 @@ TEST_CASE("scenes reach, by sweep: in reach every destination takes an offset th
 	CHECK(refusedNon > 20);
 	CHECK(outOfReach > 100);
 	CHECK(stripTried > 20);
+}
+
+TEST_CASE("scenes reach: a control a DAW slot drives, bound through the plugin's real host-slot pool, takes no offset and edits the base; the root's and a lane card's alike") {
+	SceneStand s;
+	BridgeDeviceHost host { s.bridge };
+	s.block();
+	REQUIRE(std::popcount(s.bridge.soundWeights().live) >= 2);
+	s.bridge.setSoundEditTarget(1);
+	const size_t master = static_cast<size_t>(fr::Param::Master);
+	const size_t level = fmSourceKey("fmsrc_level");
+	// UNBOUND: both take an offset.
+	REQUIRE(s.synth.sceneOwner().setOffset(s.root, "fmrack_master", 1, 0.1f));
+	REQUIRE(s.lane->sceneOwner().setOffset(s.source, "fmsrc_level", 1, 0.1f));
+	CHECK(s.bridge.slotBoundTo(s.root, master) == hostslots::kNoSlot);
+	// EXPOSED TO THE HOST: the real pool binds each, and the writer refuses it from then on. (A bound control's edits are the host's: the base.)
+	std::string displaced;
+	REQUIRE(host.exposeToHost(s.root, master, &displaced));
+	(void)s.bridge.serviceSlotRoads(); // the owner's main-thread visit binds the slot
+	s.blocks(2);
+	REQUIRE(s.bridge.slotBoundTo(s.root, master) != hostslots::kNoSlot);
+	CHECK_FALSE(host.sceneControlOf(s.root, master).capable);
+	CHECK_FALSE(s.synth.sceneOwner().setOffset(s.root, "fmrack_master", 2, 0.2f));
+	host.setField(s.root, master, 0.4f);
+	CHECK(host.baseFieldAt(s.root, master) == 0.4f);
+	REQUIRE(s.lane->exposeToHost(s.source, level, &displaced));
+	(void)s.bridge.serviceSlotRoads();
+	(void)s.lane->service(); // the lane's own beat (its slot share is mirrored in `NestedSlots::service`)
+	s.blocks(2);
+	(void)s.lane->service();
+	CHECK_FALSE(s.lane->sceneControlOf(s.source, level).capable);
+	CHECK_FALSE(s.lane->sceneOwner().setOffset(s.source, "fmsrc_level", 2, 0.2f));
+	s.lane->setField(s.source, level, 0.45f);
+	CHECK(s.lane->baseFieldAt(s.source, level) == 0.45f);
+	// A control NOT exposed beside it is still per sound.
+	CHECK(s.lane->sceneControlOf(s.source, fmSourceKey("fmsrc_fine")).perSound);
 }

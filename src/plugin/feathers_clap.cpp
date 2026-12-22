@@ -150,9 +150,6 @@ public:
 		synth_.setOuterGateMaker(&ParamBridge::outerGateOver, &bridge_);
 		// THE ENGINE LANE'S SCENE WRITER, for the bridge's edits: a control it takes is edited per sound, the rest write the base.
 		bridge_.setSceneOwner(&synth_.sceneOwner());
-		// A CONTROL A DAW SLOT DRIVES IS SHARED BY EVERY SOUND: the engine lane's scene writer refuses it (the host moves its base).
-		synth_.sceneOwner().setBoundProbe(
-		    [this](DeviceInstanceId device, size_t control) { return bridge_.slotBoundTo(device, control) != hostslots::kNoSlot; });
 		// AND ITS CONTROLS TAKE THEIR HOST SLOTS FROM THIS PLUGIN'S POOL (host slots T11, design §7): the bridge
 		// owns it, and its address is fixed for the plugin's life.
 		synth_.setSlotLinkMaker(&ParamBridge::slotLinkOver, &bridge_);

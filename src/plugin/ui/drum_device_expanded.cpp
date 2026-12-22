@@ -35,11 +35,13 @@ constexpr float kColumnGap = 14.0f;
 constexpr float kSelectorY = 6.0f;
 constexpr float kSelectorH = ValueBox::kHeight;
 constexpr float kPillH = 22.0f;
-constexpr float kTraitH = 26.0f;
 constexpr float kKnobFace = 30.0f;
 constexpr float kKnobH = 59.0f;    ///< a knob with that face: face, caption, number
 constexpr float kKnobW = 75.0f;   ///< four across a column
 constexpr float kVelocityW = 60.0f; ///< five across a column
+constexpr float kHitLabelW = 30.0f; ///< the strike row's heading, inline
+constexpr float kStrikeW = 92.0f;
+constexpr float kLinkW = 110.0f;
 
 /// A ROW-WRAPPING FLOW: items in a line, each centred in a row `rowHeight` tall, wrapping when the next would pass the right edge.
 struct Flow {
@@ -115,7 +117,7 @@ constexpr dd::Param kBodyParams[] = { dd::Param::Density,    dd::Param::Grain,  
 	                                  dd::Param::Pot,        dd::Param::FmRatio,     dd::Param::FmFine,        dd::Param::FmIndex,
 	                                  dd::Param::FmIndexTime, dd::Param::FmFeedback };
 constexpr dd::Param kBellParams[] = { dd::Param::Bell1Level, dd::Param::Bell2Level, dd::Param::BellQ,    dd::Param::BellStart, dd::Param::BellEnd,
-	                                  dd::Param::BellTime,   dd::Param::Bell2Hz,    dd::Param::Bell2Time, dd::Param::BellLink };
+	                                  dd::Param::BellTime,   dd::Param::Bell2Hz,    dd::Param::Bell2Time };
 
 const char* bodyTitle(feathers::drum::Kind kind) {
 	using K = feathers::drum::Kind;
@@ -329,11 +331,13 @@ void DrumDeviceExpanded::layOut() {
 
 	picture_.setBounds(kPad, kPictureY, w - 2.0f * kPad, kPictureHeight);
 	// THE STRIKE ROW: the hit's own timing and pitch, under the picture that draws them.
-	Flow strike { kPad, xMax, kPictureY + kPictureHeight + 4.0f, kPillH, kGap };
+	const float strikeY = kPictureY + kPictureHeight + 4.0f;
+	headings_.push_back({ "HIT", kPad, strikeY + 2.0f, kHitLabelW - kGap });
+	Flow strike { kPad + kHitLabelW, xMax, strikeY, kPillH, kGap };
 	for (const dd::Param p : { dd::Param::Tune, dd::Param::Decay, dd::Param::Release, dd::Param::Bend, dd::Param::Delay }) {
-		seat(strike, p, 97.0f, kPillH);
+		seat(strike, p, kStrikeW, kPillH);
 	}
-	seat(strike, dd::Param::Seed, 97.0f, ValueBox::kCompactHeight);
+	seat(strike, dd::Param::Seed, kStrikeW, ValueBox::kCompactHeight);
 
 	// THE TERRAIN AT THE LEFT, ITS TRAITS AT THE RIGHT.
 	const float terrainY = strike.bottom() + 6.0f;
@@ -341,13 +345,19 @@ void DrumDeviceExpanded::layOut() {
 	const float rightX = kPad + TerrainCluster::kWidth + kColumnGap;
 	const float rightW = xMax - rightX;
 	headings_.push_back({ "TERRAIN TRAITS", rightX, terrainY + 2.0f, rightW });
+	// VELOCITY ENDS WHERE THE CLUSTER ENDS, the pitch row stands on it, and the traits share what is left above: no empty row.
+	const float velocityY = terrainY + TerrainCluster::kHeight - kSectionHeadingHeight - kKnobH;
+	const float pitchY = velocityY - 4.0f - kPillH;
 	const float traitW = std::floor((rightW - 2.0f * 4.0f) / 3.0f);
-	Flow traits { rightX, rightX + rightW, terrainY + TerrainCluster::kHeaderHeight, kTraitH, 4.0f };
+	const auto traitCount = std::count_if(kTraitParams.begin(), kTraitParams.end(), [&](dd::Param p) { return model_.relevant(p); });
+	const auto traitRows = static_cast<float>(std::max<ptrdiff_t>(1, (traitCount + 2) / 3));
+	const float traitsY = terrainY + TerrainCluster::kHeaderHeight;
+	const float traitH = std::floor((pitchY - 4.0f - traitsY - 2.0f * (traitRows - 1.0f)) / traitRows);
+	Flow traits { rightX, rightX + rightW, traitsY, traitH, 4.0f };
 	for (const dd::Param p : kTraitParams) {
-		seat(traits, p, traitW, kTraitH);
+		seat(traits, p, traitW, traitH);
 	}
 	// TERRAIN PITCH AND THE SETTLED READOUT, under the traits that move it.
-	const float pitchY = terrainY + TerrainCluster::kHeaderHeight + 3.0f * (kTraitH + 2.0f) + 4.0f;
 	Flow pitch { rightX, rightX + rightW, pitchY, kPillH, 6.0f };
 	seat(pitch, dd::Param::PitchMode, 190.0f, kPillH);
 	readout_->setVisible(settled.defined);
@@ -355,7 +365,6 @@ void DrumDeviceExpanded::layOut() {
 		pitch.place(readout_.get(), rightW - 190.0f - 6.0f, kPillH);
 	}
 	// VELOCITY: ONE ROW OF DEPTHS, velocity to each destination the hit has. Each stops at its end: nothing wraps into another mode.
-	const float velocityY = pitchY + kPillH + 4.0f;
 	headings_.push_back({ "VELOCITY", rightX, velocityY, rightW });
 	Flow velocity { rightX, rightX + rightW, velocityY + kSectionHeadingHeight, kKnobH, 0.0f };
 	for (const dd::Param p : { dd::Param::VelLevel, dd::Param::VelTone, dd::Param::VelSnap, dd::Param::VelTension, dd::Param::VelocityNoise }) {
@@ -363,7 +372,7 @@ void DrumDeviceExpanded::layOut() {
 	}
 
 	// THE KIND'S OWN GROUP at the left, Drive (and a snare's bells) at the right.
-	const float groupsY = terrainY + TerrainCluster::kHeight + 6.0f;
+	const float groupsY = terrainY + TerrainCluster::kHeight + 4.0f;
 	Flow body { kPad, kPad + TerrainCluster::kWidth, groupsY + kSectionHeadingHeight, kKnobH, 0.0f };
 	for (const dd::Param p : kBodyParams) {
 		switch (p) {
@@ -386,15 +395,18 @@ void DrumDeviceExpanded::layOut() {
 	seat(drive, dd::Param::DriveTone, kKnobW, kKnobH);
 	drive.x += 8.0f;
 	seat(drive, dd::Param::DriveCurve, 110.0f, ValueBox::kHeight);
-	const float bellY = drive.bottom() + 2.0f;
-	Flow bells { rightX, rightX + rightW, bellY + kSectionHeadingHeight, kPillH - 1.0f, 4.0f };
+	// A SNARE'S BELLS: eight amounts four across, and Link (one choice for the group) on the heading's line.
+	const float bellY = drive.bottom();
+	const float bellW = std::floor((rightW - 3.0f * 4.0f) / 4.0f);
+	Flow bells { rightX, rightX + rightW, bellY + kSectionHeadingHeight, kPillH, 4.0f };
 	for (const dd::Param p : kBellParams) {
-		seat(bells, p, traitW, kPillH - 1.0f);
+		seat(bells, p, bellW, kPillH);
 	}
+	visage::Frame* link = show(dd::Param::BellLink, model_.relevant(dd::Param::BellLink));
 	if (bells.used) {
-		headings_.push_back({ "BELLS", rightX, bellY, rightW });
+		headings_.push_back({ "BELLS", rightX, bellY, rightW - kLinkW - kGap });
+		link->setBounds(rightX + rightW - kLinkW, bellY, kLinkW, kSectionHeadingHeight - 1.0f);
 	}
-
 	// THE MASTER STRIP, along the bottom. A device shows only what it has; a hidden slot leaves its place.
 	for (const dd::Param p : { dd::Param::HighPass, dd::Param::Width, dd::Param::Pan, dd::Param::Level }) {
 		(void)show(p, model_.relevant(p));

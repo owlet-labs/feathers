@@ -67,7 +67,7 @@ public:
 	static constexpr float kMinimumHeight = 648.0f;
 	static constexpr float kPad = 12.0f;
 	static constexpr float kPictureY = 36.0f;
-	static constexpr float kPictureHeight = 130.0f;
+	static constexpr float kPictureHeight = 143.0f;
 
 	/// For the cases.
 	[[nodiscard]] DrumDeviceModel& modelForTest() { return model_; }

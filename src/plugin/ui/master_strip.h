@@ -35,10 +35,11 @@ public:
 		float width = 0.0f;
 		float height = 0.0f;
 	};
-	static constexpr float kHeight = 64.0f;
+	static constexpr float kHeight = 60.0f; ///< as tall as a knob
 	static constexpr float kPad = 12.0f;
 	static constexpr float kGap = 14.0f;
 
+	MasterStrip() { setIgnoresMouseEvents(true, true); } // the ground between the controls is nobody's: only they take a hand
 	void setSlots(std::vector<Slot> slots) {
 		slots_ = std::move(slots);
 		for (const Slot& s : slots_) {

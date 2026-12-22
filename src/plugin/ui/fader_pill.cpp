@@ -32,8 +32,10 @@ namespace feathers::ui {
 namespace {
 constexpr float kRadius = 4.0f;
 constexpr float kRailInset = 5.0f;
-constexpr float kBendStrip = 5.0f;
+constexpr float kBendStrip = 3.0f;  ///< the lit line under a span bent DOWN
+constexpr float kRailRoom = 4.0f;   ///< the caption sits above the rail, not through it
 constexpr float kTraitInset = 6.0f;
+constexpr float kBentArrow = 7.0f;  ///< the "this trait is bent" arrow beside its name
 } // namespace
 
 FaderPill::FaderPill(device::Modulatable& amount, device::Modulatable& power, std::string caption)
@@ -272,7 +274,8 @@ void FaderPill::refreshWatch() {
 }
 
 bool FaderPill::captionFits() const {
-	return textWidth(caption_, font(kKnobLabelSize)) <= static_cast<float>(width()) - 2.0f;
+	const float around = terrain_ ? kTraitInset + 4.0f + kBentArrow : 2.0f; // a trait's inset and its arrow
+	return textWidth(caption_, font(kKnobLabelSize)) <= static_cast<float>(width()) - around;
 }
 
 void FaderPill::draw(visage::Canvas& canvas) {
@@ -299,10 +302,12 @@ void FaderPill::drawFace(visage::Canvas& canvas) {
 	// THE AMOUNT — `kValue`, the knob's own value colour, never `kAccent`: the mini slider's face is
 	// the same colour as a normal knob's displacement, to prevent confusion under mod glow. Full
 	// while powered, dim while off — the amount is KEPT while off, and the pill says so.
-	if (shown > 0.0f) {
-		const float alpha = on ? (active_ ? 0.85f : 0.3f) : 0.22f;
+	// A TRAIT FILLS ONLY WHAT THE TERRAIN AND THE RESULT SHARE, and dimmer: the span between them is the bend's, in its own colour.
+	const float filled = terrain_ ? std::min(shown, std::clamp(*terrain_, 0.0f, 1.0f)) : shown;
+	if (filled > 0.0f) {
+		const float alpha = on ? (active_ ? (terrain_ ? 0.45f : 0.85f) : 0.3f) : 0.22f;
 		canvas.setColor(withAlpha(kValue, alpha));
-		canvas.roundedRectangle(0.0f, 0.0f, std::max(shown * w, 2.0f * kRadius), h, kRadius);
+		canvas.roundedRectangle(0.0f, 0.0f, std::max(filled * w, 2.0f * kRadius), h, kRadius);
 	}
 
 	// THE REACH — how far a full-strength source would carry the amount, the box's full-height bar in
@@ -322,14 +327,23 @@ void FaderPill::drawFace(visage::Canvas& canvas) {
 	const float railLeft = kRailInset;
 	const float railRight = w - kRailInset;
 	if (terrain_) {
-		// THE TERRAIN'S OWN VALUE (the mark) AND THE BEND from it to the result (the lit strip along the bottom).
+		// THE TERRAIN'S OWN VALUE (the mark) AND THE BEND from it to the result: UP is lit solid above the mark, DOWN is a faint span below
+		// it (what was taken away) over a lit line.
 		const float mark = std::clamp(*terrain_, 0.0f, 1.0f) * w;
 		const float result = shown * w;
-		canvas.setColor(withAlpha(kInk, active_ ? 0.8f : 0.35f));
-		if (std::fabs(result - mark) > 0.5f) {
-			canvas.rectangle(std::min(mark, result), h - kBendStrip, std::fabs(result - mark), kBendStrip);
+		const float bright = active_ ? 1.0f : 0.4f;
+		if (result > mark + 0.5f) {
+			canvas.setColor(withAlpha(kAccent, 0.9f * bright));
+			canvas.rectangle(mark, 0.0f, result - mark, h);
 		}
-		canvas.rectangle(std::clamp(mark - 1.0f, 0.0f, w - 2.0f), 1.0f, 2.0f, h - 2.0f);
+		else if (result < mark - 0.5f) {
+			canvas.setColor(withAlpha(kAccent, 0.3f * bright));
+			canvas.rectangle(result, 0.0f, mark - result, h);
+			canvas.setColor(withAlpha(kAccent, bright));
+			canvas.rectangle(result, h - kBendStrip, mark - result, kBendStrip);
+		}
+		canvas.setColor(withAlpha(kInk, 0.9f * bright));
+		canvas.rectangle(std::clamp(mark - 1.0f, 0.0f, w - 2.0f), 0.0f, 2.0f, h);
 	}
 	else {
 		// THE RAIL — what makes it read as a fader before it is touched, with the field's own (50%) ticked.
@@ -371,17 +385,24 @@ void FaderPill::drawFace(visage::Canvas& canvas) {
 	canvas.setColor(!active_ ? kDisabled : (on ? kInk : kMuted));
 	if (terrain_) {
 		canvas.text(caption_, font(kKnobLabelSize), visage::Font::kLeft, kTraitInset, 0.0f, w - kTraitInset, h);
+		// BENT SHOWS EVEN WHERE THE SPAN IS A SLIVER (a terrain already near an end): an arrow beside the name, the way it is bent.
+		if (std::fabs(base - 0.5) > 1e-3) {
+			const float x = kTraitInset + textWidth(caption_, font(kKnobLabelSize)) + 4.0f;
+			const float tip = base > 0.5 ? -3.0f : 3.0f;
+			canvas.setColor(active_ ? kInk : kDisabled);
+			canvas.triangle(x, h * 0.5f - tip, x + kBentArrow, h * 0.5f - tip, x + kBentArrow * 0.5f, h * 0.5f + tip);
+		}
 	}
 	else if (readout_.empty()) {
-		canvas.text(caption_, font(kKnobLabelSize), visage::Font::kCenter, 0.0f, 0.0f, w, h);
+		canvas.text(caption_, font(kKnobLabelSize), visage::Font::kCenter, 0.0f, 0.0f, w, h - kRailRoom);
 	}
 	else {
 		// CAPTION LEFT, READOUT RIGHT — clear of the power ring, which sits at the right end when it shows.
 		constexpr float kTextInset = 7.0f;
 		const float right = powerRingShown() ? std::max(h - 10.0f, 5.0f) + 6.0f : 0.0f;
-		canvas.text(caption_, font(kKnobLabelSize), visage::Font::kLeft, kTextInset, 0.0f, w * 0.5f, h);
+		canvas.text(caption_, font(kKnobLabelSize), visage::Font::kLeft, kTextInset, 0.0f, w * 0.5f, h - kRailRoom);
 		canvas.text(readout_, font(kKnobLabelSize), visage::Font::kRight, w * 0.35f, 0.0f,
-		            std::max(0.0f, w * 0.65f - kTextInset - right), h);
+		            std::max(0.0f, w * 0.65f - kTextInset - right), h - kRailRoom);
 	}
 
 	// **THE POWER'S MODULATION, SHOWN** — the power ('active') had no modulated-amount display.

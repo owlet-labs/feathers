@@ -71,7 +71,7 @@ public:
 		std::vector<RowPart> verbs;                    ///< Like and Mutate, then the travel
 	};
 	static constexpr float kWidth = 300.0f;
-	static constexpr float kPadHeight = 146.0f;
+	static constexpr float kPadHeight = 160.0f;
 	static constexpr float kBoxHeight = 18.0f;
 	static constexpr float kRowHeight = 22.0f;
 	static constexpr float kHeaderHeight = 20.0f;

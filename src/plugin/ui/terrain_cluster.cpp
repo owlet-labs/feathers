@@ -61,6 +61,7 @@ void HistoryButton::draw(visage::Canvas& canvas) {
 }
 
 TerrainCluster::TerrainCluster(Parts parts) : parts_(std::move(parts)) {
+	setIgnoresMouseEvents(true, true); // the ground between the controls is nobody's: only they take a hand
 	addChild(&undo_);
 	addChild(&redo_);
 	if (parts_.pad != nullptr) {

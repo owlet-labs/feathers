@@ -1,0 +1,101 @@
+/*
+ * Copyright © 2026 Owlet Records
+ *
+ * This file is part of Feathers.
+ *
+ * Feathers is free software: you can redistribute it and/or modify it under the
+ * terms of the GNU General Public License as published by the Free Software Foundation,
+ * either version 3 of the License, or (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY;
+ * without even the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+ * See the GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License along with this program.
+ * If not, see <https://www.gnu.org/licenses/>.
+ *
+ * --- Additional terms under GNU GPL version 3 section 7 ---
+ * This file requires preservation of the above copyright notice and author attribution
+ * in all copies or substantial portions of this file.
+ */
+
+#include "fx/murmuration/murmuration_types.h"
+
+#include <algorithm>
+#include <cmath>
+
+namespace feathers::fx::murmuration {
+
+namespace {
+
+const device::ParamDesc* descOf(Param param) {
+	const auto index = static_cast<size_t>(param);
+	if (index >= std::size(kParamDescs)) {
+		return nullptr;
+	}
+	return &kParamDescs[index];
+}
+
+float coerce(const device::ParamDesc& desc, float value) {
+	if (!std::isfinite(value)) {
+		return static_cast<float>(desc.def);
+	}
+	const float clamped = device::coerceControl(desc, value);
+	return desc.stepped ? static_cast<float>(std::lround(clamped)) : clamped;
+}
+
+} // namespace
+
+Row rowOf(const State& state) {
+	Row row {};
+	const Settings& s = state.settings;
+	row[static_cast<size_t>(Param::Enabled)] = s.enabled ? 1.0f : 0.0f;
+	row[static_cast<size_t>(Param::Flock)] = static_cast<float>(s.flock);
+	row[static_cast<size_t>(Param::Cohesion)] = s.cohesion;
+	row[static_cast<size_t>(Param::Fear)] = s.fear;
+	row[static_cast<size_t>(Param::Regroup)] = s.regroup;
+	row[static_cast<size_t>(Param::Altitude)] = s.altitude;
+	row[static_cast<size_t>(Param::Wingspan)] = s.wingspan;
+	row[static_cast<size_t>(Param::Depth)] = s.depth;
+	row[static_cast<size_t>(Param::Roost)] = s.roost ? 1.0f : 0.0f;
+	row[static_cast<size_t>(Param::Mix)] = s.mix;
+	row[static_cast<size_t>(Param::Seed)] = static_cast<float>(s.seed);
+	return row;
+}
+
+State stateOf(const Row& row, size_t fieldsPresent) {
+	State out {};
+	const auto read = [&](Param p) {
+		const device::ParamDesc* d = descOf(p);
+		if (d == nullptr) {
+			return 0.0f;
+		}
+		return static_cast<size_t>(p) < fieldsPresent ? coerce(*d, row[static_cast<size_t>(p)])
+		                                              : static_cast<float>(d->def);
+	};
+	Settings& s = out.settings;
+	s.enabled = read(Param::Enabled) >= 0.5f;
+	s.flock = static_cast<int>(std::lround(read(Param::Flock)));
+	s.cohesion = read(Param::Cohesion);
+	s.fear = read(Param::Fear);
+	s.regroup = read(Param::Regroup);
+	s.altitude = read(Param::Altitude);
+	s.wingspan = read(Param::Wingspan);
+	s.depth = read(Param::Depth);
+	s.roost = read(Param::Roost) >= 0.5f;
+	s.mix = read(Param::Mix);
+	s.seed = static_cast<int>(std::lround(read(Param::Seed)));
+	return out;
+}
+
+float valueOf(const State& state, Param param) {
+	return rowOf(state)[static_cast<size_t>(param)];
+}
+
+void setValueOf(State* state, Param param, float value) {
+	Row row = rowOf(*state);
+	row[static_cast<size_t>(param)] = value;
+	*state = stateOf(row, static_cast<size_t>(Param::kCount));
+}
+
+} // namespace feathers::fx::murmuration

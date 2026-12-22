@@ -1,0 +1,322 @@
+/*
+ * Copyright © 2026 Owlet Records
+ *
+ * This file is part of Feathers.
+ *
+ * Feathers is free software: you can redistribute it and/or modify it under the
+ * terms of the GNU General Public License as published by the Free Software Foundation,
+ * either version 3 of the License, or (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY;
+ * without even the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+ * See the GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License along with this program.
+ * If not, see <https://www.gnu.org/licenses/>.
+ *
+ * --- Additional terms under GNU GPL version 3 section 7 ---
+ * This file requires preservation of the above copyright notice and author attribution
+ * in all copies or substantial portions of this file.
+ */
+
+#pragma once
+
+#include "device/registry.h"
+#include "fx/fx_tenant.h"
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+
+//--------------------------------------------------------------------------------------------------//
+// MURMURATION — a granular cloud whose grains flock, and which a hit startles.                      //
+//--------------------------------------------------------------------------------------------------//
+//
+// WHAT IT IS: the input is written to a short buffer, and FLOCK birds each play it back as a stream of
+// overlapping grains. Every bird has a position in a unit cube, and where it is decides how its NEXT grain
+// plays: across is pan, height is pitch, distance in depth is delay. The birds move by the classic three rules — keep
+// together (cohesion), match your neighbours (alignment), do not crowd (separation) — plus a spring home to the
+// cube's centre and a little wandering. A tight flock at the centre plays the input back almost as it came in;
+// a loose one smears it into a moving chorus cloud.
+//
+// THE PREDATOR: an onset detector on the input. Each hit it detects gives every bird a kick outward, scaled by
+// Fear, so a snare scatters the flock across stereo, pitch and time — and the spring brings the birds home over
+// Regroup. The motion has momentum, so the cloud answers the music instead of wobbling on its own clock.
+//
+// THE NUMBERS THAT DECIDE THE SOUND ARE PURE FUNCTIONS HERE (`panGains`, `pitchRatio`, `delaySeconds`,
+// `readAheadSeconds`, `springFor`, `grainWindow`), so a test restates them without going through the render.
+//
+// THE CENTRE IS EXACT: a bird exactly at the centre plays its grains with unity pan, unity pitch and no delay, and
+// the grains' windows sum to exactly one, so a flock that has gathered at the centre (Cohesion 1, nothing to scatter it)
+// gives back the input itself — and any Mix of it is the dry signal, with no comb of its own. The tests pin it. A tight
+// flock near the centre is therefore nearly dry, which is what makes the cloud bloom out of the sound and fold back in.
+//
+// SEEDED, AND THE SEED IS SAVED: the birds' starting places, their wandering and the direction of each kick come
+// from an xorshift stream seeded from the Seed control at construction and at every reset, so a patch replays the
+// same flock (CLAUDE.md: random state persists with the patch; a seed taken from anything incidental is a bug).
+// The birds' positions are NOT saved: they are derived from the seed and the audio since the last reset, the same
+// as any follower's state, and the audio buffer is not persisted (no audio unless specifically added).
+//
+// ROOST FREEZES THE BUFFER: while it is on, nothing new is written and the birds keep playing what was there, so a
+// held texture can be played over; the flock still moves and still startles. The frozen audio is not saved.
+
+namespace feathers::fx::murmuration {
+
+//--------------------------------------------------------------------------------------------------//
+// THE CONTROLS.                                                                                   //
+//--------------------------------------------------------------------------------------------------//
+
+enum class Param : int {
+	Enabled,
+	Flock,    ///< how many birds, kMinBirds..kMaxBirds
+	Cohesion, ///< 0 = a loose, wandering cloud; 1 = the flock gathers exactly at the centre
+	Fear,     ///< how hard a detected hit kicks the birds outward
+	Regroup,  ///< log2(seconds): how long the spring takes to bring them home; the bottom is instant
+	Altitude, ///< how far height maps to pitch, 0..1 of ±kMaxPitchSemitones
+	Wingspan, ///< how far across maps to pan, 0..1 of hard left/right
+	Depth,    ///< how far depth maps to delay, 0..1 of kMaxDepthSeconds
+	Roost,    ///< freeze the buffer (Off/On)
+	Mix,      ///< dry to flock, 0..1
+	Seed,     ///< the flock's random stream
+	kCount,
+};
+
+inline constexpr const char* kOffOnNames[] = { "Off", "On" };
+
+/// THE FLOCK'S SIZE. Four is the fewest that still reads as a cloud; 32 keeps separation's all-pairs pass (32² per
+/// control tick) far under a block's budget.
+inline constexpr int kMinBirds = 4;
+inline constexpr int kMaxBirds = 32;
+
+/// ONE GRAIN'S LENGTH. Fixed in this version: 60 ms is long enough that pitch-shifted grains keep their tone and
+/// short enough that a scatter reads as motion rather than as echoes. (A Grain control would need an honest "off"
+/// at the bottom of a LogSeconds range — device.h's rule — and a grain size has none.)
+inline constexpr double kGrainSeconds = 0.060;
+
+/// THE MAPPING'S EXTREMES: height ±1 is ±12 semitones at full Altitude; depth spans 0..250 ms at full Depth.
+inline constexpr double kMaxPitchSemitones = 12.0;
+inline constexpr double kMaxDepthSeconds = 0.250;
+
+/// THE BUFFER: long enough for a grain pitched an octave up (it starts a whole grain behind so as to end at the newest
+/// sample), the full depth, and a grain pitched an octave down reading half a grain further back as it goes — rounded up.
+inline constexpr double kBufferSeconds = 0.5;
+
+/// THE FLOCK MOVES ON A FIXED GRID OF kTickSamples, counted from the last reset — never per host block — so the
+/// same samples in any partition give the same flock (the partition lesson, CLAUDE.md).
+inline constexpr int kTickSamples = 32;
+
+/// THE REGROUP KNOB'S TRAVEL, in log2(seconds): 50 ms..4 s, default 600 ms. THE BOTTOM MEANS NO TIME AT ALL
+/// (device.h's LogSeconds rule): at the minimum the birds are held at home, so a scatter has no length.
+inline constexpr double kRegroupLog2Min = -4.321928094887363; // log2(0.05)
+inline constexpr double kRegroupLog2Max = 2.0;                // log2(4)
+inline constexpr double kRegroupLog2Default = -0.736965594166206; // log2(0.6)
+
+/// THE PREDATOR — an onset detector on max(|L|, |R|): a fast and a slow one-pole, and a hit when the fast one
+/// passes the slow one by kOnsetRatio while armed. It re-arms once the fast one falls back under kRearmRatio, and
+/// never fires twice within kMinHitSeconds. max(|L|,|R|) rather than the sum so a mono call (both channels the same
+/// buffer) and a stereo call with the right channel silent see the same detector — the mono road is the stereo
+/// road's left (CLAUDE.md).
+inline constexpr double kOnsetFastSeconds = 0.001;
+inline constexpr double kOnsetSlowSeconds = 0.100;
+inline constexpr float kOnsetRatio = 2.0f;  // +6 dB over the slow level
+inline constexpr float kRearmRatio = 1.25f;
+inline constexpr float kOnsetFloor = 1.0e-4f; // -80 dBFS: a hit out of near-silence still needs to be audible
+inline constexpr double kMinHitSeconds = 0.030;
+
+/// HOW FAR A HIT THROWS THE BIRDS at full Fear, in cube-units: to the wall. The kick is a VELOCITY sized so that the
+/// spring home stops the bird at Fear·kScatterReach whatever Regroup says — a critically damped spring of ω kicked at
+/// v peaks at v/(ω·e) — so Fear is how far and Regroup is how long, two knobs that do not trade against each other.
+inline constexpr float kScatterReach = 1.0f;
+inline constexpr float kEuler = 2.718281828459045f;
+
+/// THE BIRDS' OWN MOTION: wandering at zero Cohesion, and separation's reach and strength at zero Cohesion. There is
+/// no speed limit: it would cut a short Regroup's kick short, and the cube's walls already bound every bird.
+inline constexpr float kWander = 6.0f;
+inline constexpr float kSeparationRadius = 0.35f;
+inline constexpr float kSeparationGain = 4.0f;
+inline constexpr float kCohesionGain = 3.0f;
+inline constexpr float kAlignmentGain = 2.0f;
+
+/// THE SNAP: a bird nearer the centre than this, and slower, is put exactly AT the centre and stopped, so a
+/// gathered flock is exactly centred rather than asymptotically so (the exact-centre claim above).
+inline constexpr float kSnap = 1.0e-5f;
+
+//--------------------------------------------------------------------------------------------------//
+// THE LAWS — pure, so a test can restate them.                                                     //
+//--------------------------------------------------------------------------------------------------//
+
+/// A BIRD'S PAN: a balance law, unity at the centre on both sides, hard left (x·span = -1) silences the right.
+struct PanGains {
+	float left = 1.0f;
+	float right = 1.0f;
+};
+[[nodiscard]] constexpr PanGains panGains(float x, float wingspan) noexcept {
+	const float p = std::clamp(x * std::clamp(wingspan, 0.0f, 1.0f), -1.0f, 1.0f);
+	return { p > 0.0f ? 1.0f - p : 1.0f, p < 0.0f ? 1.0f + p : 1.0f };
+}
+
+/// A BIRD'S PITCH, as a playback ratio: height y in -1..1 times Altitude of ±kMaxPitchSemitones.
+[[nodiscard]] inline double pitchRatio(float y, float altitude) noexcept {
+	const double semis = static_cast<double>(std::clamp(y, -1.0f, 1.0f)) *
+	                     static_cast<double>(std::clamp(altitude, 0.0f, 1.0f)) * kMaxPitchSemitones;
+	return std::exp2(semis / 12.0);
+}
+
+/// THE READ-AHEAD A GRAIN NEEDS FOR ITS OWN PITCH: a grain read faster than the buffer fills gains (ratio - 1) samples
+/// on the write head every sample, so it starts that many grain-lengths back and ends on the newest sample. A grain at
+/// unity or below needs none. Per grain, not per flock: a bird at unity pitch reads the input as it arrives.
+[[nodiscard]] inline double readAheadSeconds(double ratio) noexcept {
+	return std::max(0.0, ratio - 1.0) * kGrainSeconds;
+}
+
+/// A BIRD'S DELAY: its own read-ahead, plus how far the bird is from the centre in depth — |z| in 0..1 — mapped onto
+/// 0..Depth·kMaxDepthSeconds. Distance either way delays, so the centre is the nearest place; a scatter throws birds
+/// back in time in both directions alike. A bird exactly at the centre has no delay at all.
+[[nodiscard]] inline double delaySeconds(float y, float z, float depth, float altitude) noexcept {
+	const double d01 = std::fabs(static_cast<double>(std::clamp(z, -1.0f, 1.0f)));
+	return readAheadSeconds(pitchRatio(y, altitude)) + d01 * static_cast<double>(std::clamp(depth, 0.0f, 1.0f)) * kMaxDepthSeconds;
+}
+
+/// THE SPRING HOME FOR A REGROUP TIME: a critically damped spring of natural frequency ω = 4/T, which settles in
+/// about T. A time of 0 (the knob's bottom) is "no spring at all — held home", returned as ω = 0 and handled by
+/// the engine as a hard hold.
+[[nodiscard]] inline double springFor(double regroupSeconds) noexcept {
+	return regroupSeconds > 0.0 ? 4.0 / regroupSeconds : 0.0;
+}
+
+/// THE REGROUP KNOB'S VALUE AS A TIME, its minimum meaning none (`comp_types.h`'s `timeSeconds` rule).
+[[nodiscard]] inline double regroupSeconds(float log2Seconds) noexcept {
+	const double s = std::exp2(static_cast<double>(log2Seconds));
+	return s <= std::exp2(kRegroupLog2Min) * (1.0 + 1e-6) ? 0.0 : s;
+}
+
+/// ONE GRAIN'S WINDOW at sample n of a grain `length` samples long: a periodic Hann. kBirds of them started
+/// length/kBirds apart sum to exactly kBirds/2 at every sample, so the engine scales the sum by 2/kBirds.
+[[nodiscard]] inline float grainWindow(int n, int length) noexcept {
+	constexpr double kTwoPi = 6.283185307179586;
+	return static_cast<float>(0.5 - 0.5 * std::cos(kTwoPi * static_cast<double>(n) / static_cast<double>(length)));
+}
+
+/// THE GRAIN LENGTH IN SAMPLES FOR A FLOCK: the nearest multiple of the flock size to kGrainSeconds, so the birds'
+/// grain starts are exactly evenly spaced and the windows sum to a constant.
+[[nodiscard]] inline int grainSamples(double sampleRate, int birds) noexcept {
+	const int n = std::clamp(birds, kMinBirds, kMaxBirds);
+	const long per = std::max(1L, std::lround(kGrainSeconds * sampleRate / static_cast<double>(n)));
+	return static_cast<int>(per) * n;
+}
+
+inline constexpr const char* kTags[] = { "granular", "texture", "stereo", "fx" };
+
+inline constexpr device::Traits kTraits {
+	.tag = "murm",
+	.name = "Murmuration",
+	.hasCard = true,
+	// The card carries every control, so an expanded view would be its complement and therefore empty.
+	.hasExpanded = false,
+	.perVoiceControl = -1, // no per-voice road is implemented, so none is claimed (device.h's rule)
+	.enableControl = static_cast<int>(Param::Enabled),
+	.amountControl = -1,
+	.faceControls = 0, // all of them
+	.tags = kTags,
+	.retiredKeys = {},
+};
+
+/// EVERY ROW BY FIELD NAME. The keys are new with the device; a key is never reused.
+inline constexpr fx::ParamDesc kParamDescs[] = {
+	{.key = "murm_enabled", .name = "Murmuration Enabled",
+	 .min = 0.0, .max = 1.0, .def = 1.0, .stepped = true, .unit = fx::ParamUnit::Choice, .names = kOffOnNames,
+	 .modulatable = true, .offsetsMayLeaveRange = false,
+	 .tooltip = "Bypass — off removes Murmuration from the chain"},
+	{.key = "murm_flock", .name = "Murmuration Flock",
+	 .min = static_cast<double>(kMinBirds), .max = static_cast<double>(kMaxBirds), .def = 16.0, .stepped = true,
+	 .unit = fx::ParamUnit::Number, .names = {},
+	 .modulatable = false, // a new flock size re-spaces every bird's grains: a step, so not a modulation target
+	 .offsetsMayLeaveRange = false,
+	 .tooltip = "How many birds — each one plays the sound back as its own stream of grains"},
+	{.key = "murm_cohesion", .name = "Murmuration Cohesion",
+	 .min = 0.0, .max = 1.0, .def = 0.6, .stepped = false, .unit = fx::ParamUnit::Percent, .names = {},
+	 .modulatable = true, .offsetsMayLeaveRange = false,
+	 .tooltip = "How tightly the birds keep together — low is a wide, wandering cloud, full gathers them at the centre"},
+	{.key = "murm_fear", .name = "Murmuration Fear",
+	 .min = 0.0, .max = 1.0, .def = 0.5, .stepped = false, .unit = fx::ParamUnit::Percent, .names = {},
+	 .modulatable = true, .offsetsMayLeaveRange = false,
+	 .tooltip = "How hard each hit scatters the flock across stereo, pitch and time"},
+	{.key = "murm_regroup", .name = "Murmuration Regroup",
+	 .min = kRegroupLog2Min, .max = kRegroupLog2Max, .def = kRegroupLog2Default, .stepped = false,
+	 .unit = fx::ParamUnit::LogSeconds, .names = {},
+	 .modulatable = true, .offsetsMayLeaveRange = false,
+	 .tooltip = "How long the birds take to find each other again after a scatter — off at the bottom holds them home"},
+	{.key = "murm_altitude", .name = "Murmuration Altitude",
+	 .min = 0.0, .max = 1.0, .def = 0.25, .stepped = false, .unit = fx::ParamUnit::Percent, .names = {},
+	 .modulatable = true, .offsetsMayLeaveRange = false,
+	 .tooltip = "How far a bird's height bends its pitch — full is an octave up or down at the top and bottom"},
+	{.key = "murm_wingspan", .name = "Murmuration Wingspan",
+	 .min = 0.0, .max = 1.0, .def = 0.7, .stepped = false, .unit = fx::ParamUnit::Percent, .names = {},
+	 .modulatable = true, .offsetsMayLeaveRange = false,
+	 .tooltip = "How far the flock spreads across the stereo field"},
+	{.key = "murm_depth", .name = "Murmuration Depth",
+	 .min = 0.0, .max = 1.0, .def = 0.3, .stepped = false, .unit = fx::ParamUnit::Percent, .names = {},
+	 .modulatable = true, .offsetsMayLeaveRange = false,
+	 .tooltip = "How far a bird's depth delays its grains — full is up to a quarter second behind"},
+	{.key = "murm_roost", .name = "Murmuration Roost",
+	 .min = 0.0, .max = 1.0, .def = 0.0, .stepped = true, .unit = fx::ParamUnit::Choice, .names = kOffOnNames,
+	 .modulatable = true, .offsetsMayLeaveRange = false,
+	 .tooltip = "Freeze what the flock is playing: the birds keep flying over a held texture"},
+	{.key = "murm_mix", .name = "Murmuration Mix",
+	 .min = 0.0, .max = 1.0, .def = 0.5, .stepped = false, .unit = fx::ParamUnit::Percent, .names = {},
+	 .modulatable = true, .offsetsMayLeaveRange = false,
+	 .tooltip = "Dry to flock"},
+	{.key = "murm_seed", .name = "Murmuration Seed",
+	 .min = 0.0, .max = 9999.0, .def = 1.0, .stepped = true, .unit = fx::ParamUnit::Number, .names = {},
+	 .modulatable = false, .offsetsMayLeaveRange = false,
+	 .tooltip = "Which flock — the same seed gives the same birds every time the patch plays"},
+};
+
+static_assert(std::size(kParamDescs) == static_cast<size_t>(Param::kCount));
+
+//--------------------------------------------------------------------------------------------------//
+// WHAT A PATCH STORES — the settings only.                                                            //
+//--------------------------------------------------------------------------------------------------//
+
+struct Settings {
+	bool enabled = true;
+	int flock = 16;
+	float cohesion = 0.6f;
+	float fear = 0.5f;
+	float regroup = static_cast<float>(kRegroupLog2Default);
+	float altitude = 0.25f;
+	float wingspan = 0.7f;
+	float depth = 0.3f;
+	bool roost = false;
+	float mix = 0.5f;
+	int seed = 1;
+
+	friend bool operator==(const Settings&, const Settings&) = default;
+};
+
+struct State {
+	Settings settings {};
+
+	friend bool operator==(const State&, const State&) = default;
+};
+
+using Row = std::array<float, static_cast<size_t>(Param::kCount)>;
+
+Row rowOf(const State& state);
+State stateOf(const Row& row, size_t fieldsPresent);
+float valueOf(const State& state, Param param);
+void setValueOf(State* state, Param param, float value);
+
+extern const device::AudioOps kAudioOps;
+
+inline constexpr device::Descriptor kDescriptor {
+	.traits = kTraits,
+	.params = kParamDescs,
+	.outputs = {},
+	.audio = &kAudioOps,
+	.category = device::Category::TimeSpace,
+};
+
+} // namespace feathers::fx::murmuration

@@ -890,9 +890,10 @@ TEST_CASE("scenes reach: becoming DAW-bound changes only where an edit goes: hel
 	const double r0 = resolved();
 	CHECK(r0 == doctest::Approx(0.5 + w.at(0) * 0.1 - w.at(1) * 0.2).epsilon(1e-3));
 
-	// PINNED: nothing steps, the offsets stay, and the writer takes no new one.
+	// PINNED: nothing steps, the offsets stay, and the writer takes no new one. (The slot's binding reaches the engine at the owner's beat.)
 	std::string displaced;
 	REQUIRE(host.exposeToHost(s.root, master, &displaced));
+	(void)s.bridge.serviceSlotRoads();
 	s.blocks(6);
 	CHECK(resolved() == doctest::Approx(r0).epsilon(1e-5));
 	CHECK(offsetOf(0) == 0.1f);
@@ -902,9 +903,11 @@ TEST_CASE("scenes reach: becoming DAW-bound changes only where an edit goes: hel
 	// THE HOST WRITES THE SLOT ONCE: the resolved value moves by the base's move alone, and the offsets still blend.
 	const uint32_t slot = s.bridge.hostSlotStatusOf(s.root, master).slot;
 	REQUIRE(slot != hostslots::kNoSlot);
-	s.bridge.slotBus().onHostValue(slot, 0.7f);
+	s.bridge.slotBus().onHostTouched(slot);
+	s.bridge.slotBus().onHostValue(slot, 0.7f); // in the control's own units, as the plugin's event road hands it
 	(void)s.bridge.serviceSlotRoads();
 	s.blocks(8);
+	(void)s.bridge.serviceSlotRoads(); // the host's write anchors the slot
 	CHECK(host.baseFieldAt(s.root, master) == doctest::Approx(0.7f).epsilon(1e-5));
 	CHECK(resolved() - r0 == doctest::Approx(0.7 - 0.5).epsilon(1e-4));
 	CHECK(resolved() == doctest::Approx(0.7 + w.at(0) * 0.1 - w.at(1) * 0.2).epsilon(1e-3));
@@ -919,13 +922,22 @@ TEST_CASE("scenes reach: becoming DAW-bound changes only where an edit goes: hel
 	CHECK(card.value() == doctest::Approx(0.6).epsilon(1e-5));
 	CHECK(offsetOf(0) == 0.1f);
 	CHECK(offsetOf(1) == -0.2f);
-	// UNPINNED: per-sound editing is back, the offsets are intact (and nothing was cleared on the way).
-	REQUIRE(host.unpinFromHost(s.root, master));
-	CHECK(host.sceneControlOf(s.root, master).perSound);
-	CHECK(offsetOf(0) == 0.1f);
-	CHECK(offsetOf(1) == -0.2f);
-	CHECK(s.synth.sceneOwner().setOffset(s.root, "fmrack_master", 1, -0.3f));
-	CHECK(offsetOf(0) == 0.1f);
+	// AN ANCHORED SLOT (the host wrote to it) is released only by the host: it stays bound and stays shared.
+	CHECK(s.bridge.hostSlotStatusOf(s.root, master).state == device::HostSlotStatus::State::Anchored);
+	CHECK_FALSE(host.sceneControlOf(s.root, master).perSound);
+	// A PINNED, NEVER-WRITTEN CONTROL, UNPINNED: per-sound editing is back and the offsets are intact (nothing was cleared on the way).
+	const size_t width = static_cast<size_t>(fr::Param::Width);
+	REQUIRE(s.synth.sceneOwner().setOffset(s.root, "fmrack_width", 0, 0.05f));
+	REQUIRE(s.synth.sceneOwner().setOffset(s.root, "fmrack_width", 1, 0.15f));
+	REQUIRE(host.exposeToHost(s.root, width, &displaced));
+	CHECK_FALSE(host.sceneControlOf(s.root, width).perSound);
+	CHECK_FALSE(s.synth.sceneOwner().setOffset(s.root, "fmrack_width", 1, 0.25f));
+	REQUIRE(host.unpinFromHost(s.root, width));
+	CHECK(host.sceneControlOf(s.root, width).perSound);
+	CHECK(s.bridge.fxBodies().scenes().offsetOf(s.root, "fmrack_width", 0) == 0.05f);
+	CHECK(s.bridge.fxBodies().scenes().offsetOf(s.root, "fmrack_width", 1) == 0.15f);
+	CHECK(s.synth.sceneOwner().setOffset(s.root, "fmrack_width", 1, 0.25f));
+	CHECK(s.bridge.fxBodies().scenes().offsetOf(s.root, "fmrack_width", 0) == 0.05f);
 }
 
 TEST_CASE("scenes, a reported repro: B is selected, a hand turns FM oscillator A's Level the way a knob does (touch, gesture, the host's service beats in between), and B holds the edit: the base is unchanged, the puck on A plays the old value, the puck on B the new one, and solo B plays the new one") {

@@ -895,7 +895,7 @@ TEST_CASE("scenes host: a control the DAW holds (Pinned or Anchored) is edited p
 	s.params.setBase(static_cast<clap_id>(ParamId::Path), 0.0);
 	s.blocks(40);
 	REQUIRE(s.synth.soundWeights().at(0) > 0.99);
-	CHECK(static_cast<double>(s.bridge.rootModulatedFieldAt(master)) == doctest::Approx(0.0).margin(1e-4)); // 0.5 - 0.7 clamps at the bottom
+	CHECK(std::abs(static_cast<double>(s.bridge.rootModulatedFieldAt(master))) < 1e-4); // 0.5 - 0.7 clamps at the bottom
 }
 
 TEST_CASE("scenes host: a Shared control sends the host a gesture and a value, as any host parameter does") {

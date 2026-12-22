@@ -295,8 +295,8 @@ struct OuterSources {
 	size_t sceneWeights = kNoSceneWeights;
 	size_t sceneWeightCount = 0;
 	/// **WHERE THE HOST'S ONE STEPPED WINNER IS**: the index of the core cell (read through `cell`, spelled the host's way) that holds the sound a
-	/// stepped per-sound control follows. The cell holds the winning sound's slot as a float, 0 to 7, and any value outside that range means no
-	/// sound is live. THE HOST DECIDES IT ONCE (the strongest weight, ties to the lower slot, with a dead band so a sound is not swapped for a
+	/// stepped per-sound control follows. The cell holds the winning sound's slot as a float, 0 to `sceneWeightCount` - 1 (any value outside that range means no
+	/// sound is live). THE HOST DECIDES IT ONCE (the strongest weight, ties to the lower slot, with a dead band so a sound is not swapped for a
 	/// near equal one) so every engine inside agrees; a reader never picks for itself. A null cell, or this field left `kNoSceneWeights`, means a
 	/// stepped control plays its base. A host that itself reads the winner from a further host leaves this unset UNLESS it relays it.
 	size_t sceneWinner = kNoSceneWeights;
@@ -344,7 +344,7 @@ struct AssignState {
 /// pointer with a context pointer, like every other entry here.
 using AssignWriter = std::function<void(float amount)>;
 
-/// **THE SOUND AN EDIT GOES TO, when the host edits per sound** (`OuterGate::soundEdit`): `sound` is its slot (0 to 7) and `liveCount` how many sounds
+/// **THE SOUND AN EDIT GOES TO, when the host edits per sound** (`OuterGate::soundEdit`): `sound` is its slot and `liveCount` how many sounds
 /// are live. Plain data, copied out: never a pointer to something the host mutates.
 struct SoundEdit {
 	uint32_t sound = 0;

@@ -33,6 +33,7 @@
 #include "rack/scene_log.h"
 #include "rack/scene_owner.h"
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdio>
 #include <optional>
@@ -52,10 +53,6 @@ struct SceneEditSite {
 [[nodiscard]] inline std::optional<device::SoundEdit> editedSound(const SceneEditSite& site) {
 	device::SoundEdit edit;
 	if (site.soundEdit == nullptr || !site.soundEdit(site.soundHost, &edit) || edit.sound >= kSceneCount || edit.liveCount < 2) {
-		return std::nullopt;
-	}
-	// WHILE THE HOST RECORDS, A TURN IS RECORDED FOR EVERY SOUND: it writes the base (a gesture that began earlier keeps its own latch, see `beginSceneGesture`).
-	if (sceneRecording(site.soundHost)) {
 		return std::nullopt;
 	}
 	return edit;
@@ -128,11 +125,52 @@ struct SceneControlState {
 	return site.owner->setFromHand(device, desc->params[control].key, sound->sound, value, base, span);
 }
 
-/// **A GESTURE BEGINS: DECIDE WHERE ITS WRITES GO, ONCE.** Per sound (the named sound's offset) or the base. `Latch::why` says why a write is not per sound.
-[[nodiscard]] inline std::optional<uint32_t> beginSceneGesture(const SceneEditSite& site, const device::Descriptor* desc, DeviceInstanceId device,
-                                                               size_t control) {
+/// **THE BASE A RECORDED TURN WRITES SO THAT THE SELECTED SOUND SHOWS THE HAND'S VALUE** (the DAW records the base; every sound follows from its own offset).
+/// A gesture latched to `RecordBase` uses the sound it began on; a write with no gesture asks the host now (recording, two sounds held, a control that is per
+/// sound). Anything else writes `value` as it is. The BASE is clamped to the control's range and the offset is never rewritten: where the clamp bites the sound
+/// sits at its limit, `Latch::pinned` says so and `Latch::limit` is what it shows.
+[[nodiscard]] inline float recordedBaseWrite(const SceneEditSite& site, const device::Descriptor* desc, DeviceInstanceId device, size_t control, float value) {
+	if (site.owner == nullptr || desc == nullptr || control >= desc->params.size() || desc->params[control].key == nullptr || site.owner->table() == nullptr) {
+		return value;
+	}
+	SceneOwner::Latch* latch = openLatch(site, desc, device, control);
+	std::optional<uint32_t> sound;
+	if (latch != nullptr) {
+		if (latch->mode == SceneOwner::Mode::RecordBase) {
+			sound = latch->sound;
+		}
+	}
+	else if (sceneRecording(site.soundHost)) {
+		if (const std::optional<device::SoundEdit> edited = editedSound(site); edited.has_value() && sceneStateOf(site, desc, device, control).perSound) {
+			sound = edited->sound;
+		}
+	}
+	if (!sound.has_value()) {
+		return value;
+	}
+	const device::ParamDesc& p = desc->params[control];
+	const double offset = static_cast<double>(site.owner->table()->offsetOf(device, p.key, *sound)) * device::routeSpanOf(p);
+	const double wanted = static_cast<double>(value) - offset;
+	const double base = std::clamp(wanted, p.min, p.max);
+	if (latch != nullptr) {
+		latch->pinned = wanted != base;
+		latch->limit = std::clamp(base + offset, p.min, p.max);
+	}
+	return static_cast<float>(base);
+}
+
+/// What `beginSceneGesture` decided: the sound a per-sound gesture's writes go to (the undo record's), and whether the gesture is a recorded one (the base, so the
+/// caller records the BASE before and after, not what the knob shows).
+struct SceneGestureBegin {
+	std::optional<uint32_t> sound;
+	bool recordsBase = false;
+};
+
+/// **A GESTURE BEGINS: DECIDE WHERE ITS WRITES GO, ONCE.** Per sound (the named sound's offset), recorded (the base, the selected sound shown), or the base.
+/// `Latch::why` says why a write is not per sound. A `scene-begin` line says what was decided.
+[[nodiscard]] inline SceneGestureBegin beginSceneGesture(const SceneEditSite& site, const device::Descriptor* desc, DeviceInstanceId device, size_t control) {
 	if (site.owner == nullptr || desc == nullptr || control >= desc->params.size() || desc->params[control].key == nullptr || !site.owner->bound()) {
-		return std::nullopt;
+		return {};
 	}
 	const char* key = desc->params[control].key;
 	device::SoundEdit edit;
@@ -150,17 +188,41 @@ struct SceneControlState {
 		latch.why = SceneOwner::Why::Recording;
 	}
 	std::snprintf(latch.seat, sizeof latch.seat, "%s", site.owner->seatName(device, key));
-	latch.mode = latch.why == SceneOwner::Why::Ok ? SceneOwner::Mode::Offset : SceneOwner::Mode::Base;
-	const std::optional<uint32_t> goesTo = latch.mode == SceneOwner::Mode::Offset ? std::optional<uint32_t> { latch.sound } : std::nullopt;
+	latch.mode = latch.why == SceneOwner::Why::Ok ? SceneOwner::Mode::Offset
+	             : latch.why == SceneOwner::Why::Recording ? SceneOwner::Mode::RecordBase
+	                                                       : SceneOwner::Mode::Base;
+	double weight = 0.0;
+	uint32_t winner = 0;
+	if (named && sceneWeightsOf(site.soundHost, latch.sound, &weight, &winner)) {
+		latch.weight = weight;
+		latch.winner = winner;
+	}
+	SceneGestureBegin out;
+	out.sound = latch.mode == SceneOwner::Mode::Offset ? std::optional<uint32_t> { latch.sound } : std::nullopt;
+	out.recordsBase = latch.mode == SceneOwner::Mode::RecordBase;
+	site.owner->sayGesture(sceneBeginLogLine(latch, desc->traits.tag != nullptr ? desc->traits.tag : "?"));
 	site.owner->beginLatch(std::move(latch));
-	return goesTo;
+	return out;
 }
 
-/// **THE LOG LINE OF ONE FINISHED GESTURE** (pure): `scene-edit device=<name> control=<key> sound=<n> held=<n> to=<offset|base> why=<reason> rec=<0|1> seat=<state> writes=<n>`.
+[[nodiscard]] inline const char* sceneModeWord(SceneOwner::Mode mode) noexcept {
+	return mode == SceneOwner::Mode::Offset ? "offset" : mode == SceneOwner::Mode::RecordBase ? "record-base" : "base";
+}
+
+/// **THE LOG LINE OF A GESTURE'S BEGIN** (pure): `scene-begin device=<tag> control=<key> sound=<n> held=<n> to=<offset|record-base|base> why=<reason> rec=<0|1>`.
+[[nodiscard]] inline std::string sceneBeginLogLine(const SceneOwner::Latch& latch, std::string_view deviceName) {
+	return "scene-begin device=" + std::string(deviceName) + " control=" + latch.key + " sound=" + std::to_string(latch.sound + 1) + " held=" + std::to_string(latch.held)
+	       + " to=" + sceneModeWord(latch.mode) + " why=" + SceneOwner::whyName(latch.why) + " rec=" + (latch.recording ? "1" : "0");
+}
+
+/// **THE LOG LINE OF ONE FINISHED GESTURE** (pure): `scene-edit device=<tag> control=<key> sound=<n> held=<n> to=<offset|record-base|base> why=<reason> rec=<0|1>
+/// seat=<state> winner=<n> weight=<w> pinned=<0|1> writes=<n>`. `winner` is the sound with the most weight at the begin and `weight` the edited sound's share.
 [[nodiscard]] inline std::string sceneGestureLogLine(const SceneOwner::Latch& latch, std::string_view deviceName) {
-	const char* to = latch.mode == SceneOwner::Mode::Offset ? "offset" : "base";
+	char weight[24];
+	std::snprintf(weight, sizeof weight, "%.3f", latch.weight);
 	return "scene-edit device=" + std::string(deviceName) + " control=" + latch.key + " sound=" + std::to_string(latch.sound + 1) + " held="
-	       + std::to_string(latch.held) + " to=" + to + " why=" + SceneOwner::whyName(latch.why) + " rec=" + (latch.recording ? "1" : "0") + " seat=" + latch.seat + " writes=" + std::to_string(latch.writes);
+	       + std::to_string(latch.held) + " to=" + sceneModeWord(latch.mode) + " why=" + SceneOwner::whyName(latch.why) + " rec=" + (latch.recording ? "1" : "0") + " seat=" + latch.seat
+	       + " winner=" + std::to_string(latch.winner + 1) + " weight=" + weight + " pinned=" + (latch.pinned ? "1" : "0") + " writes=" + std::to_string(latch.writes);
 }
 
 /// A GESTURE ENDS: close the latch and say what it did (main thread, one line per gesture that wrote).
@@ -176,10 +238,10 @@ inline void endSceneGesture(const SceneEditSite& site, const device::Descriptor*
 
 /// WHAT THE CONTROL SHOWS: the base, or the named sound's value (base + its offset, landed as the engine lands it) when an edit would go there.
 [[nodiscard]] inline float sceneShown(const SceneEditSite& site, const device::Descriptor* desc, DeviceInstanceId device, size_t control, float base) {
-	// A GESTURE IN PROGRESS SHOWS WHAT ITS LATCH WRITES: the sound's value (base + its offset) or the base, whatever the recording flag or the selection does meanwhile.
+	// A GESTURE IN PROGRESS SHOWS WHAT ITS LATCH WRITES: the sound's value (base + its offset) or the base, whatever the selection does meanwhile. (The recording flag changes nothing shown.)
 	std::optional<uint32_t> shownSound;
 	if (const SceneOwner::Latch* latch = openLatch(site, desc, device, control)) {
-		if (latch->mode == SceneOwner::Mode::Offset) {
+		if (latch->mode == SceneOwner::Mode::Offset || latch->mode == SceneOwner::Mode::RecordBase) {
 			shownSound = latch->sound;
 		}
 	}

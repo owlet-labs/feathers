@@ -315,6 +315,11 @@ void Knob::dragTo(const visage::MouseEvent& e) {
 	const float t = std::clamp(anchorValue_ + travel, 0.0f, 1.0f);
 	const device::ParamDesc& desc = control_->desc();
 	commit(desc.min + static_cast<double>(t) * (desc.max - desc.min));
+	// **A RECORDED TURN THAT HIT THE END OF THE RANGE PINS THE DRAG THERE** (scenes): the base is clamped and the selected sound sits at its limit, so the hand is
+	// re-anchored at the limit under the pointer. Reversing then moves the value at once, instead of first undoing the overshoot.
+	if (const auto* device = dynamic_cast<const DeviceControl*>(control_); device != nullptr && device->pinnedLimit().has_value()) {
+		anchor(e);
+	}
 }
 
 void Knob::resetToDefault() {

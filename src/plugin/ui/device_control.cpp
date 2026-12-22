@@ -34,6 +34,7 @@ void DeviceControl::beginGesture() {
 	// control the row does not reach answers with its declared default and the undo step puts back the
 	// same number the card was drawing.
 	valueBefore_ = value();
+	baseBefore_ = host_.baseFieldAt(device_, control_); // a recorded gesture's undo holds the base
 	// AND THE HOST HEARS THE HAND TAKE IT, if the control is one of its parameters (host slots, T6b): the
 	// `setValue`s between here and `endGesture` then record into its lane as one gesture.
 	beginHostGesture();
@@ -46,7 +47,9 @@ void DeviceControl::beginHostGesture() {
 		// and the Begin below then finds the control the pool now names.
 		// WHERE THE WRITES GO IS DECIDED HERE, once (scenes). A per-sound gesture edits an offset and leaves the base alone, so it is no host
 		// parameter's gesture: no touch, no Begin, no End, and the DAW hears nothing.
-		gestureSound_ = host_.beginSceneGesture(device_, control_);
+		const backplane::DeviceHost::SceneGesture gesture = host_.beginSceneGesture(device_, control_);
+		gestureSound_ = gesture.sound;
+		recordsBase_ = gesture.recordsBase;
 		if (!gestureSound_.has_value()) {
 			host_.touchControl(device_, control_);
 			host_.beginControlGesture(device_, control_);
@@ -68,6 +71,16 @@ void DeviceControl::endGesture() {
 	// FIRST, and whether or not there is a history: the host's gesture is a pair whatever undo does.
 	endHostGesture();
 	if (history_ == nullptr) {
+		return;
+	}
+	// A RECORDED GESTURE WROTE THE BASE (so the selected sound shows the hand's value): its step holds the base before and after, which an undo writes back as the
+	// base, whatever sound is selected then.
+	if (recordsBase_) {
+		const double baseAfter = host_.baseFieldAt(device_, control_);
+		recordsBase_ = false;
+		if (baseAfter != baseBefore_) {
+			history_->record(std::make_unique<DeviceValueEdit>(host_, device_, control_, baseBefore_, baseAfter, std::nullopt));
+		}
 		return;
 	}
 	const double after = value();

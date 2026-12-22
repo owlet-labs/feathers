@@ -161,6 +161,20 @@ public:
 		rack::setSceneLog(&bridge_, [this](const std::string& line) { log_.say(line); });
 		// AND WHETHER THE HOST IS RECORDING, which they ask at a gesture's begin (a recorded turn is for every sound; see `rack/scene_edit.h`).
 		rack::setSceneRecording(&bridge_, [this]() { return bridge_.hostRecording(); });
+		// AND THE PUCK'S WEIGHTS, for the event log: the edited sound's share and the winner (read from what the audio thread published).
+		rack::setSceneWeights(&bridge_, [this](uint32_t sound, double* weight, uint32_t* winner) {
+			const SoundWeights published = bridge_.soundWeights();
+			*weight = published.at(sound);
+			double best = -1.0;
+			*winner = 0;
+			for (uint32_t i = 0; i < kMaxSounds; ++i) {
+				if (published.isLive(i) && published.at(i) > best) {
+					best = published.at(i);
+					*winner = i;
+				}
+			}
+			return true;
+		});
 		// AND ITS CONTROLS TAKE THEIR HOST SLOTS FROM THIS PLUGIN'S POOL (host slots T11, design §7): the bridge
 		// owns it, and its address is fixed for the plugin's life.
 		synth_.setSlotLinkMaker(&ParamBridge::slotLinkOver, &bridge_);
@@ -325,6 +339,7 @@ public:
 		log_.say("destroy");
 		rack::setSceneLog(&bridge_, {}); // before the bridge goes: a lane bridge looks it up by pointer
 		rack::setSceneRecording(&bridge_, {});
+		rack::setSceneWeights(&bridge_, {});
 		// **THE LANE LETS GO OF THE BRIDGE BEFORE THE BRIDGE GOES** (rack-teardown-uaf). `bridge_` is declared after
 		// `synth_`, so it is destroyed FIRST — and every chain in the lane holds an outer gate and a host-slot link
 		// pointing at it (`setOuterGateMaker`/`setSlotLinkMaker` in the constructor). The synth's teardown destroys

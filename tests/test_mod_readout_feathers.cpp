@@ -213,9 +213,25 @@ struct SceneStand {
 
 	/// WHETHER THE HOST'S TRANSPORT IS RECORDING, as the plugin registers it under its bridge (`rack/scene_log.h`).
 	std::atomic<bool> recording { false };
-	~SceneStand() { rack::setSceneRecording(&bridge, {}); }
+	~SceneStand() {
+		rack::setSceneRecording(&bridge, {});
+		rack::setSceneWeights(&bridge, {});
+	}
 	SceneStand() {
 		rack::setSceneRecording(&bridge, [this]() { return recording.load(); });
+		rack::setSceneWeights(&bridge, [this](uint32_t sound, double* weight, uint32_t* winner) {
+			const SoundWeights published = bridge.soundWeights();
+			*weight = published.at(sound);
+			double best = -1.0;
+			*winner = 0;
+			for (uint32_t i = 0; i < kMaxSounds; ++i) {
+				if (published.isLive(i) && published.at(i) > best) {
+					best = published.at(i);
+					*winner = i;
+				}
+			}
+			return true;
+		});
 		synth.activate(48000.0, 4096);
 		params.setBase(static_cast<clap_id>(ParamId::OscType), static_cast<double>(OscType::Fm));
 		params.setBase(static_cast<clap_id>(ParamId::Level), 1.0);

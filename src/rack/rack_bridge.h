@@ -416,11 +416,16 @@ public:
 	/// THE BASE WRITE `setField` always was, with no per-sound routing in front of it.
 	void setFieldBase(DeviceInstanceId device, size_t control, float value);
 	void setFieldAs(DeviceInstanceId device, size_t control, float value, std::optional<uint32_t> sound) override;
-	[[nodiscard]] std::optional<uint32_t> beginSceneGesture(DeviceInstanceId device, size_t control) override {
+	[[nodiscard]] SceneGesture beginSceneGesture(DeviceInstanceId device, size_t control) override {
 		if (soundEdit_ == nullptr || (boundMacros_.write != nullptr && isBoundMacroKnob(device, control))) {
-			return std::nullopt; // a macro's bound knob writes the macro: the base road, whatever sounds are held
+			return {}; // a macro's bound knob writes the macro: the base road, whatever sounds are held
 		}
-		return ::feathers::rack::beginSceneGesture(sceneSite(), record_.descriptorOf(device), device, control);
+		const SceneGestureBegin b = ::feathers::rack::beginSceneGesture(sceneSite(), record_.descriptorOf(device), device, control);
+		return SceneGesture { b.sound, b.recordsBase };
+	}
+	[[nodiscard]] std::optional<double> pinnedLimit(DeviceInstanceId device, size_t control) const override {
+		const SceneOwner::Latch* latch = openLatch(sceneSite(), record_.descriptorOf(device), device, control);
+		return latch != nullptr && latch->pinned ? std::optional<double> { latch->limit } : std::nullopt;
 	}
 	void endSceneGesture(DeviceInstanceId device, size_t control) override {
 		::feathers::rack::endSceneGesture(sceneSite(), record_.descriptorOf(device), device, control);

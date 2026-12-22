@@ -128,7 +128,9 @@ public:
 	/// **THE GESTURE'S LATCH**: where a hand's writes for one control go, decided at the gesture's BEGIN and held to its END, so a drag that crosses a
 	/// selection move, a solo or a stack change writes every step to the same place. A one-shot write (a wheel step, a typed value) has
 	/// no gesture and decides once, itself. Message thread.
-	enum class Mode : uint8_t { Base, Offset };
+	/// `Offset`: the sound's offset. `Base`: the base, written as the hand's value. `RecordBase`: the base, written so that the SELECTED SOUND shows the hand's value
+	/// (base = clamp(value - that sound's offset)), the host recording it.
+	enum class Mode : uint8_t { Base, Offset, RecordBase };
 	/// Where one finished gesture's log line goes (the plugin's event log), set by whoever owns the instance's log. Main thread.
 	void setGestureSink(std::function<void(const std::string&)> sink) { sink_ = std::move(sink); }
 	void sayGesture(const std::string& line) const {
@@ -145,10 +147,19 @@ public:
 		uint32_t sound = 0;
 		uint32_t held = 0; ///< sounds held in the stack
 		bool recording = false; ///< the host's transport was recording at the gesture's begin
+		bool pinned = false;    ///< the last recorded write left the base at its range's end: the sound sits at its limit and the offset is untouched
+		double limit = 0.0;     ///< what the sound shows while pinned, in the control's units
+		double weight = 0.0;    ///< the edited sound's share of the blend at the begin
+		uint32_t winner = 0;    ///< the sound with the most weight at the begin
 		uint32_t writes = 0;
 		char seat[12] = "none"; ///< the control's host slot, for the log
 	};
 	void beginLatch(Latch latch) {
+		// A LATCH OPENED OVER ONE STILL OPEN (a gesture whose end never came, or a second control taken before the first was let go) is said, with what the old one did.
+		if (latch_.on) {
+			sayGesture("scene-latch-nested old_device=" + std::to_string(latch_.device) + " old_control=" + latch_.key + " old_writes=" + std::to_string(latch_.writes)
+			           + " new_device=" + std::to_string(latch.device) + " new_control=" + latch.key);
+		}
 		latch.on = true;
 		latch_ = std::move(latch);
 	}

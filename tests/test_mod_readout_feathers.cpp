@@ -1179,7 +1179,7 @@ TEST_CASE("scenes recording: a gesture that begins while the host records goes t
 	CHECK(s.lane->sceneTable().offsetOf(s.source, "fmsrc_level", 1) == doctest::Approx(static_cast<float>(0.8 - static_cast<double>(base))).epsilon(1e-5)); // kept
 	CHECK(knob.value() == doctest::Approx(0.6).epsilon(1e-5)); // and the knob shows B's value after the gesture, as it did before it
 	REQUIRE(lines.size() == 2);
-	CHECK(lines[1].find("to=base why=recording rec=1") != std::string::npos);
+	CHECK(lines[1].find("to=record-base why=recording rec=1") != std::string::npos);
 }
 
 TEST_CASE("scenes recording: the flag is read at a gesture's begin and held to its end, whichever way recording moves meanwhile, and the next gesture reads it afresh") {
@@ -1221,7 +1221,7 @@ TEST_CASE("scenes recording: the flag is read at a gesture's begin and held to i
 	CHECK(s.lane->sceneTable().offsetOf(s.source, "fmsrc_level", 1) == doctest::Approx(static_cast<float>(0.6 - static_cast<double>(base))).epsilon(1e-5)); // untouched
 	REQUIRE(lines.size() == 2);
 	CHECK(lines[0].find("to=offset why=ok rec=0") != std::string::npos);
-	CHECK(lines[1].find("to=base why=recording rec=1") != std::string::npos);
+	CHECK(lines[1].find("to=record-base why=recording rec=1") != std::string::npos);
 }
 
 TEST_CASE("scenes recording: a write with no gesture (a wheel step, a typed value) reads the flag at the write: recording sends it to the base, otherwise to the selected sound's offset") {

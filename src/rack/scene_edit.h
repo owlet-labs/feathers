@@ -75,6 +75,9 @@ struct SceneControlState {
 
 /// THE SOUND AN EDIT OF THIS CONTROL GOES TO NOW (none: it writes the base).
 [[nodiscard]] inline std::optional<uint32_t> editSoundFor(const SceneEditSite& site, const device::Descriptor* desc, DeviceInstanceId device, size_t control) {
+	if (sceneRecording(site.soundHost)) {
+		return std::nullopt; // a recorded turn writes the base
+	}
 	const std::optional<device::SoundEdit> sound = editedSound(site);
 	if (!sound.has_value() || !sceneStateOf(site, desc, device, control).perSound) {
 		return std::nullopt;
@@ -116,6 +119,10 @@ struct SceneControlState {
 			return false;
 		}
 		return site.owner->setFromHand(device, desc->params[control].key, latch->sound, value, base, device::routeSpanOf(desc->params[control]));
+	}
+	// A WRITE WITH NO GESTURE READS THE FLAG AT THE WRITE: recording, it is the base (`recordedBaseWrite` lands it so the selected sound shows the hand's value).
+	if (sceneRecording(site.soundHost)) {
+		return false;
 	}
 	const std::optional<device::SoundEdit> sound = editedSound(site);
 	if (!sound.has_value() || !sceneStateOf(site, desc, device, control).perSound) {

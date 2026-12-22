@@ -97,6 +97,8 @@ size_t controlNamed(const device::Descriptor& d, const char* name) {
 			return i;
 		}
 	}
+	// A NAME THAT MATCHES NO CONTROL IS A DEFECT IN THE CASE, not an index to read past the table (`params[size()]` is one past the end).
+	FAIL("no control of the descriptor is named " << name);
 	return d.params.size();
 }
 
@@ -2271,7 +2273,7 @@ TEST_CASE("scenes state: offsets and flags round trip into a fresh bridge, value
 	bridge.drain();
 	const device::Descriptor& d = fx::filter::kDescriptor;
 	const char* cutoff = d.params[controlNamed(d, "Cutoff")].key;
-	const char* other = d.params[controlNamed(d, "Resonance")].key;
+	const char* other = d.params[controlNamed(d, "Filter Res")].key;
 	REQUIRE(bridge.sceneTable().setOffset(id, cutoff, 0, 0.125f));
 	REQUIRE(bridge.sceneTable().setOffset(id, cutoff, 5, -0.375f));
 	REQUIRE(bridge.sceneTable().setFlag(id, other, rack::SceneFlag::Shared));
@@ -2309,7 +2311,7 @@ TEST_CASE("scenes state: a duplicated device carries its scenes under its own id
 	const device::Descriptor& d = fx::filter::kDescriptor;
 	const char* cutoff = d.params[controlNamed(d, "Cutoff")].key;
 	REQUIRE(bridge.sceneTable().setOffset(id, cutoff, 2, 0.5f));
-	REQUIRE(bridge.sceneTable().setFlag(id, d.params[controlNamed(d, "Resonance")].key, rack::SceneFlag::Shared));
+	REQUIRE(bridge.sceneTable().setFlag(id, d.params[controlNamed(d, "Filter Res")].key, rack::SceneFlag::Shared));
 
 	const DeviceInstanceId ids[] = { id };
 	const rack::Fragment fragment = rack::liftFragment(bridge, ids);
@@ -2321,7 +2323,7 @@ TEST_CASE("scenes state: a duplicated device carries its scenes under its own id
 
 	const rack::SceneTable& t = bridge.sceneTable();
 	CHECK(t.offsetOf(copy, cutoff, 2) == 0.5f);
-	CHECK(t.flagOf(copy, d.params[controlNamed(d, "Resonance")].key) == rack::SceneFlag::Shared);
+	CHECK(t.flagOf(copy, d.params[controlNamed(d, "Filter Res")].key) == rack::SceneFlag::Shared);
 	CHECK(t.offsetOf(id, cutoff, 2) == 0.5f);
 	// INDEPENDENT: moving the copy's offset leaves the original's.
 	REQUIRE(bridge.sceneTable().setOffset(copy, cutoff, 2, -0.25f));

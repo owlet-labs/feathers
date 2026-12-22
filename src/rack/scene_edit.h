@@ -44,6 +44,13 @@ struct SceneEditSite {
 	bool (*soundEdit)(const void*, device::SoundEdit*) = nullptr;
 };
 
+/// **WHETHER A DAW SLOT DRIVES A CONTROL, ASKED OF THE POOL AT WRITE TIME** (never of a mirror that a service beat refreshes, which leaves a gap): the
+/// slot is Pinned ("Expose to host") or Anchored (the host wrote to it). A Default or Recent slot is a recyclable seat a touch or the defaults filled,
+/// which drives nothing until the host writes (and then it is Anchored), so it does not make a control shared.
+[[nodiscard]] inline bool slotDrivesControl(const device::HostSlotStatus& status) noexcept {
+	return status.state == device::HostSlotStatus::State::Pinned || status.state == device::HostSlotStatus::State::Anchored;
+}
+
 /// THE SOUND AN EDIT GOES TO NOW: named, in range, and more than one sound live. Otherwise an edit writes the base.
 [[nodiscard]] inline std::optional<device::SoundEdit> editedSound(const SceneEditSite& site) {
 	device::SoundEdit edit;

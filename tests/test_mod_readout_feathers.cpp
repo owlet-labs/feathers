@@ -831,23 +831,36 @@ TEST_CASE("scenes reach: a control a DAW slot drives, bound through the plugin's
 	CHECK(s.bridge.slotBoundTo(s.root, master) == hostslots::kNoSlot);
 	// EXPOSED TO THE HOST: the real pool binds each, and the writer refuses it from then on. (A bound control's edits are the host's: the base.)
 	std::string displaced;
+	// ASKED AT WRITE TIME: no service beat, no block between the pin and the refusal (the pool is asked, not a mirror).
 	REQUIRE(host.exposeToHost(s.root, master, &displaced));
-	(void)s.bridge.serviceSlotRoads(); // the owner's main-thread visit binds the slot
-	s.blocks(2);
-	REQUIRE(s.bridge.slotBoundTo(s.root, master) != hostslots::kNoSlot);
 	CHECK_FALSE(host.sceneControlOf(s.root, master).capable);
 	CHECK_FALSE(s.synth.sceneOwner().setOffset(s.root, "fmrack_master", 2, 0.2f));
 	host.setField(s.root, master, 0.4f);
 	CHECK(host.baseFieldAt(s.root, master) == 0.4f);
-	REQUIRE(s.lane->exposeToHost(s.source, level, &displaced));
-	(void)s.bridge.serviceSlotRoads();
-	(void)s.lane->service(); // the lane's own beat (its slot share is mirrored in `NestedSlots::service`)
-	s.blocks(2);
-	(void)s.lane->service();
+	REQUIRE(s.lane->exposeToHost(s.source, level, &displaced)); // and the lane's, with no beat of its own in between
 	CHECK_FALSE(s.lane->sceneControlOf(s.source, level).capable);
 	CHECK_FALSE(s.lane->sceneOwner().setOffset(s.source, "fmsrc_level", 2, 0.2f));
 	s.lane->setField(s.source, level, 0.45f);
 	CHECK(s.lane->baseFieldAt(s.source, level) == 0.45f);
 	// A control NOT exposed beside it is still per sound.
 	CHECK(s.lane->sceneControlOf(s.source, fmSourceKey("fmsrc_fine")).perSound);
+	// A HAND-TOUCHED CONTROL sits on a recyclable Recent slot that drives nothing until the host writes: it stays per sound, root and lane.
+	const size_t width = static_cast<size_t>(fr::Param::Width);
+	ui::DeviceControl touched(host, s.root, fr::kDescriptor, width);
+	touched.beginGesture();
+	touched.setValue(0.3);
+	touched.endGesture();
+	ui::DeviceControl laneTouched(*s.lane, s.source, feathers::fx::fmsource::kDescriptor, fmSourceKey("fmsrc_fine"));
+	laneTouched.beginGesture();
+	laneTouched.setValue(5.0);
+	laneTouched.endGesture();
+	(void)s.bridge.serviceSlotRoads();
+	(void)s.lane->service();
+	s.blocks(2);
+	const auto state = s.bridge.hostSlotStatusOf(s.root, width).state;
+	CHECK(state != device::HostSlotStatus::State::Pinned);
+	CHECK(state != device::HostSlotStatus::State::Anchored);
+	CHECK(host.sceneControlOf(s.root, width).perSound);
+	CHECK(s.lane->sceneControlOf(s.source, fmSourceKey("fmsrc_fine")).perSound);
+	CHECK(s.synth.sceneOwner().setOffset(s.root, "fmrack_width", 1, 0.1f));
 }

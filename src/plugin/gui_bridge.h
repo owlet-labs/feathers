@@ -1125,7 +1125,7 @@ public:
 	void setSceneOwner(rack::SceneOwner* owner) {
 		sceneOwner_ = owner;
 		if (owner != nullptr) {
-			owner->setBoundProbe([this](DeviceInstanceId device, size_t control) { return slotBoundTo(device, control) != hostslots::kNoSlot; });
+			owner->setBoundProbe([this](DeviceInstanceId device, size_t control) { return rack::slotDrivesControl(hostSlotStatusOf(device, control)); });
 		}
 	}
 	[[nodiscard]] rack::SceneEditSite sceneSite() const noexcept {

@@ -46,12 +46,12 @@ MurmurationCard::MurmurationCard(backplane::DeviceHost& host, WidgetRegistry& re
 	depth_ = knob(mur::Param::Depth, "Depth");
 	linger_ = knob(mur::Param::Linger, "Linger");
 	mix_ = knob(mur::Param::Mix, "Mix");
-	envelope_ = knob(mur::Param::Envelope, "Envelope");
+	regen_ = knob(mur::Param::Regen, "Regen");
 	regroup_ = std::make_unique<ValueBox>(control(mur::Param::Regroup), "Regroup");
 	grain_ = std::make_unique<ValueBox>(control(mur::Param::GrainSize), "Grain");
 	for (visage::Frame* f : std::initializer_list<visage::Frame*> { mode_.get(), roost_.get(), view_.get(), cohesion_.get(),
 	                                                                depth_.get(), linger_.get(), mix_.get(), regroup_.get(),
-	                                                                grain_.get(), envelope_.get() }) {
+	                                                                grain_.get(), regen_.get() }) {
 		addChild(f);
 	}
 
@@ -96,7 +96,7 @@ bool MurmurationCard::isLive(mur::Param p) const {
 void MurmurationCard::setModulation(ModState* mod, EditHistory* history) {
 	mod_ = mod;
 	history_ = history;
-	for (Knob* k : { cohesion_.get(), depth_.get(), linger_.get(), mix_.get(), envelope_.get() }) {
+	for (Knob* k : { cohesion_.get(), depth_.get(), linger_.get(), mix_.get(), regen_.get() }) {
 		k->setModulation(mod, history);
 	}
 	for (size_t i = 0; i < static_cast<size_t>(mur::Param::kCount); ++i) {
@@ -138,9 +138,9 @@ void MurmurationCard::layOut() {
 	                  SwitchChip::kHeight);
 	y += kSwitchHeight + kRowGap;
 
-	// THE ROWS UNDER THE HERO, from the bottom up: the times row (as tall as a knob while Envelope is in it, as tall
-	// as a box in Taps), then the knobs. The picture takes everything between.
-	const float timesHeight = grains ? kCellHeight : ValueBox::kHeight;
+	// THE ROWS UNDER THE HERO, from the bottom up: the times row (as tall as a knob: Regen is in it in both modes), then
+	// the knobs. The picture takes everything between.
+	const float timesHeight = kCellHeight;
 	const float bottom = ownFrame().body.bottom() - kPad;
 	const float timesY = bottom - timesHeight;
 	const float knobsY = timesY - kRowGap - kCellHeight;
@@ -154,14 +154,14 @@ void MurmurationCard::layOut() {
 		row[i]->setBounds(left + cell * static_cast<float>(i), knobsY, cell, kCellHeight);
 		row[i]->setVisible(open);
 	}
-	// THE TIMES: Regroup always; Grain Size and Envelope only in Grains — hidden, not greyed, and closed up.
+	// THE TIMES AND THE ECHO: Regroup and Regen always; Grain Size only in Grains — hidden, not greyed.
 	const float boxY = timesY + (timesHeight - ValueBox::kHeight) * 0.5f;
 	regroup_->setBounds(left, boxY, cell * 1.5f - 4.0f, ValueBox::kHeight);
 	grain_->setBounds(left + cell * 1.5f, boxY, cell * 1.5f - 4.0f, ValueBox::kHeight);
-	envelope_->setBounds(left + cell * 3.0f, timesY, cell, kCellHeight);
+	regen_->setBounds(left + cell * 3.0f, timesY, cell, kCellHeight);
 	regroup_->setVisible(open);
 	grain_->setVisible(open && grains);
-	envelope_->setVisible(open && grains);
+	regen_->setVisible(open);
 	for (visage::Frame* f : std::initializer_list<visage::Frame*> { mode_.get(), roost_.get(), view_.get() }) {
 		f->setVisible(open);
 	}
@@ -203,7 +203,7 @@ visage::Frame* MurmurationCard::widgetForTest(mur::Param p) const {
 	case mur::Param::Mix: return mix_.get();
 	case mur::Param::Regroup: return regroup_.get();
 	case mur::Param::GrainSize: return grain_.get();
-	case mur::Param::Envelope: return envelope_.get();
+	case mur::Param::Regen: return regen_.get();
 	default: return nullptr;
 	}
 }

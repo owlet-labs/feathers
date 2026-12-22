@@ -233,9 +233,9 @@ double FlockView::valueAt(int handle, visage::Point p) const {
 }
 
 FlockView::Dot FlockView::dotOf(float across, float height, float depth) noexcept {
-	// ACROSS IS PAN, UP IS PITCH, and depth is DISTANCE from the centre — the same |z| the engine delays by — so a bird
-	// far back in time is far away in the picture.
-	return { 0.5f * (std::clamp(across, -1.0f, 1.0f) + 1.0f), 0.5f * (std::clamp(height, -1.0f, 1.0f) + 1.0f),
+	// ACROSS IS PAN — through the engine's own reach curve, so a bird is drawn where it is heard — UP IS PITCH, and depth
+	// is DISTANCE from the centre — the same |z| the engine delays by — so a bird far back in time is far away.
+	return { 0.5f * (mur::panReach(across) + 1.0f), 0.5f * (std::clamp(height, -1.0f, 1.0f) + 1.0f),
 		     std::fabs(std::clamp(depth, -1.0f, 1.0f)) };
 }
 

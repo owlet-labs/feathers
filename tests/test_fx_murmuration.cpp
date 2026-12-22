@@ -93,8 +93,18 @@ TEST_CASE("the pan law is unity at the centre on both sides and silences the far
 	CHECK(mur::panGains(-1.0f, 1.0f).right == 0.0f);
 	CHECK(mur::panGains(1.0f, 1.0f).left == 0.0f);
 	CHECK(mur::panGains(1.0f, 1.0f).right == 1.0f);
-	// Halfway right at half Wingspan is a quarter of the way: the far side keeps three quarters.
-	CHECK(mur::panGains(0.5f, 0.5f).left == doctest::Approx(0.75));
+	// THE REACH: a bird at x is heard at tanh(3x)/tanh(3) — a third of the way out is three quarters of the way, and the
+	// curve is odd and rises all the way to the edge.
+	CHECK(mur::panReach(0.0f) == 0.0f);
+	CHECK(mur::panReach(1.0f) == doctest::Approx(1.0));
+	CHECK(mur::panReach(1.0f / 3.0f) == doctest::Approx(std::tanh(1.0) / std::tanh(3.0)));
+	CHECK(mur::panReach(1.0f / 3.0f) > 0.75f);
+	for (float x = -1.0f; x < 1.0f; x += 0.01f) {
+		CHECK(mur::panReach(x + 0.01f) > mur::panReach(x));
+		CHECK(mur::panReach(-x) == doctest::Approx(-mur::panReach(x)));
+	}
+	// Wingspan scales the reach: a third of the way out at half Wingspan keeps 1 - reach/2 on the far side.
+	CHECK(mur::panGains(1.0f / 3.0f, 0.5f).left == doctest::Approx(1.0 - 0.5 * std::tanh(1.0) / std::tanh(3.0)));
 	// Wingspan 0 collapses the whole flock to the centre.
 	CHECK(mur::panGains(1.0f, 0.0f).left == 1.0f);
 	CHECK(mur::panGains(1.0f, 0.0f).right == 1.0f);
@@ -1797,5 +1807,37 @@ TEST_CASE("a twin turned off leaves nothing behind: turned on again over silence
 	const Run out = render(e, after, 256);
 	for (size_t i = 0; i < out.left.size(); ++i) {
 		CHECK(out.left[i] == 0.0f);
+	}
+}
+TEST_CASE("a hit-scattered flock at full Wingspan is wide: its side within 6 dB of its mid") {
+	// THE MEASURE THAT WAS NARROW: noise hits four a second, the default flock at full Wingspan; the side/mid power ratio
+	// over the last three seconds. Heard with across straight it was -11.6 dB; through the reach curve -4.7.
+	const size_t n = static_cast<size_t>(4.0 * kSampleRate);
+	std::vector<float> in(n, 0.0f);
+	uint32_t r = 7;
+	for (size_t i = 0; i < n; ++i) {
+		r = r * 1664525u + 1013904223u;
+		const double t = std::fmod(static_cast<double>(i) / kSampleRate, 0.25);
+		in[i] = static_cast<float>(0.5 * std::exp(-t * 30.0) * (static_cast<double>(r >> 8) / 8388608.0 - 1.0));
+	}
+	for (const int mode : { 0, 1 }) {
+		CAPTURE(mode);
+		mur::Settings s {};
+		s.mode = mode;
+		s.wingspan = 1.0f;
+		s.mix = 1.0f;
+		mur::Murmuration e;
+		e.prepare(kSampleRate);
+		e.setTarget(s);
+		const Run o = render(e, in, 256, &in);
+		double mid = 0.0;
+		double side = 0.0;
+		for (size_t i = n / 4; i < n; ++i) {
+			const double m = 0.5 * (o.left[i] + o.right[i]);
+			const double d = 0.5 * (o.left[i] - o.right[i]);
+			mid += m * m;
+			side += d * d;
+		}
+		CHECK(10.0 * std::log10(side / mid) > -6.0);
 	}
 }

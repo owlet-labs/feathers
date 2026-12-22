@@ -609,13 +609,22 @@ inline constexpr float kSnap = 1.0e-5f;
 // THE LAWS — pure, so a test can restate them.                                                     //
 //--------------------------------------------------------------------------------------------------//
 
-/// A BIRD'S PAN: a balance law, unity at the centre on both sides, hard left (x·span = -1) silences the right.
+/// A BIRD'S PAN: a balance law on its reach (`panReach`) times Wingspan, unity at the centre on both sides, hard left
+/// silences the right.
 struct PanGains {
 	float left = 1.0f;
 	float right = 1.0f;
 };
-[[nodiscard]] constexpr PanGains panGains(float x, float wingspan) noexcept {
-	const float p = std::clamp(x * std::clamp(wingspan, 0.0f, 1.0f), -1.0f, 1.0f);
+/// HOW FAR ACROSS A BIRD IS HEARD: its across through tanh(kPanReach·x)/tanh(kPanReach) — 0 at 0 and ±1 at ±1, but a
+/// bird a third of the way out is heard three quarters of the way. A scattered flock sits at |x| ≈ 0.3 RMS, and heard
+/// straight it was narrow: measured at full Wingspan, a hit-scattered cloud's side sat 11.6 dB under its mid; through
+/// this, 4.7 dB. The picture draws birds through the same curve, so where a bird is drawn is where it is heard.
+inline constexpr float kPanReach = 3.0f;
+[[nodiscard]] inline float panReach(float x) noexcept {
+	return std::tanh(kPanReach * std::clamp(x, -1.0f, 1.0f)) / std::tanh(kPanReach);
+}
+[[nodiscard]] inline PanGains panGains(float x, float wingspan) noexcept {
+	const float p = std::clamp(panReach(x) * std::clamp(wingspan, 0.0f, 1.0f), -1.0f, 1.0f);
 	return { p > 0.0f ? 1.0f - p : 1.0f, p < 0.0f ? 1.0f + p : 1.0f };
 }
 

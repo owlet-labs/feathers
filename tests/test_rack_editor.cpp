@@ -8060,7 +8060,7 @@ TEST_CASE("Murmuration's card: inside itself, nothing overlapping, the grain con
 			if (fold) {
 				continue;
 			}
-			// THE HERO IS THE BIGGEST THING ON THE CARD, and it gains the grain row's room in Taps.
+			// THE HERO IS THE BIGGEST THING ON THE CARD.
 			const visage::Frame* view = card->viewForTest();
 			REQUIRE(view != nullptr);
 			for (const visage::Frame* child : card->children()) {
@@ -8070,7 +8070,8 @@ TEST_CASE("Murmuration's card: inside itself, nothing overlapping, the grain con
 			}
 			const bool grains = mode == static_cast<int>(mur::Mode::Grains);
 			CHECK(card->widgetForTest(mur::Param::GrainSize)->isVisible() == grains);
-			CHECK(card->widgetForTest(mur::Param::Envelope)->isVisible() == grains);
+			CHECK(card->widgetForTest(mur::Param::Regen)->isVisible()); // the echo, in both modes
+			CHECK(card->widgetForTest(mur::Param::Envelope) == nullptr); // the window's
 			CHECK(view->height() >= 120.0f);
 		}
 	}

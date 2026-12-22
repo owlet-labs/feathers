@@ -44,10 +44,11 @@
 //   │  ·     │  +  │     ·           │          Reaction's circle ○ are handles on it — each a ModHandle, so it takes
 //   └──────────────▼─────────────────┘          modulation and needs no knob beside it
 //   (◯) COHESION (◯) DEPTH (◯) LINGER (◯) MIX   what the flock does, how far back it plays, how long it lives, how much
-//   [Regroup 600ms] [Grain 60ms]  (◯) ENVELOPE  the times you aim for as boxes; the grain controls Grains only
+//   [Regroup 600ms] [Grain 60ms]  (◯) REGEN     the times you aim for as boxes (Grain Size Grains only), and the echo
 //
-// In Taps the grain controls hide (the honesty rule) and their row shrinks to the boxes' height, the picture taking
-// the room. Flock and Seed are the window's (`MurmurationExpanded`), which offers every control here and those.
+// In Taps Grain Size hides (the honesty rule). Regen, not Envelope, has the row's knob: it is heard in both modes and
+// is a usage-story step of its own (echoes), where Envelope is a grain's fine shape — the window's. Flock, Seed and
+// Envelope are the window's (`MurmurationExpanded`), which offers every control here and those.
 //
 // WHAT REACHES WHAT, because the reachability guard takes this card's word: Mode — a segmented control; Roost — a
 // chip; Wingspan, Altitude, Reaction — gestures on the picture; Regroup and Grain Size — value boxes; the rest knobs;
@@ -110,7 +111,7 @@ private:
 	std::unique_ptr<Knob> mix_;
 	std::unique_ptr<ValueBox> regroup_;
 	std::unique_ptr<ValueBox> grain_;
-	std::unique_ptr<Knob> envelope_;
+	std::unique_ptr<Knob> regen_;
 	ModState* mod_ = nullptr;
 	EditHistory* history_ = nullptr;
 };

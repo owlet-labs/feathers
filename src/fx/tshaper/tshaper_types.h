@@ -38,7 +38,7 @@
 // **EACH PHASE IS DRIVEN BY A RATIO BETWEEN TWO FOLLOWERS, NEVER BY AN ABSOLUTE LEVEL.** Four followers run on
 // every sample, all on the rectified input:
 //
-//     held   instant rise, held for kHoldSeconds, then a short release — the signal's own peak level
+//     held   the largest |x| of the last kHoldSeconds (smoothly as the window slides) — the signal's own peak
 //     onset  rises toward `held` over the Attack Time, falls with it instantly
 //     pump   instant rise to `held`, releases over the Pump Time
 //     body   instant rise to `held`, releases over the Sustain Time
@@ -51,8 +51,8 @@
 //
 // WHY RATIOS: the earlier law raised each follower's ABSOLUTE level to a power, and all three followers are
 // non-zero through the whole of a hit — so Sustain bent the attack, Attack bent the tail, and the result depended
-// on how loud the input was. A ratio is exactly 1 on any steady signal (the hold keeps `held`, `pump` and `body`
-// at the same peak through a waveform's cycles) and is the same at every input level, so a knob acts ONLY in its
+// on how loud the input was. A ratio is exactly 1 on any steady signal (the window keeps `held`, `pump` and
+// `body` at the same peak through a waveform's cycles) and is the same at every input level, so a knob acts ONLY in its
 // own phase and a steady tone passes at unity whatever the knobs say. Pump and Sustain PARTITION the tail:
 // pumpRatio · sustainRatio = body / held, so with Pump and Sustain set alike the device is one tail shaper, and
 // turning one up never double-counts the other's share. (A Pump Time longer than the Sustain Time leaves the
@@ -106,23 +106,19 @@ inline constexpr float kMaxRatio = 4.0f;
 /// the denormals (`dsp::compander`'s discipline, -100 dBFS). A ratio whose numerator is under it is exactly 1.
 inline constexpr float kEnvelopeFloor = 1.0e-5f;
 
-/// THE PEAK DETECTOR'S HOLD: after any new peak, `held` stays put this long before it releases. It must outlast
-/// half a period of the lowest tone the device should treat as steady (rectified, a 42 Hz sine peaks every 12 ms),
-/// or `held` droops between a bass note's peaks and the pump and sustain ratios rise on a note that is not decaying.
+/// THE PEAK DETECTOR'S WINDOW: `held` is the largest |x| of the last kHoldSeconds, so through a steady tone it sits
+/// at the tone's peak (the window outlasts half a period down to 42 Hz, where a rectified sine peaks every 12 ms),
+/// and on a decay it follows the level a window behind, smoothly. The window is kept as kHoldBins slices, each
+/// slice's maximum in a ring (no allocation, no per-sample scan of the window); `held` moves down toward the
+/// window's maximum over one slice's time, so a slice leaving the window is a glide, not a step.
+///
+/// WHY NOT A HOLD-THEN-RELEASE PEAK: the version before this held its peak for 12 ms, re-armed the hold on any peak
+/// within 5%, then released — and on ANY decay, a sine's or a smooth one's, the re-arm froze `held` again each time it
+/// caught up with the level. `held` came down a staircase, about one step per 13 ms, and the pump and sustain ratios
+/// (which divide by it) stepped with it: +0.6 dB stairs on the plot's own reference hit under Pump, heard as buzz on
+/// every tail.
 inline constexpr double kHoldSeconds = 0.012;
-
-/// THE PEAK DETECTOR'S RE-ARM: a peak within this fraction of `held` (-0.45 dB) restarts the hold without moving
-/// `held`. A sampled tone's peaks fall short of its true peak by a varying amount — up to 17% at 9 kHz, 48 kHz —
-/// and a hold re-armed only by a peak AT OR ABOVE `held` runs out between them: measured on a model of this
-/// detector, +2.2 dB of pump-and-sustain gain on a steady 61.7 Hz sine at 0.99, none at 0.95 from 41 Hz to 9 kHz.
-inline constexpr float kRearmFraction = 0.95f;
-
-/// THE PEAK DETECTOR'S RELEASE once the hold has run out: short, so `held` follows a decaying hit closely and the
-/// tail ratios measure how far the slower followers trail it. It decays FROM ITS OWN VALUE, never toward the
-/// instantaneous |x|: released toward |x| it dived into every trough of the waveform and snapped back at the next
-/// peak, which wobbled the tail ratios at the waveform's own rate (measured on a model: 0.28 dB per sample on a
-/// decaying chord under full Pump; 0.03 dB decaying from itself, with the tail smoothing below).
-inline constexpr double kPeakReleaseSeconds = 0.005;
+inline constexpr int kHoldBins = 8;
 
 /// THE TAIL PHASES' GAIN SMOOTHING: Pump's and Sustain's gains each pass a one-pole of this time before they reach
 /// the audio. A tail is tens of milliseconds long at the least, so 3 ms costs it nothing, and it irons out what is

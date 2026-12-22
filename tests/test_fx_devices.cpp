@@ -3127,8 +3127,8 @@ std::vector<std::string> honestyExpected() {
 	// measurement follows a side getting quieter, Attack louder", against the closed form of the two lags in a row (swapping the roads goes red there).
 	expected.push_back("Wide Center :: Balance Release");
 	// **THE TRANSIENT SHAPER'S PUMP AND SUSTAIN SHAPE A HIT'S TAIL: A TRANSITION THIS FIXTURE DOES NOT MAKE.** Both phases are ratios of
-	// followers that trail the peak detector once its 12 ms hold (`tshaper::kHoldSeconds`) runs out, and this probe is 256 frames (5 ms) of
-	// noise from silence: the hold never expires, every tail ratio is exactly 1, and the amounts and their times have nothing to act on.
+	// followers that trail the peak detector, whose 12 ms window (`tshaper::kHoldSeconds`) holds a hit's peak, and this probe is 256 frames
+	// (5 ms) of noise from silence: the peak never leaves the window, every tail ratio is exactly 1, and the amounts and their times have nothing to act on.
 	// A fixture limit, not a gate the code could drop. Asserted by value in `test_fx_tshaper.cpp`'s "the four followers and the output are
 	// what the detector's description says, sample for sample", "Pump and Sustain partition the tail" and "each timing knob moves ITS
 	// follower's step".

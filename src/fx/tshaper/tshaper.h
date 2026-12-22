@@ -42,7 +42,7 @@ namespace feathers::fx::tshaper {
 /// a positive level so the gain is exactly out/in at every sample.
 ///
 /// **THE TIME AXIS IS LINEAR AND FITTED TO THE TIME KNOBS** (`plotWindowSeconds`): it runs from the hit's first
-/// sample to kHoldSeconds plus kPlotWindowPerTime times the longest of the three times, so the stretch where the
+/// sample to the peak window (kHoldSeconds) plus kPlotWindowPerTime times the longest of the three times, so the stretch where the
 /// shaping happens fills the width whatever the knobs say. THE HIT'S DECAY SCALES WITH THE WINDOW (an eighth of it):
 /// faster than the pump and body releases, so they have a tail to shape, and still far above kEnvelopeFloor at
 /// the window's end (0.25·e^-8 ≈ -82 dBFS) — past the floor every ratio is 1 by definition, and the curve would snap
@@ -140,7 +140,12 @@ private:
 	/// ONE CHANNEL'S DETECTOR: the four followers, and how many samples `held` has left to hold its peak.
 	struct Detector {
 		std::array<float, kFollowers> env {};
-		int holdLeft = 0;
+		/// THE PEAK WINDOW: the maximum of each of the last kHoldBins completed slices, the slice being filled, and
+		/// how many samples it holds so far.
+		std::array<float, kHoldBins> slices {};
+		size_t nextSlice = 0;
+		float sliceMax = 0.0f;
+		int sliceFill = 0;
 		float pumpGain = 1.0f;    ///< Pump's gain after kTailSmoothSeconds of smoothing
 		float sustainGain = 1.0f; ///< Sustain's, likewise
 	};
@@ -150,21 +155,21 @@ private:
 	/// THE FOLLOWERS' ONE-POLE STEPS FROM THE SETTINGS' TIMES — Comp's `refresh()`, recomputed whenever the row
 	/// arrives (`setTarget`), not frozen at prepare: a timing knob is live. A time of 0 means instant, and its step
 	/// is exactly 1 (the follower rides `held`); `stepFor` never goes under one sample whatever it is given. The
-	/// hold length and the peak release are fixed, so they follow the rate alone.
+	/// peak window is fixed, so its slice length and glide follow the rate alone.
 	void refreshSteps() noexcept;
 
 	Settings target_ {};
 	double sampleRate_ = 48000.0;
 	Detector detL_ {};
 	Detector detR_ {};
-	/// THE ONE-POLE STEPS, as `1 - e^(-1/(t·sr))` — `dsp::compander::coefFor`'s form: `held`'s release after its
-	/// hold, `onset`'s rise (the Attack Time), `pump`'s release and `body`'s release.
+	/// THE ONE-POLE STEPS, as `1 - e^(-1/(t·sr))` — `dsp::compander::coefFor`'s form: `held`'s glide down over one
+	/// slice, `onset`'s rise (the Attack Time), `pump`'s release and `body`'s release.
 	float peakStep_ = 1.0f;
 	float onsetStep_ = 1.0f;
 	float pumpStep_ = 1.0f;
 	float bodyStep_ = 1.0f;
 	float tailSmoothStep_ = 1.0f;
-	int holdSamples_ = 0;
+	int sliceSamples_ = 1;
 	Amounts amountsL_, amountsR_;
 };
 

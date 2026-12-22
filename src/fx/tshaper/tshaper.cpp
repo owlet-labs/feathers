@@ -69,9 +69,9 @@ void Tshaper::refreshSteps() noexcept {
 	onsetStep_ = stepFor(t.fast, sampleRate_);
 	pumpStep_ = stepFor(t.pumpRelease, sampleRate_);
 	bodyStep_ = stepFor(t.slow, sampleRate_);
-	peakStep_ = stepFor(kPeakReleaseSeconds, sampleRate_);
+	sliceSamples_ = std::max(1, static_cast<int>(std::lround(kHoldSeconds * sampleRate_ / kHoldBins)));
+	peakStep_ = stepFor(static_cast<double>(sliceSamples_) / sampleRate_, sampleRate_);
 	tailSmoothStep_ = stepFor(kTailSmoothSeconds, sampleRate_);
-	holdSamples_ = static_cast<int>(std::lround(kHoldSeconds * sampleRate_));
 }
 
 void Tshaper::prepare(double sampleRate) noexcept {
@@ -117,24 +117,20 @@ void Tshaper::processChannel(float* io, int frames, Detector& det, Amounts& amou
 			continue;
 		}
 		const float level = std::fabs(x);
-		// HELD: a new peak is taken at once and held; a peak NEARLY as high re-arms the hold without lowering it
-		// (a sampled sine's peaks wander below its true peak from cycle to cycle, and without the re-arm the hold
-		// runs out between two such peaks and `held` droops on a steady tone); once the hold runs out it releases
-		// toward the level.
-		if (level >= env[Held]) {
-			env[Held] = level;
-			det.holdLeft = holdSamples_;
+		// HELD: the window's maximum — the slices' and the one being filled. A rise is taken at once; a fall glides
+		// over one slice's time, so a slice leaving the window is never a step.
+		det.sliceMax = std::max(det.sliceMax, level);
+		float windowMax = det.sliceMax;
+		for (const float sliceValue : det.slices) {
+			windowMax = std::max(windowMax, sliceValue);
 		}
-		else if (level >= env[Held] * kRearmFraction) {
-			det.holdLeft = holdSamples_;
+		if (++det.sliceFill >= sliceSamples_) {
+			det.slices[det.nextSlice] = det.sliceMax;
+			det.nextSlice = (det.nextSlice + 1) % det.slices.size();
+			det.sliceMax = 0.0f;
+			det.sliceFill = 0;
 		}
-		else if (det.holdLeft > 0) {
-			--det.holdLeft;
-		}
-		else {
-			// RELEASED FROM ITS OWN VALUE, never toward |x| (see kPeakReleaseSeconds): never below the level itself.
-			env[Held] = std::max(level, approach(env[Held], 0.0f, peakStep_));
-		}
+		env[Held] = windowMax >= env[Held] ? windowMax : approach(env[Held], windowMax, peakStep_);
 		const float held = env[Held];
 		// ONSET lags `held` on the way up (the attack phase is the lag) and drops with it at once, so a falling
 		// hit has no attack ratio at all.

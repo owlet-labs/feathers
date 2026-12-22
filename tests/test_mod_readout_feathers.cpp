@@ -775,7 +775,9 @@ TEST_CASE("scenes reach, by sweep: in reach every destination takes an offset th
 		const size_t fxPos = s.bridge.addFxDevice(d.traits.tag);
 		if (fxPos != kNoPosition) {
 			s.sync();
+			s.blocks(3); // the audio thread adopts the device: until it does, a refusal would mean only "not here yet"
 			const DeviceInstanceId fxId = s.bridge.fxDeviceAt(fxPos);
+			REQUIRE(s.synth.laneForTest().engineForTest().slotOf(fxId) != rack::RackEngine::kNoSlot);
 			for (const device::ParamDesc& p : d.params) {
 				if (p.key != nullptr) {
 					CHECK_FALSE(s.synth.sceneOwner().setOffset(fxId, p.key, 1, 0.1f));
@@ -789,7 +791,9 @@ TEST_CASE("scenes reach, by sweep: in reach every destination takes an offset th
 		const size_t stripPos = s.bridge.addRackDevice(d.traits.tag);
 		if (stripPos != kNoPosition) {
 			s.sync();
+			s.blocks(3);
 			const DeviceInstanceId stripId = s.bridge.rackDeviceAt(stripPos);
+			REQUIRE(s.synth.laneForTest().engineForTest().slotOf(stripId) != rack::RackEngine::kNoSlot);
 			for (const device::ParamDesc& p : d.params) {
 				if (p.key != nullptr) {
 					CHECK_FALSE(s.synth.sceneOwner().setOffset(stripId, p.key, 1, 0.1f));

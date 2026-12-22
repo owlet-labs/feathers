@@ -60,6 +60,9 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <cstdlib>
 #include <cstring>
 #include <map>
@@ -69,6 +72,9 @@
 #include <thread>
 #include <tuple>
 #include <vector>
+#if !defined(_WIN32)
+#include <unistd.h>
+#endif
 
 extern "C" const clap_plugin_entry clap_entry;
 
@@ -2157,5 +2163,42 @@ TEST_CASE("scenes through the whole plugin: a saved state with offsets, restored
 		(void)fresh.run();
 	}
 	CHECK(sceneRead(fresh, CLAP_FEATHERS_SCENE_RESOLVED) == doctest::Approx(std::max(0.0, baseBefore - 0.7)).epsilon(1e-3));
+}
+
+TEST_CASE("param indication, log only: the plugin offers the extension through get_extension, and a host's set_mapping and set_automation each leave one event-log line with the id, the key, the state and the label") {
+	const std::string path = (std::filesystem::temp_directory_path() / ("feathers-indication-" + std::to_string(::getpid()) + ".log")).string();
+	std::filesystem::remove(path);
+	::setenv("FEATHERS_EVENT_LOG", path.c_str(), 1);
+	struct Restore {
+		~Restore() { ::setenv("FEATHERS_EVENT_LOG", "off", 1); }
+	} restore;
+	{
+		Instance inst;
+		const auto* ext = static_cast<const clap_plugin_param_indication*>(inst.plugin()->get_extension(inst.plugin(), CLAP_EXT_PARAM_INDICATION));
+		REQUIRE(ext != nullptr);
+		REQUIRE(ext->set_mapping != nullptr);
+		REQUIRE(ext->set_automation != nullptr);
+		// A CORE PARAMETER (its key resolves), then a slot's id (no control mapped: "-").
+		const clap_id core = static_cast<clap_id>(feathers::ParamId::Path);
+		const clap_color_t color { 10, 20, 30, 255 };
+		ext->set_mapping(inst.plugin(), core, true, &color, "Knob 3", "the puck's Path");
+		ext->set_automation(inst.plugin(), core, CLAP_PARAM_INDICATION_AUTOMATION_PLAYING, nullptr);
+		ext->set_mapping(inst.plugin(), feathers::hostslots::kFirstSlotId, false, nullptr, nullptr, nullptr);
+	}
+	std::ifstream in(path);
+	std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+	const auto count = [&](const std::string& needle) {
+		size_t n = 0;
+		for (size_t at = text.find(needle); at != std::string::npos; at = text.find(needle, at + 1)) {
+			++n;
+		}
+		return n;
+	};
+	const std::string id = std::to_string(static_cast<uint32_t>(feathers::ParamId::Path));
+	CHECK(count("param-indication mapping id=" + id + " key=Path has_mapping=1 color=1 label=\"Knob 3\" description=\"the puck's Path\"") == 1);
+	CHECK(count("param-indication automation id=" + id + " key=Path state=playing color=0") == 1);
+	CHECK(count("param-indication mapping id=" + std::to_string(feathers::hostslots::kFirstSlotId) + " key=- has_mapping=0 color=0") == 1);
+	CHECK(count("param-indication") == 3);
+	std::filesystem::remove(path);
 }
 #endif

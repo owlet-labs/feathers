@@ -30,6 +30,7 @@
 #include "fx/fmrack/fm_rack_types.h"
 #include "fx/fmsource/fm_source_types.h"
 #include "rack/inner_chain.h"
+#include "plugin/param_indication.h"
 #include "rack/scene_log.h"
 #include "plugin/audition.h"
 #include "plugin/clap_checking.h"
@@ -429,6 +430,42 @@ protected:
 	//--------//
 
 	bool implementsParams() const noexcept override { return true; }
+
+	//-----------------//
+	// Param indication //
+	//-----------------//
+
+	/// **PARAM INDICATION, LOG ONLY** (`clap.param-indication/4`): a host that supports it says which of our parameters it has mapped to a hardware control
+	/// (`set_mapping`) and what automation state each carries (`set_automation`). Each call is written to the event log as one line and nothing more: no
+	/// behaviour changes and nothing is stored. It is here to learn whether a host sends it at all. MAIN THREAD, as the extension's contract says.
+	bool implementsParamIndication() const noexcept override { return true; }
+	void paramIndicationSetMapping(clap_id paramId, bool hasMapping, const clap_color_t* color, const char* label, const char* description) noexcept override {
+		try {
+			log_.say(paramIndicationMappingLine(indicationKeyOf(paramId), paramId, hasMapping, color != nullptr, label, description));
+		}
+		catch (...) {
+		}
+	}
+	void paramIndicationSetAutomation(clap_id paramId, uint32_t automationState, const clap_color_t* color) noexcept override {
+		try {
+			log_.say(paramIndicationAutomationLine(indicationKeyOf(paramId), paramId, automationState, color != nullptr));
+		}
+		catch (...) {
+		}
+	}
+	/// The control key a parameter id stands for: the host slot's mapped control, or the core parameter's own name (its table holds no key); "-" when nothing resolves.
+	std::string indicationKeyOf(clap_id paramId) const {
+		if (hostslots::isSlotId(paramId)) {
+			const hostslots::SlotIndex slot = hostslots::slotOfId(paramId);
+			const hostslots::SlotPool& pool = bridge_.slotPool();
+			if (slot < pool.capacity() && pool.state(slot) != hostslots::SlotState::Empty) {
+				return std::string(pool.target(slot).key);
+			}
+			return "-";
+		}
+		const ParamDesc* desc = findParam(paramId);
+		return desc != nullptr && desc->name != nullptr ? std::string(desc->name) : std::string("-");
+	}
 
 	/// THE CORE PARAMETERS, THEN THE 64 HOST SLOTS (backlog JU, plan T6a). Fixed while active, as every count
 	/// must be: the slots are declared whether or not anything is mapped to them, and a mapping only renames.

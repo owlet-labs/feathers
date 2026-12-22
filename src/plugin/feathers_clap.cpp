@@ -27,6 +27,9 @@
 #include "device/sidechain.h"
 #include "device/transport_snap.h" // the host's position put on its sample (`device::onSample`)
 #include "device/chain_tail.h"
+#include "fx/fmrack/fm_rack_types.h"
+#include "fx/fmsource/fm_source_types.h"
+#include "rack/inner_chain.h"
 #include "rack/scene_log.h"
 #include "plugin/audition.h"
 #include "plugin/clap_checking.h"
@@ -3189,6 +3192,64 @@ private:
 		return device == kNoInstance ? 0 : self->bridge_.fxBodies().surfaceSerialOf(device);
 	}
 
+	/// `scene_probe` (see feathers_test_chain.h): the FM Rack's first lane's first device, edited the way its card edits.
+	static bool testChainSceneProbe(const clap_plugin* plugin, uint32_t what, const char* key, int32_t sound, double value, double* out) noexcept {
+		if (plugin == nullptr || plugin->plugin_data == nullptr || key == nullptr) {
+			return false;
+		}
+		try {
+			FeathersPlugin* self = fromClap(plugin);
+			const DeviceInstanceId root = self->bridge_.rootDevice();
+			void* surface = root == kNoInstance ? nullptr : self->bridge_.fxBodies().surfaceOf(root);
+			rack::InnerChain* inner = surface == nullptr ? nullptr : fx::fmrack::laneOf(surface, 0);
+			rack::RackBridge* lane = inner == nullptr ? nullptr : inner->bridge();
+			const DeviceInstanceId source = lane == nullptr ? kNoInstance : lane->deviceAtPosition(0);
+			if (source == kNoInstance) {
+				return false;
+			}
+			const device::Descriptor& desc = fx::fmsource::kDescriptor;
+			size_t control = desc.params.size();
+			for (size_t i = 0; i < desc.params.size(); ++i) {
+				if (desc.params[i].key != nullptr && std::strcmp(desc.params[i].key, key) == 0) {
+					control = i;
+				}
+			}
+			if (control == desc.params.size()) {
+				return false;
+			}
+			double reading = 0.0;
+			switch (what) {
+			case CLAP_FEATHERS_SCENE_SELECT:
+				self->bridge_.setSoundEditTarget(sound < 0 ? std::nullopt : std::optional<size_t> { static_cast<size_t>(sound) });
+				break;
+			case CLAP_FEATHERS_SCENE_HAND_EDIT: {
+				ui::DeviceControl knob(*lane, source, desc, control);
+				knob.beginGesture();
+				knob.setValue(value);
+				knob.endGesture();
+				break;
+			}
+			case CLAP_FEATHERS_SCENE_SEED_OFFSET:
+				if (!lane->sceneOwner().setOffset(source, key, static_cast<size_t>(sound), static_cast<float>(value))) {
+					return false;
+				}
+				break;
+			case CLAP_FEATHERS_SCENE_BASE: reading = lane->baseFieldAt(source, control); break;
+			case CLAP_FEATHERS_SCENE_OFFSET: reading = lane->sceneTable().offsetOf(source, key, static_cast<size_t>(sound)); break;
+			case CLAP_FEATHERS_SCENE_SHOWN: reading = lane->fieldAt(source, control); break;
+			case CLAP_FEATHERS_SCENE_RESOLVED: reading = lane->modulatedFieldAt(source, control); break;
+			default: return false;
+			}
+			if (out != nullptr) {
+				*out = reading;
+			}
+			return true;
+		}
+		catch (...) {
+			return false;
+		}
+	}
+
 	static const void* testChainRootVoiceStorage(const clap_plugin* plugin, uint32_t voice) noexcept {
 		if (plugin == nullptr || plugin->plugin_data == nullptr) {
 			return nullptr;
@@ -3667,6 +3728,7 @@ private:
 			&FeathersPlugin::testChainSlotTarget,
 			&FeathersPlugin::testChainRootSurfaceSerial,
 			&FeathersPlugin::testChainRootVoiceStorage,
+			&FeathersPlugin::testChainSceneProbe,
 		};
 		if (id != nullptr && std::strcmp(id, CLAP_EXT_FEATHERS_TEST_CHAIN) == 0) {
 			return &kTestChain;

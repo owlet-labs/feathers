@@ -55,6 +55,7 @@
 #include "mod/lfo/lfo_types.h"
 #include "plugin/device_registry.h"
 #include "plugin/feathers_test_chain.h"
+#include "plugin/params.h"
 
 #include <algorithm>
 #include <atomic>
@@ -2050,5 +2051,104 @@ TEST_CASE(PLUGIN_NAME "QC: the rack plugin's editor opens on its patch's preset,
 	REQUIRE(fresh.chain()->preset_face(fresh.plugin(), face, sizeof(face)));
 	CHECK(std::string(face) == "Init");
 	fresh.closeEditor();
+}
+#endif
+
+#if !FEATHERS_RESTART_RACK
+namespace {
+
+/// Every host parameter's own value written back as a host event, the way a host restores a project: ids it knows, each set once.
+void hostRestoresEveryParam(Instance& inst) {
+	const clap_plugin_params* params = inst.params();
+	ParamEvents events;
+	const uint32_t count = params->count(inst.plugin());
+	for (uint32_t i = 0; i < count; ++i) {
+		clap_param_info info {};
+		REQUIRE(params->get_info(inst.plugin(), i, &info));
+		double value = 0.0;
+		if (params->get_value(inst.plugin(), info.id, &value)) {
+			events.set(info.id, value);
+		}
+	}
+	(void)inst.run(&events);
+}
+
+double sceneRead(const Instance& inst, uint32_t what, int32_t sound = 0) {
+	double out = -999.0;
+	REQUIRE(inst.chain()->scene_probe(inst.plugin(), what, "fmsrc_level", sound, 0.0, &out));
+	return out;
+}
+
+} // namespace
+
+TEST_CASE("scenes through the whole plugin: a saved state with offsets, restored while the host writes every parameter back, still takes an edit on B as B's offset, and the full travel is reachable with another sound at -0.7") {
+	Bytes saved;
+	double baseBefore = 0.0;
+	{
+		Instance inst;
+		ParamEvents setup;
+		setup.set(static_cast<clap_id>(feathers::ParamId::OscType), static_cast<double>(feathers::OscType::Fm));
+		inst.activate(48000.0, 256);
+		inst.start();
+		(void)inst.run(&setup);
+		for (int i = 0; i < 8; ++i) {
+			(void)inst.run();
+			inst.pumpMainThread();
+		}
+		REQUIRE(inst.chain()->scene_probe != nullptr);
+		double probe = 0.0;
+		REQUIRE(inst.chain()->scene_probe(inst.plugin(), CLAP_FEATHERS_SCENE_BASE, "fmsrc_level", 0, 0.0, &probe));
+		baseBefore = probe;
+		REQUIRE(inst.chain()->scene_probe(inst.plugin(), CLAP_FEATHERS_SCENE_SELECT, "fmsrc_level", 1, 0.0, nullptr));
+		// ANOTHER SOUND HOLDS -0.7, and B holds an edit.
+		REQUIRE(inst.chain()->scene_probe(inst.plugin(), CLAP_FEATHERS_SCENE_SEED_OFFSET, "fmsrc_level", 0, -0.7, nullptr));
+		REQUIRE(inst.chain()->scene_probe(inst.plugin(), CLAP_FEATHERS_SCENE_HAND_EDIT, "fmsrc_level", 1, 0.3, nullptr));
+		CHECK(sceneRead(inst, CLAP_FEATHERS_SCENE_BASE) == doctest::Approx(baseBefore).epsilon(1e-6));
+		CHECK(sceneRead(inst, CLAP_FEATHERS_SCENE_OFFSET, 1) == doctest::Approx(0.3 - baseBefore).epsilon(1e-5));
+		saved = inst.save();
+	}
+	Instance fresh;
+	REQUIRE(fresh.load(saved));
+	fresh.activate(48000.0, 256);
+	fresh.start();
+	for (int i = 0; i < 8; ++i) {
+		(void)fresh.run();
+		fresh.pumpMainThread();
+	}
+	hostRestoresEveryParam(fresh); // THE HOST WRITES EVERY SLOTTED VALUE
+	for (int i = 0; i < 8; ++i) {
+		(void)fresh.run();
+		fresh.pumpMainThread();
+	}
+	// WHAT THE STATE CARRIED SURVIVED THE RESTORE.
+	CHECK(sceneRead(fresh, CLAP_FEATHERS_SCENE_BASE) == doctest::Approx(baseBefore).epsilon(1e-6));
+	CHECK(sceneRead(fresh, CLAP_FEATHERS_SCENE_OFFSET, 0) == doctest::Approx(-0.7).epsilon(1e-5));
+	CHECK(sceneRead(fresh, CLAP_FEATHERS_SCENE_OFFSET, 1) == doctest::Approx(0.3 - baseBefore).epsilon(1e-5));
+	// AN EDIT ON B LANDS IN B'S OFFSET, over the whole travel; the base stays the host's.
+	REQUIRE(fresh.chain()->scene_probe(fresh.plugin(), CLAP_FEATHERS_SCENE_SELECT, "fmsrc_level", 1, 0.0, nullptr));
+	for (const double v : { 1.0, 0.0, 0.55 }) {
+		REQUIRE(fresh.chain()->scene_probe(fresh.plugin(), CLAP_FEATHERS_SCENE_HAND_EDIT, "fmsrc_level", 1, v, nullptr));
+		(void)fresh.run();
+		fresh.pumpMainThread();
+		CHECK(sceneRead(fresh, CLAP_FEATHERS_SCENE_BASE) == doctest::Approx(baseBefore).epsilon(1e-6));
+		CHECK(sceneRead(fresh, CLAP_FEATHERS_SCENE_SHOWN) == doctest::Approx(v).epsilon(1e-5));
+		CHECK(sceneRead(fresh, CLAP_FEATHERS_SCENE_OFFSET, 1) == doctest::Approx(v - baseBefore).epsilon(1e-5));
+		CHECK(sceneRead(fresh, CLAP_FEATHERS_SCENE_OFFSET, 0) == doctest::Approx(-0.7).epsilon(1e-5));
+	}
+	// BY WHAT PLAYS: the puck on B lands B's value, the puck on A lands the base less 0.7 (clamped at the range's end).
+	ParamEvents puckB;
+	puckB.set(static_cast<clap_id>(feathers::ParamId::Path), 1.0);
+	(void)fresh.run(&puckB);
+	for (int i = 0; i < 40; ++i) {
+		(void)fresh.run();
+	}
+	CHECK(sceneRead(fresh, CLAP_FEATHERS_SCENE_RESOLVED) == doctest::Approx(0.55).epsilon(1e-3));
+	ParamEvents puckA;
+	puckA.set(static_cast<clap_id>(feathers::ParamId::Path), 0.0);
+	(void)fresh.run(&puckA);
+	for (int i = 0; i < 40; ++i) {
+		(void)fresh.run();
+	}
+	CHECK(sceneRead(fresh, CLAP_FEATHERS_SCENE_RESOLVED) == doctest::Approx(std::max(0.0, baseBefore - 0.7)).epsilon(1e-3));
 }
 #endif

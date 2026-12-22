@@ -3234,6 +3234,14 @@ private:
 					return false;
 				}
 				break;
+			case CLAP_FEATHERS_SCENE_PIN: {
+				std::string displaced;
+				if (!lane->exposeToHost(source, control, &displaced)) {
+					return false;
+				}
+				self->requestSlotService();
+				break;
+			}
 			case CLAP_FEATHERS_SCENE_BASE: reading = lane->baseFieldAt(source, control); break;
 			case CLAP_FEATHERS_SCENE_OFFSET: reading = lane->sceneTable().offsetOf(source, key, static_cast<size_t>(sound)); break;
 			case CLAP_FEATHERS_SCENE_SHOWN: reading = lane->fieldAt(source, control); break;

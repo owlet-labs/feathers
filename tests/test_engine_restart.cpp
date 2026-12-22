@@ -2099,6 +2099,12 @@ TEST_CASE("scenes through the whole plugin: a saved state with offsets, restored
 		double probe = 0.0;
 		REQUIRE(inst.chain()->scene_probe(inst.plugin(), CLAP_FEATHERS_SCENE_BASE, "fmsrc_level", 0, 0.0, &probe));
 		baseBefore = probe;
+		// THE DAW HOLDS THE CONTROL: exposed to the host, so the restore below makes the host write it.
+		REQUIRE(inst.chain()->scene_probe(inst.plugin(), CLAP_FEATHERS_SCENE_PIN, "fmsrc_level", 0, 0.0, nullptr));
+		for (int i = 0; i < 4; ++i) {
+			(void)inst.run();
+			inst.pumpMainThread();
+		}
 		REQUIRE(inst.chain()->scene_probe(inst.plugin(), CLAP_FEATHERS_SCENE_SELECT, "fmsrc_level", 1, 0.0, nullptr));
 		// ANOTHER SOUND HOLDS -0.7, and B holds an edit.
 		REQUIRE(inst.chain()->scene_probe(inst.plugin(), CLAP_FEATHERS_SCENE_SEED_OFFSET, "fmsrc_level", 0, -0.7, nullptr));

@@ -393,6 +393,7 @@ enum clap_feathers_scene_probe : uint32_t {
 	CLAP_FEATHERS_SCENE_OFFSET = 4,     ///< read `sound`'s offset, in span units
 	CLAP_FEATHERS_SCENE_SHOWN = 5,      ///< read what a hand sees (base + the edited sound's offset)
 	CLAP_FEATHERS_SCENE_RESOLVED = 6,   ///< read what the engine lands for the control now (the puck's blend)
+	CLAP_FEATHERS_SCENE_PIN = 7,        ///< "Expose to host" on the control, as its right-click does
 };
 
 } // extern "C"

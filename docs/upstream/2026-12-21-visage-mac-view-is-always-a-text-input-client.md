@@ -54,10 +54,12 @@ The deactivate-at-rest patch works but is not the design we would choose. Two cl
 Replacing the patch is local: `-syncInputContext` and its call sites live in `windowing_macos.mm` only,
 and nothing else depends on them except `Window::hasActiveTextEntry()`, which exists anyway.
 
-## Where it has to go
+## Where it is
 
-The commits are on the local visage branch `feathers-mac-no-idle-text-context` (`62f3b40`, then
-`2a413d1`). `62f3b40` is the abandoned nil-context version and should not be published as it stands.
-Per this folder's README the branch that moves is `feathers-vendor`: rebase so only the final change is
-carried, then push to `feathers-vendor`. Until then the `libs/visage` gitlink in `d3d33449` and
-`b642983a` names objects no fresh clone can fetch.
+Pushed 2026-12-21 to `owlet-labs/visage` as the branch `feathers-mac-no-idle-text-context` (`62f3b40`, then
+`2a413d1`, on top of `fe6440b`). Both commits are kept, abandoned nil-context one included, because the
+gitlinks in `d3d33449` and `b642983a` name them and must stay resolvable. `feathers-vendor`, which
+`docs/upstream/README.md` calls the living branch, is stale on the fork (2026-10-06, `cae3839`, 622
+commits behind and not an ancestor), so it was not used. The pinned `fe6440b` is on
+`feathers-v1-mac-drag-url` and the `feathers-xdnd-*` branches. If the fork has a new living branch, merge
+this one into it.

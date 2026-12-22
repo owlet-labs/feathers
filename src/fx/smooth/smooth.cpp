@@ -338,13 +338,14 @@ void SmoothShaper::renderFrames(float* left, float* right, int frames) noexcept 
 			int32_t mixDry = dry[ch];
 			if (hp_.on()) {
 				float wetF = hp_.wet(ch, fromQ31(hpfWet));
+				const fx::WetHighpass::Split sp = hp_.split(ch, fromQ31(dry[ch]));
 				if (subThru_) {
-					const fx::WetHighpass::Split sp = hp_.split(ch, fromQ31(dry[ch]));
 					wetF += sp.low;
-					// AT MIX 0 NOTHING IS GIVEN BACK, and the raw dry stays (Sub Thru inert, as greyed).
-					if (b.mix != 0) {
-						mixDry = toQ31(sp.whole);
-					}
+				}
+				// WHILE ANY WET IS IN THE MIX the dry is the crossover's whole, Sub Thru or not (nothing cancels round the
+				// corner); at Mix 0 the raw dry, to the bit.
+				if (b.mix != 0) {
+					mixDry = toQ31(sp.whole);
 				}
 				wetQ = toQ31(wetF);
 			}

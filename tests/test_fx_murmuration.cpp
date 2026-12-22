@@ -2038,6 +2038,27 @@ TEST_CASE("Sub Thru at any Mix: a gathered flock's output holds the tone's level
 	}
 }
 
+TEST_CASE("Sub Thru off, half Mix: no notch above HP Wet's corner — the dry in the crossfade is the crossover's") {
+	// A GATHERED FLOCK's wet is the input, so the output is (1-m)·whole + m·HP4 = HP4 + (1-m)·LP4: the lows fall to (1-m),
+	// the top stays, and between them no notch. Crossfaded against the RAW dry it was (1-m) + m·HP4, which nulls just
+	// above the corner (-12.9 dB at 434 Hz for a 400 Hz corner at half Mix; it is -2.0 dB here).
+	mur::Settings s = quiet();
+	s.mode = static_cast<int>(mur::Mode::Taps);
+	s.cohesion = 1.0f;
+	s.hpWet = static_cast<float>(std::log2(400.0));
+	s.subThru = false;
+	s.mix = 0.5f;
+	mur::Murmuration e;
+	e.prepare(kSampleRate);
+	e.setTarget(s);
+	settle(e, 6.0);
+	const std::vector<float> in = sine(static_cast<size_t>(1.0 * kSampleRate), 434.0, 0.3f);
+	const Run out = render(e, in, 256, &in);
+	const double heard = toneAt(out.left, static_cast<size_t>(0.3 * kSampleRate), in.size(), 434.0);
+	CHECK(20.0 * std::log10(heard / 0.3) == doctest::Approx(-2.04).epsilon(0.0).scale(1.0).epsilon(0.1));
+	CHECK(20.0 * std::log10(heard / 0.3) > -3.0);
+}
+
 TEST_CASE("HP Wet's bottom is no filter, to the bit — Sub Thru with it changes nothing") {
 	std::vector<float> in = sine(static_cast<size_t>(0.5 * kSampleRate), 60.0, 0.4f, 0);
 	const auto play = [&](bool subThru) {

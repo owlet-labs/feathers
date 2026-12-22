@@ -888,6 +888,39 @@ TEST_CASE("HP Wet: with Sub Thru and the dynamics at rest the output is the cros
 	CHECK(diff > 0.05);
 }
 
+TEST_CASE("HP Wet at a partial Blend is flat at rest in every LR mode, Sub Thru on: the sub and the dry pass both crossovers' allpasses") {
+	// AT REST the bands sum to the LR crossover's allpass of what they hear (the high-passed input); the returned sub
+	// passes the same allpass, and the Blend's dry is the HP Wet crossover's whole through it — so wet and dry are one
+	// signal and a 50% Blend is flat. Before, the sub was added raw and the dry never saw HP Wet: measured on the model,
+	// -9 dB at 394 Hz (HP Wet 400 Hz, low corner 200 Hz).
+	for (const long mode : { 5L, 6L, 7L, 8L, 14L }) {
+		for (const double hz : { 120.0, 200.0, 394.0, 700.0, 2000.0 }) {
+			CAPTURE(mode);
+			CAPTURE(hz);
+			Settings s = combAtRest(200.0, 400.0, mode);
+			s.blend = 0.5f;
+			s.hpWet = hpLog2(400.0);
+			s.subThru = true;
+			std::vector<float> in(48000);
+			for (size_t i = 0; i < in.size(); ++i) {
+				in[i] = static_cast<float>(0.3 * std::sin(2.0 * kPi * hz * static_cast<double>(i) / kRate));
+			}
+			const std::vector<float> out = throughDevice(s, in);
+			double re = 0.0;
+			double im = 0.0;
+			double win = 0.0;
+			for (size_t i = 24000; i < out.size(); ++i) {
+				const double w = 0.5 - 0.5 * std::cos(2.0 * kPi * static_cast<double>(i - 24000) / 24000.0);
+				re += w * out[i] * std::cos(2.0 * kPi * hz * static_cast<double>(i) / kRate);
+				im += w * out[i] * std::sin(2.0 * kPi * hz * static_cast<double>(i) / kRate);
+				win += w;
+			}
+			const double level = 2.0 * std::hypot(re, im) / win;
+			CHECK(std::fabs(20.0 * std::log10(level / 0.3)) < (mode == 5L || mode == 7L ? 1.0 : 0.1)); // the Fasts ripple
+		}
+	}
+}
+
 TEST_CASE("HP Wet: the low end does not drive the detectors, and Sub Thru gives it back uncompressed") {
 	// A loud 60 Hz and a quiet 3 kHz through LR2 Full at the default corners (200 Hz, 2 kHz): the sub sits in the Low band and compresses it, until HP Wet takes it out.
 	const auto run = [](bool hp, bool subThru, std::array<float, 3>& gains, std::vector<float>& out) {

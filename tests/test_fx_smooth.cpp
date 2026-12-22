@@ -837,8 +837,12 @@ TEST_CASE("HP Wet: the wet is the restated 24 dB/oct highpass of the unfiltered 
 			wet[i] = (static_cast<double>(a.out[ch][i]) - w.dry * static_cast<double>(a.in[ch][i])) / w.wet;
 		}
 		const std::vector<double> hp = restatedHighpass(wet, fc);
+		// THE DRY IN THE CROSSFADE is the crossover's whole (low + high), Sub Thru or not, so nothing cancels at the corner.
+		const std::vector<double> dryIn = asDouble(a.in[ch]);
+		const std::vector<double> lo = restatedLowpass(dryIn, fc);
+		const std::vector<double> hi = restatedHighpass(dryIn, fc);
 		for (size_t i = 0; i < n; ++i) {
-			const double expected = w.dry * static_cast<double>(a.in[ch][i]) + w.wet * hp[i];
+			const double expected = w.dry * (lo[i] + hi[i]) + w.wet * hp[i];
 			worst = std::max(worst, std::fabs(expected - static_cast<double>(b.out[ch][i])));
 		}
 		// NON-VACUITY: the filter changed the signal.
@@ -850,7 +854,14 @@ TEST_CASE("HP Wet: the wet is the restated 24 dB/oct highpass of the unfiltered 
 	std::vector<double> wetOff(a.in[0].size()), wetOn(a.in[0].size());
 	for (size_t i = 0; i < wetOff.size(); ++i) {
 		wetOff[i] = (static_cast<double>(a.out[0][i]) - w.dry * static_cast<double>(a.in[0][i])) / w.wet;
-		wetOn[i] = (static_cast<double>(b.out[0][i]) - w.dry * static_cast<double>(b.in[0][i])) / w.wet;
+	}
+	{
+		const std::vector<double> dryIn = asDouble(b.in[0]);
+		const std::vector<double> lo = restatedLowpass(dryIn, fc);
+		const std::vector<double> hi = restatedHighpass(dryIn, fc);
+		for (size_t i = 0; i < wetOn.size(); ++i) {
+			wetOn[i] = (static_cast<double>(b.out[0][i]) - w.dry * (lo[i] + hi[i])) / w.wet;
+		}
 	}
 	const double before = amplitudeAt(wetOff, 50.0);
 	REQUIRE(before > 0.05); // the shaper does put a 50 Hz component in the wet

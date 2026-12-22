@@ -973,17 +973,16 @@ void Eroder::renderChunk(float* left, float* right, int frames) noexcept {
 		if (combHighpass_.on()) {
 			outL = combHighpass_.wet(0, outL);
 			outR = combHighpass_.wet(1, outR);
+			const fx::WetHighpass::Split spL = combHighpass_.split(0, inL);
+			const fx::WetHighpass::Split spR = combHighpass_.split(1, inR);
 			if (subThru_) {
-				const fx::WetHighpass::Split spL = combHighpass_.split(0, inL);
-				const fx::WetHighpass::Split spR = combHighpass_.split(1, inR);
 				outL += (1.0f - dryGain_) * spL.low;
 				outR += (1.0f - dryGain_) * spR.low;
-				// WITH THE DRY WHOLE THERE IS NOTHING GIVEN BACK, and the raw dry stays (Sub Thru inert, as greyed).
-				if (dryGain_ < 1.0f) {
-					mixDryL = spL.whole;
-					mixDryR = spR.whole;
-				}
 			}
+			// THE COMB'S WET IS ALWAYS IN, so the dry is always the crossover's whole while the filter runs (Sub Thru or not,
+			// Blend or not — with the dry whole Sub Thru gives back nothing, so it stays inert).
+			mixDryL = spL.whole;
+			mixDryR = spR.whole;
 		}
 		// THE SAFETY CEILING ON THE WET, before the dry joins (`kWetCeiling`): for a self-oscillating loop, not a tone stage.
 		outL = std::clamp(outL, -kWetCeiling, kWetCeiling);

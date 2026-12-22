@@ -980,16 +980,16 @@ void Dust::renderChunk(float* left, float* right, int frames) noexcept {
 		if (highpass_.on()) {
 			wetL = highpass_.wet(0, wetL);
 			wetR = highpass_.wet(1, wetR);
+			const fx::WetHighpass::Split spL = highpass_.split(0, inL);
+			const fx::WetHighpass::Split spR = highpass_.split(1, inR);
 			if (d.subThru) {
-				const fx::WetHighpass::Split spL = highpass_.split(0, inL);
-				const fx::WetHighpass::Split spR = highpass_.split(1, inR);
 				wetL += spL.low;
 				wetR += spR.low;
-				// WITH NO WET IN THE MIX there is nothing given back, and the raw dry stays (Sub Thru inert, as greyed).
-				if (wetGain_ > 0.0f) {
-					mixDryL = spL.whole;
-					mixDryR = spR.whole;
-				}
+			}
+			// WHILE ANY WET IS IN THE MIX the dry is the crossover's whole, Sub Thru or not; with none, the raw dry.
+			if (wetGain_ > 0.0f) {
+				mixDryL = spL.whole;
+				mixDryR = spR.whole;
 			}
 		}
 

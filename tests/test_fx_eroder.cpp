@@ -6240,14 +6240,18 @@ TEST_CASE("Comb with Track: HP Wet in semitones puts the corner at the note's fr
 			t.hpWetSemis = static_cast<float>(st);
 			std::vector<float> shaped;
 			const std::vector<float> out = combRender(t, note, in, 1, &shaped);
-			// out = dry (whole, Blend off) + HP(wet) at the restated corner.
-			RefHighpass filter(noteHzOf(note) * std::pow(2.0, st / 12.0));
+			// out = dry (whole, Blend off — the crossover's whole, in its phase) + HP(wet) at the restated corner.
+			const double corner = noteHzOf(note) * std::pow(2.0, st / 12.0);
+			RefHighpass filter(corner);
+			RefSplit dryFilter(corner);
 			RefHighpass wrong(300.0);
+			RefSplit wrongDry(300.0);
 			double worst = 0.0;
 			double wrongWorst = 0.0;
 			for (size_t i = 0; i < in.size(); ++i) {
-				const double want = static_cast<double>(in[i]) + filter.run(static_cast<double>(shaped[i]));
-				const double other = static_cast<double>(in[i]) + wrong.run(static_cast<double>(shaped[i]));
+				const auto dry = static_cast<double>(in[i]);
+				const double want = dryFilter.run(dry).second + filter.run(static_cast<double>(shaped[i]));
+				const double other = wrongDry.run(dry).second + wrong.run(static_cast<double>(shaped[i]));
 				worst = std::max(worst, std::abs(static_cast<double>(out[i]) - want));
 				wrongWorst = std::max(wrongWorst, std::abs(static_cast<double>(out[i]) - other));
 			}

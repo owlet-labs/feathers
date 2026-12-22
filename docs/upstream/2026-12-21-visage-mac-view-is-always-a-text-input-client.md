@@ -16,6 +16,13 @@ Caps Lock indicator over the editor. Observed in Bitwig on macOS with Feathers; 
 views, which are not text-input clients, do not show it. Any visage plugin on macOS presumably does the
 same (not checked on stock visage).
 
+## Why it shows over a knob
+
+The HUD is anchored to the client's caret. `firstRectForCharacterRange:` returns `text_input_screen_position`,
+which `mouseDown:` sets to the mouse location. So the indicator appears wherever the user last clicked or
+dragged, typically a knob, and not at all if nothing has been clicked (a plugin with no controls never shows
+it). Inferred from the code, not observed.
+
 ## What did not work
 
 Overriding `-inputContext` to return `nil` unless a text field is being edited. It removed the popup,

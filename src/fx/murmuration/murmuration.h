@@ -57,6 +57,13 @@ public:
 	/// WHERE THE FLOCK IS PUBLISHED once a block (`Reading`), for the card's picture. A null `publish` publishes nothing.
 	void setReadingsSink(const device::ReadingsSink& sink) noexcept { sink_ = sink; }
 
+	/// **WHETHER SOUND IS STILL IN HERE THAT WILL COME OUT WITH NO NEW INPUT** (`AudioOps::holdsTail`): anything
+	/// non-zero written into the buffer or the recirculation line within their length, so a bird may yet read it — or,
+	/// under Roost, anything the frozen buffer holds. False again once it has all played out; no timeout.
+	[[nodiscard]] bool holdsTail() const noexcept {
+		return sinceSound_ < static_cast<uint64_t>(bufL_.size() + loopLineL_.size());
+	}
+
 	struct Bird {
 		std::array<float, 3> pos {}; ///< across (pan), height (pitch), depth (delay), each -1..1
 		std::array<float, 3> vel {};
@@ -74,6 +81,9 @@ public:
 	[[nodiscard]] int grainLengthForTest(int bird) const noexcept { return grains_[static_cast<size_t>(bird)].length; }
 	/// BIRD k's TAP: where its read head is (samples behind the newest), and its pan.
 	[[nodiscard]] double tapLagForTest(int bird) const noexcept { return taps_[static_cast<size_t>(bird)].lag; }
+	/// THE FEEDBACK LINGER IS GIVING right now, and how unsettled the flock was at the last tick.
+	[[nodiscard]] double feedbackForTest() const noexcept { return feedback_; }
+	[[nodiscard]] float agitationForTest() const noexcept { return agitation_; }
 
 private:
 	/// ONE BIRD'S CURRENT GRAIN: where its read head started (in samples behind the newest sample), how fast it reads,
@@ -101,6 +111,7 @@ private:
 	void startGrain(int bird) noexcept;
 	void tick() noexcept;
 	void scatter() noexcept;
+	void measureAgitation() noexcept;
 	void publish() noexcept;
 	[[nodiscard]] float readAt(const std::vector<float>& buf, double lag) const noexcept;
 	[[nodiscard]] float nextUniform() noexcept; ///< -1..1
@@ -132,6 +143,23 @@ private:
 	float fastDown_ = 1.0f;
 	float slowStep_ = 1.0f;
 	uint64_t minHitSamples_ = 1;
+
+	/// LINGER'S LOOP: how unsettled the flock was at the last tick, the feedback gliding after it, the loop's damping
+	/// state per channel, and the last sample's cloud (fed back into the next sample's write).
+	float agitation_ = 0.0f;
+	double feedback_ = 0.0;
+	double feedbackGlide_ = 1.0;
+	double dampStep_ = 1.0;
+	double loopL_ = 0.0;
+	double loopR_ = 0.0;
+	/// THE RECIRCULATION LINE: the cloud's last kLoopSeconds, per channel, read back kLoopSeconds later into the
+	/// buffer's write. Allocated in `prepare`, as the buffer is.
+	std::vector<float> loopLineL_;
+	std::vector<float> loopLineR_;
+	size_t loopHead_ = 0;
+	/// SAMPLES SINCE ANYTHING NON-ZERO WAS WRITTEN into the buffer or the line — held still under Roost, where the buffer
+	/// is not written and what it holds stays readable. Starts "long ago": a fresh device holds nothing.
+	uint64_t sinceSound_ = UINT64_MAX / 2;
 
 	uint32_t rng_ = 1;
 	dyn::LinearRamp mix_;

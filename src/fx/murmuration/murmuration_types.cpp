@@ -60,6 +60,7 @@ Row rowOf(const State& state) {
 	row[static_cast<size_t>(Param::Altitude)] = s.altitude;
 	row[static_cast<size_t>(Param::Wingspan)] = s.wingspan;
 	row[static_cast<size_t>(Param::Depth)] = s.depth;
+	row[static_cast<size_t>(Param::Linger)] = s.linger;
 	row[static_cast<size_t>(Param::Roost)] = s.roost ? 1.0f : 0.0f;
 	row[static_cast<size_t>(Param::Mix)] = s.mix;
 	row[static_cast<size_t>(Param::Seed)] = static_cast<float>(s.seed);
@@ -88,6 +89,7 @@ State stateOf(const Row& row, size_t fieldsPresent) {
 	s.altitude = read(Param::Altitude);
 	s.wingspan = read(Param::Wingspan);
 	s.depth = read(Param::Depth);
+	s.linger = read(Param::Linger);
 	s.roost = read(Param::Roost) >= 0.5f;
 	s.mix = read(Param::Mix);
 	s.seed = static_cast<int>(std::lround(read(Param::Seed)));

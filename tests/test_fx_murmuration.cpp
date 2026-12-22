@@ -30,6 +30,7 @@
 #include <cmath>
 #include <cstddef>
 #include <limits>
+#include <utility>
 #include <string>
 #include <vector>
 
@@ -539,6 +540,7 @@ TEST_CASE("a seed is a flock: the same seed replays it after a reload, another s
 
 TEST_CASE("the tail reaches exact silence once the buffer has played out, and Roost holds it instead") {
 	mur::Settings s {};
+	s.linger = 0.0f; // no feedback: the tail is the buffer's length and no more (Linger's own cases follow)
 	s.cohesion = 0.0f;
 	s.fear = 1.0f;
 	s.altitude = 1.0f;
@@ -572,6 +574,114 @@ TEST_CASE("the tail reaches exact silence once the buffer has played out, and Ro
 		late = std::max(late, static_cast<double>(std::fabs(held.left[i])));
 	}
 	CHECK(late > 0.05); // a second later, still sounding
+}
+
+TEST_CASE("Linger's feedback follows how unsettled the flock is: none when gathered, most when scattered") {
+	// THE LAW: agitation is the RMS distance from home over kScatteredSpread; the decay time is kMaxLingerSeconds ·
+	// Linger · agitation; and the per-pass feedback is the gain that falls 60 dB in that time at kLoopSeconds a pass.
+	CHECK(mur::agitationOf(0.0f) == 0.0f);
+	CHECK(mur::agitationOf(0.5f * mur::kScatteredSpread) == doctest::Approx(0.5));
+	CHECK(mur::agitationOf(3.0f) == 1.0f);
+	CHECK(mur::lingerSeconds(1.0f, 1.0f) == doctest::Approx(mur::kMaxLingerSeconds));
+	CHECK(mur::lingerSeconds(0.5f, 0.5f) == doctest::Approx(0.25 * mur::kMaxLingerSeconds));
+	for (const float l : { 0.1f, 0.5f, 1.0f }) {
+		const double fb = mur::feedbackFor(l, 1.0f);
+		const double passes = mur::lingerSeconds(l, 1.0f) / mur::kLoopSeconds;
+		CHECK(std::pow(fb, passes) == doctest::Approx(1.0e-3).epsilon(1e-6)); // -60 dB in the decay time, restated
+		CHECK(fb < 1.0);                                                      // under one: it can only decay
+	}
+	CHECK(mur::feedbackFor(1.0f, 0.0f) == 0.0);
+	CHECK(mur::feedbackFor(0.0f, 1.0f) == 0.0);
+
+	// IN THE RENDER: a gathered flock at full Linger gives no feedback at all — and so is still exactly the input.
+	mur::Settings s {};
+	s.cohesion = 1.0f;
+	s.fear = 0.0f;
+	s.linger = 1.0f;
+	s.mix = 1.0f;
+	mur::Murmuration e;
+	e.prepare(kSampleRate);
+	e.setTarget(s);
+	settle(e, 6.0);
+	CHECK(e.agitationForTest() == 0.0f);
+	CHECK(e.feedbackForTest() == 0.0);
+	const std::vector<float> in = sine(static_cast<size_t>(0.3 * kSampleRate), 90.0, 0.5f);
+	const Run out = render(e, in, 256, &in);
+	for (size_t i = 0; i < in.size(); ++i) {
+		CHECK(out.left[i] == doctest::Approx(in[i]).epsilon(1e-5).scale(1e-6));
+	}
+}
+
+TEST_CASE("Linger keeps a scattered cloud alive past the buffer, and lets it die as the flock settles") {
+	// A burst, a hit to scatter the flock, then silence. With Linger off the cloud is gone once the buffer has played
+	// out; with Linger up it is still sounding a second later — and once the flock has regrouped and settled (Cohesion
+	// 1, so it does) the feedback is out and the tail reaches exact zero.
+	const auto tailAfter = [](float linger) {
+		mur::Settings s {};
+		s.cohesion = 1.0f;
+		s.fear = 1.0f;
+		s.depth = 0.8f;
+		s.mix = 1.0f;
+		s.linger = linger;
+		s.regroup = static_cast<float>(std::log2(1.0));
+		mur::Murmuration e;
+		e.prepare(kSampleRate);
+		e.setTarget(s);
+		settle(e, 6.0);
+		std::vector<float> burst = sine(static_cast<size_t>(0.15 * kSampleRate), 330.0, 0.6f);
+		const Run lit = render(e, burst, 256, &burst);
+		(void)lit;
+		std::vector<float> silence(static_cast<size_t>(8.0 * kSampleRate), 0.0f);
+		return std::make_pair(render(e, silence, 256), e.feedbackForTest());
+	};
+	const auto [dry, dryFb] = tailAfter(0.0f);
+	const auto [lingering, endFb] = tailAfter(1.0f);
+	const auto peakIn = [](const std::vector<float>& v, double from, double to) {
+		float peak = 0.0f;
+		for (size_t i = static_cast<size_t>(from * kSampleRate); i < static_cast<size_t>(to * kSampleRate); ++i) {
+			peak = std::max(peak, std::fabs(v[i]));
+		}
+		return peak;
+	};
+	// PAST THE BUFFER: nothing without Linger, a living cloud with it.
+	CHECK(peakIn(dry.left, 0.8, 1.2) == 0.0f);
+	CHECK(peakIn(lingering.left, 0.8, 1.2) > 1.0e-3f);
+	// AND IT DIES WITH THE SETTLING: after the flock is home the feedback is out and the tail is exactly silent.
+	CHECK(endFb == 0.0);
+	CHECK(peakIn(lingering.left, 7.0, 8.0) == 0.0f);
+	CHECK(dryFb == 0.0);
+}
+
+TEST_CASE("Linger at its loosest never runs away: a flock that never settles decays, and stays finite") {
+	mur::Settings s {};
+	s.cohesion = 0.0f; // never settles: the feedback stays up for as long as the birds wander
+	s.fear = 1.0f;
+	s.linger = 1.0f;
+	s.mix = 1.0f;
+	s.depth = 0.3f;
+	s.altitude = 0.0f;
+	mur::Murmuration e;
+	e.prepare(kSampleRate);
+	e.setTarget(s);
+	std::vector<float> loud = sine(static_cast<size_t>(1.0 * kSampleRate), 140.0, 0.9f);
+	const Run fed = render(e, loud, 256, &loud);
+	std::vector<float> silence(static_cast<size_t>(6.0 * kSampleRate), 0.0f);
+	const Run tail = render(e, silence, 256);
+	const auto rms = [](const std::vector<float>& v, double from, double to) {
+		double sum = 0.0;
+		size_t n = 0;
+		for (size_t i = static_cast<size_t>(from * kSampleRate); i < static_cast<size_t>(to * kSampleRate); ++i, ++n) {
+			sum += static_cast<double>(v[i]) * static_cast<double>(v[i]);
+		}
+		return std::sqrt(sum / static_cast<double>(n));
+	};
+	for (const float v : fed.left) {
+		CHECK(std::isfinite(v));
+		CHECK(std::fabs(v) < 4.0f); // bounded under a near-full-scale input with the loop at its longest
+	}
+	// DECAYING: each second of the tail is quieter than the one before, by a margin.
+	CHECK(rms(tail.left, 1.0, 2.0) < 0.8 * rms(tail.left, 0.0, 1.0));
+	CHECK(rms(tail.left, 4.0, 5.0) < 0.5 * rms(tail.left, 1.0, 2.0));
 }
 
 TEST_CASE("the mono road is the stereo road's left channel, sample for sample") {

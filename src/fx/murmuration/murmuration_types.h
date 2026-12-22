@@ -68,6 +68,15 @@
 // The birds' positions are NOT saved: they are derived from the seed and the audio since the last reset, the same
 // as any follower's state, and the audio buffer is not persisted (no audio unless specifically added).
 //
+// LINGER — THE CLOUD LIVES AS LONG AS THE FLOCK IS IN THE AIR: the cloud's own output is fed back into the buffer, so
+// grains replay grains and the sound outlives the input, BUT THE FEEDBACK IS SCALED BY HOW UNSETTLED THE FLOCK IS
+// (`agitationOf`: the birds' RMS distance from home). A scatter throws the birds wide and the cloud sustains; as they
+// regroup the feedback fades and the cloud dies with the settling; a gathered flock feeds back exactly nothing, so it is
+// still exactly the input — a fixed feedback at lag 0 would be an integrator, a bass boost, instead. A loose flock that
+// never settles keeps a gentle, reverb-like sustain. The loop is damped (a one-pole low-pass) so repeated passes darken
+// rather than ring. The cloud returns through its own kLoopSeconds delay with a per-pass gain set from a decay time, so
+// it is always under one: the reads are a convex mix, so the loop can never grow.
+//
 // ROOST FREEZES THE BUFFER: while it is on, nothing new is written and the birds keep playing what was there, so a
 // held texture can be played over; the flock still moves and still startles. The frozen audio is not saved.
 
@@ -89,6 +98,7 @@ enum class Param : int {
 	Altitude, ///< how far height maps to pitch, 0..1 of ±kMaxPitchSemitones
 	Wingspan, ///< how far across maps to pan, 0..1 of hard left/right
 	Depth,    ///< how far depth maps to delay, 0..1 of kMaxDepthSeconds
+	Linger,   ///< how much the cloud feeds itself while the flock is unsettled, 0..1
 	Roost,    ///< freeze the buffer (Off/On)
 	Mix,      ///< dry to flock, 0..1
 	Seed,     ///< the flock's random stream
@@ -168,6 +178,41 @@ inline constexpr float kAlignmentGain = 2.0f;
 /// THE GRAINS' NORMALISATION FLOOR: the reads are divided by the windows' sum, but never by less than this, so a
 /// moment where every window is near zero fades instead of dividing by nothing. With the starts spread it never bites.
 inline constexpr double kMinWindowSum = 0.05;
+
+/// LINGER'S LOOP: the cloud returns to the buffer through ITS OWN kLoopSeconds delay, so every pass is at least that
+/// long. Fed straight back into the grains' buffer, a pass near home was a lag of a few samples — hundreds of passes a
+/// second, a cloud gone in a blink and a loop that boosts the bass like an integrator. The feedback per pass is then
+/// set from a DECAY TIME (`feedbackFor`): up to kMaxLingerSeconds for 60 dB, times Linger, times how unsettled the
+/// flock is — under 1 by construction, so the loop can only decay. kScatteredSpread is the spread that counts as fully
+/// scattered (a flock nearly home is still mostly "in the air"); the feedback glides after the flock; the loop is
+/// damped by a one-pole of kLoopDampSeconds (~4.8 kHz) so repeated passes darken rather than ring.
+inline constexpr double kLoopSeconds = 0.080;
+inline constexpr double kMaxLingerSeconds = 8.0;
+inline constexpr float kScatteredSpread = 0.15f;
+inline constexpr double kFeedbackGlideSeconds = 0.020;
+inline constexpr double kLoopDampSeconds = 0.000033;
+/// A FED-BACK SAMPLE UNDER THIS (-120 dBFS) IS WRITTEN AS EXACT ZERO, so a lingering tail ends in exact silence
+/// rather than decaying through the denormals forever (the tail-reaches-zero rule, CLAUDE.md). -120 dB is under any
+/// listener's floor and ends a full-Linger tail 2× its decay time after the input, not 2.7× at -160.
+inline constexpr float kFeedbackFloor = 1.0e-6f;
+
+/// HOW UNSETTLED A FLOCK IS, 0..1: the birds' RMS distance from home over kScatteredSpread, clamped. Exactly 0 for a
+/// flock gathered at the centre.
+[[nodiscard]] inline float agitationOf(float rmsSpread) noexcept {
+	return std::clamp(rmsSpread / kScatteredSpread, 0.0f, 1.0f);
+}
+
+/// HOW LONG THE CLOUD TAKES TO FALL 60 dB at this Linger and agitation: 0 (no sustain at all) for a settled flock.
+[[nodiscard]] inline double lingerSeconds(float linger, float agitation) noexcept {
+	return kMaxLingerSeconds * static_cast<double>(std::clamp(linger, 0.0f, 1.0f)) * static_cast<double>(std::clamp(agitation, 0.0f, 1.0f));
+}
+
+/// THE FEEDBACK PER PASS that makes a cloud recirculating every kLoopSeconds fall 60 dB in `lingerSeconds`: 10^(-3·D/T),
+/// exactly 0 when there is no sustain, and always under 1.
+[[nodiscard]] inline double feedbackFor(float linger, float agitation) noexcept {
+	const double t = lingerSeconds(linger, agitation);
+	return t > 0.0 ? std::pow(10.0, -3.0 * kLoopSeconds / t) : 0.0;
+}
 
 /// THE SNAP: a bird nearer the centre than this, and slower, is put exactly AT the centre and stopped, so a
 /// gathered flock is exactly centred rather than asymptotically so (the exact-centre claim above).
@@ -324,6 +369,10 @@ inline constexpr fx::ParamDesc kParamDescs[] = {
 	 .min = 0.0, .max = 1.0, .def = 0.3, .stepped = false, .unit = fx::ParamUnit::Percent, .names = {},
 	 .modulatable = true, .offsetsMayLeaveRange = false,
 	 .tooltip = "How far a bird's depth delays its grains — full is up to a quarter second behind"},
+	{.key = "murm_linger", .name = "Murmuration Linger",
+	 .min = 0.0, .max = 1.0, .def = 0.35, .stepped = false, .unit = fx::ParamUnit::Percent, .names = {},
+	 .modulatable = true, .offsetsMayLeaveRange = false,
+	 .tooltip = "How long the cloud lives on while the flock is scattered — it feeds itself until the birds settle"},
 	{.key = "murm_roost", .name = "Murmuration Roost",
 	 .min = 0.0, .max = 1.0, .def = 0.0, .stepped = true, .unit = fx::ParamUnit::Choice, .names = kOffOnNames,
 	 .modulatable = true, .offsetsMayLeaveRange = false,
@@ -356,6 +405,7 @@ struct Settings {
 	float altitude = 0.25f;
 	float wingspan = 0.7f;
 	float depth = 0.3f;
+	float linger = 0.35f;
 	bool roost = false;
 	float mix = 0.5f;
 	int seed = 1;

@@ -138,14 +138,14 @@ void FlockView::draw(visage::Canvas& canvas) {
 namespace {
 
 /// THE KNOBS IN FLOW ORDER: the flock and its grains, how it behaves, then where it plays.
-constexpr std::array<mur::Param, 11> kKnobs { mur::Param::Flock,    mur::Param::GrainSize, mur::Param::Envelope,
+constexpr std::array<mur::Param, 12> kKnobs { mur::Param::Flock,    mur::Param::GrainSize, mur::Param::Envelope,
 	                                          mur::Param::Cohesion, mur::Param::Fear,      mur::Param::Regroup,
 	                                          mur::Param::Altitude, mur::Param::Wingspan,  mur::Param::Depth,
-	                                          mur::Param::Mix,      mur::Param::Seed };
-constexpr std::array<const char*, 11> kCaptions { "Flock", "Grain",    "Envelope", "Cohesion", "Fear", "Regroup",
-	                                              "Altitude", "Wingspan", "Depth", "Mix",      "Seed" };
+	                                          mur::Param::Linger,   mur::Param::Mix,       mur::Param::Seed };
+constexpr std::array<const char*, 12> kCaptions { "Flock",    "Grain",    "Envelope", "Cohesion", "Fear", "Regroup",
+	                                              "Altitude", "Wingspan", "Depth",    "Linger",   "Mix",  "Seed" };
 /// THE NAME A SHORTENED CAPTION STANDS FOR (empty: the caption is the name).
-constexpr std::array<const char*, 11> kFullNames { "", "Grain Size", "", "", "", "", "", "", "", "", "" };
+constexpr std::array<const char*, 12> kFullNames { "", "Grain Size", "", "", "", "", "", "", "", "", "", "" };
 
 } // namespace
 

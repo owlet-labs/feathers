@@ -31,6 +31,7 @@
 #include "fx/disperser/disperser_types.h"
 #include "fx/comp/comp_types.h"
 #include "fx/delay/delay_types.h"
+#include "fx/murmuration/murmuration_types.h"
 #include "fx/pitch/pitch_types.h"
 #include "fx/harm/harm.h"
 #include "fx/harm/harm_types.h"
@@ -460,6 +461,14 @@ int silentBlocksFor(const device::Descriptor& desc, int base) {
 	// `test_fx_pitch.cpp` measures and bounds for itself.)
 	if (device::sameTag(desc.traits.tag, fx::pitch::kTraits.tag)) {
 		return std::max(base, 800);
+	}
+	// **MURMURATION'S LINGER IS A LOOP TOO**, and ends the same way: the cloud feeds itself while the flock is unsettled,
+	// and a fed-back sample under -120 dBFS is written as exact zero. MEASURED at `variedRowFor`'s settings (a flock that
+	// never quite settles, so the feedback stays up): the last non-zero block is **336**, and `holdsTail` is false once
+	// it has gone. 1000 puts halfway at 500, a 49% margin. Its own cases bound the tail at full Linger
+	// (`test_fx_murmuration.cpp`, "Linger at its loosest never runs away").
+	if (device::sameTag(desc.traits.tag, fx::murmuration::kTraits.tag)) {
+		return std::max(base, 1000);
 	}
 	// **FEATHERVERB ENDS BY THE REFERENCE'S OWN GATE, AT 12 s** (`featherverb_types.h`, `kGateSeconds`): the
 	// engine stops a reverb 12 s after anything was last sent to it, once its level is under e^9. Its Owl
@@ -3135,6 +3144,11 @@ std::vector<std::string> honestyExpected() {
 	for (const char* control : { "Pump", "Sustain", "Pump Time", "Sustain Time" }) {
 		expected.push_back(std::string("Transient Shaper :: Transient Shaper ") + control);
 	}
+	// **MURMURATION'S LINGER FEEDS THE CLOUD BACK THROUGH AN 80 ms LOOP** (`murmuration::kLoopSeconds`), so nothing it does can come
+	// out within this 5 ms probe: the first fed-back sample is 80 ms after the first sound. A fixture limit, not a gate the code could
+	// drop. Asserted by value in `test_fx_murmuration.cpp`'s "Linger's feedback follows how unsettled the flock is" and "Linger keeps a
+	// scattered cloud alive past the buffer, and lets it die as the flock settles".
+	expected.push_back("Murmuration :: Murmuration Linger");
 	// **SIDECHAIN INJECT'S GAIN (backlog NW) SCALES THE SIDECHAIN, WHICH THIS SWEEP NEVER HANDS IT**: the fixture runs devices
 	// on the bus road with no `setSidechain`, so the term Gain scales is silence at every arrangement (the Spectral vocoder's
 	// controls are on this list for the same reason). Its claim is asserted as the number it is: test_fx_inject's "Inject at

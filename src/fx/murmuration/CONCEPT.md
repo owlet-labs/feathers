@@ -1,0 +1,30 @@
+# Murmuration — concept
+
+## Control concept
+The player is controlling **a flock of birds made of their own sound**. Each bird plays the input back — as
+overlapping grains, or as one sliding tap — and where the bird is decides how it plays: across is pan, up is
+pitch, distance in depth is delay. A gathered flock is the dry sound; a scattered one is a moving cloud.
+
+- **The source** is the input, written to a short buffer the birds read. Roost freezes it.
+- **What moves the flock** (the hero's behaviour): Cohesion (how tightly the birds keep together, and how loose a
+  cloud they make when left alone), Fear (how far a hit throws them), Regroup (how long they take to come home).
+  The predator — an onset detector on the input — is what throws them; it has no control of its own.
+- **What the flock's position means**: Wingspan (how far across becomes pan), Altitude (how far up becomes
+  pitch), Depth (how far back becomes delay).
+- **How each bird plays**: Mode (Grains or Taps), and in Grains, Grain Size and Envelope.
+- **What only shapes the result**: Linger (how long the cloud lives on while the flock is in the air — it feeds
+  itself until the birds settle), Mix, Flock (how many birds), Seed (which flock).
+
+The flock itself, drawn live from the engine, is the card's hero: what the player watches is what they hear.
+
+## Main usage story
+1. Put Murmuration on a drum bus or a lead, around half Mix.
+2. Play: each hit scatters the flock — the sound blooms out across stereo, pitch and time — and folds back into
+   the dry sound as the birds regroup. The picture shows the scatter and the return.
+3. Set how big the explosion is with **Fear**, how long it takes to come back with **Regroup**, and how long the
+   cloud keeps sounding while the birds are in the air with **Linger**.
+4. Shape what the scatter sounds like with **Altitude**, **Wingspan** and **Depth** (pitch spray, stereo spread,
+   smear in time), and the grain's character with **Grain Size** and **Envelope** — or switch to **Taps** for a
+   tape-warble bloom.
+5. For a riser, automate **Cohesion** down over a few bars so the sound comes apart into a cloud, and snap it
+   back at the drop. For a held texture, press **Roost**.

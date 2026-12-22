@@ -60,11 +60,16 @@ void Murmuration::prepare(double sampleRate) {
 	const auto frames = static_cast<size_t>(std::ceil(kBufferSeconds * sampleRate_)) + 4u;
 	bufL_.assign(frames, 0.0f);
 	bufR_.assign(frames, 0.0f);
+	const auto loopFrames = static_cast<size_t>(std::max(1L, std::lround(kLoopSeconds * sampleRate_)));
+	loopLineL_.assign(loopFrames, 0.0f);
+	loopLineR_.assign(loopFrames, 0.0f);
 	fastUp_ = stepFor(kOnsetFastSeconds, sampleRate_);
 	fastDown_ = stepFor(0.020, sampleRate_);
 	slowStep_ = stepFor(kOnsetSlowSeconds, sampleRate_);
 	minHitSamples_ = static_cast<uint64_t>(std::max(1L, std::lround(kMinHitSeconds * sampleRate_)));
 	tapGlide_ = 1.0 - std::exp(-1.0 / std::max(1.0, kTapGlideSeconds * sampleRate_));
+	feedbackGlide_ = 1.0 - std::exp(-1.0 / std::max(1.0, kFeedbackGlideSeconds * sampleRate_));
+	dampStep_ = 1.0 - std::exp(-1.0 / std::max(1.0, kLoopDampSeconds * sampleRate_));
 	mix_.prepare(sampleRate_);
 	reset();
 }
@@ -80,6 +85,13 @@ void Murmuration::reset() noexcept {
 	sinceHit_ = minHitSamples_; // a hit at the very first sample is allowed
 	hits_ = 0;
 	mix_.reset();
+	agitation_ = 0.0f;
+	feedback_ = 0.0;
+	loopL_ = loopR_ = 0.0;
+	std::fill(loopLineL_.begin(), loopLineL_.end(), 0.0f);
+	std::fill(loopLineR_.begin(), loopLineR_.end(), 0.0f);
+	loopHead_ = 0;
+	sinceSound_ = UINT64_MAX / 2;
 	seedFlock();
 	respacePending_ = true;
 }
@@ -213,6 +225,7 @@ void Murmuration::tick() noexcept {
 			b.pos = {};
 			b.vel = {};
 		}
+		agitation_ = 0.0f;
 		return;
 	}
 	const float w = static_cast<float>(omega);
@@ -302,6 +315,18 @@ void Murmuration::tick() noexcept {
 			b.vel = {};
 		}
 	}
+	measureAgitation();
+}
+
+void Murmuration::measureAgitation() noexcept {
+	// HOW UNSETTLED THE FLOCK IS — the birds' RMS distance from home — which is what Linger's feedback follows.
+	double sum = 0.0;
+	for (int k = 0; k < birdCount_; ++k) {
+		for (const float p : birds_[static_cast<size_t>(k)].pos) {
+			sum += static_cast<double>(p) * static_cast<double>(p);
+		}
+	}
+	agitation_ = agitationOf(static_cast<float>(std::sqrt(sum / static_cast<double>(birdCount_))));
 }
 
 void Murmuration::processFrames(float* left, float* right, int frames, bool mono) noexcept {
@@ -344,10 +369,37 @@ void Murmuration::processFrames(float* left, float* right, int frames, bool mono
 			armed_ = true;
 		}
 
+		// LINGER: the feedback glides after the flock's agitation (exactly 0 for a settled flock, where it is put out),
+		// and the cloud of kLoopSeconds ago, damped, is written back with the input.
+		const double fbTarget = feedbackFor(target_.linger, agitation_);
+		feedback_ += (fbTarget - feedback_) * feedbackGlide_;
+		if (fbTarget == 0.0 && feedback_ < 1.0e-9) {
+			feedback_ = 0.0;
+		}
+		loopL_ += (static_cast<double>(loopLineL_[loopHead_]) - loopL_) * dampStep_;
+		loopR_ += (static_cast<double>(loopLineR_[loopHead_]) - loopR_) * dampStep_;
+		if (std::fabs(loopL_) < 1.0e-12) {
+			loopL_ = 0.0; // a damped loop decaying toward silence lands ON it, not in the denormals
+		}
+		if (std::fabs(loopR_) < 1.0e-12) {
+			loopR_ = 0.0;
+		}
+		const auto fedBack = [](double v) {
+			return std::fabs(v) < static_cast<double>(kFeedbackFloor) ? 0.0f : static_cast<float>(v);
+		};
+		const float writeL = feedback_ > 0.0 ? fedBack(static_cast<double>(xl) + feedback_ * loopL_) : xl;
+		const float writeR = mono ? writeL : (feedback_ > 0.0 ? fedBack(static_cast<double>(xr) + feedback_ * loopR_) : xr);
+
 		// THE BUFFER: written unless Roost holds it.
 		if (!roost) {
-			bufL_[writeHead_] = xl;
-			bufR_[writeHead_] = xr;
+			if (writeL != 0.0f || writeR != 0.0f) {
+				sinceSound_ = 0;
+			}
+			else {
+				++sinceSound_;
+			}
+			bufL_[writeHead_] = writeL;
+			bufR_[writeHead_] = writeR;
 			if (++writeHead_ >= bufL_.size()) {
 				writeHead_ = 0;
 			}
@@ -407,6 +459,16 @@ void Murmuration::processFrames(float* left, float* right, int frames, bool mono
 			const double norm = 1.0 / std::max(windows, kMinWindowSum);
 			wetL *= norm;
 			wetR *= norm;
+		}
+		// THE RECIRCULATION LINE takes this sample's cloud; it comes back kLoopSeconds from now.
+		loopLineL_[loopHead_] = std::fabs(wetL) < static_cast<double>(kFeedbackFloor) ? 0.0f : static_cast<float>(wetL);
+		loopLineR_[loopHead_] = mono ? loopLineL_[loopHead_]
+		                             : (std::fabs(wetR) < static_cast<double>(kFeedbackFloor) ? 0.0f : static_cast<float>(wetR));
+		if (loopLineL_[loopHead_] != 0.0f || loopLineR_[loopHead_] != 0.0f) {
+			sinceSound_ = 0; // the line holds sound that will come back into the buffer
+		}
+		if (++loopHead_ >= loopLineL_.size()) {
+			loopHead_ = 0;
 		}
 		const float m = mix_.next();
 		left[i] = static_cast<float>((1.0 - m) * xl + m * wetL);
@@ -487,6 +549,9 @@ const device::AudioOps kAudioOps {
 	    },
 	.processMono = [](void* storage, float* mono, int frames) { asMurmuration(storage)->engine.processMono(mono, frames); },
 	.setReadingsSink = [](void* storage, device::ReadingsSink sink) { asMurmuration(storage)->engine.setReadingsSink(sink); },
+	.holdsTail = [](const void* storage) {
+		return static_cast<const OpsMurmuration*>(storage)->engine.holdsTail();
+	},
 };
 
 namespace {

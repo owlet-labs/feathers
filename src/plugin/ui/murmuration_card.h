@@ -43,7 +43,7 @@
 //   │   ·    ·    far in depth = small and dim  │   fading trail, and a flash when the predator hears a hit
 //   └──────────────────────────────────────────┘
 //   (◯) FLOCK (◯) GRAIN (◯) ENVELOPE (◯) COHESION (◯) FEAR (◯) REGROUP
-//   (◯) ALTITUDE (◯) WINGSPAN (◯) DEPTH (◯) MIX (◯) SEED
+//   (◯) ALTITUDE (◯) WINGSPAN (◯) DEPTH (◯) LINGER (◯) MIX (◯) SEED
 //
 // Grain Size, Envelope and Altitude mean nothing in Taps (`gateControl`), so they are hidden there and the knobs close
 // up — hidden, not greyed (the honesty rule).

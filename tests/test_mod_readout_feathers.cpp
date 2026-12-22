@@ -213,9 +213,25 @@ struct SceneStand {
 
 	/// WHETHER THE HOST'S TRANSPORT IS RECORDING, as the plugin registers it under its bridge (`rack/scene_log.h`).
 	std::atomic<bool> recording { false };
-	~SceneStand() { rack::setSceneRecording(&bridge, {}); }
+	~SceneStand() {
+		rack::setSceneRecording(&bridge, {});
+		rack::setSceneWeights(&bridge, {});
+	}
 	SceneStand() {
 		rack::setSceneRecording(&bridge, [this]() { return recording.load(); });
+		rack::setSceneWeights(&bridge, [this](uint32_t sound, double* weight, uint32_t* winner) {
+			const SoundWeights published = bridge.soundWeights();
+			*weight = published.at(sound);
+			double best = -1.0;
+			*winner = 0;
+			for (uint32_t i = 0; i < kMaxSounds; ++i) {
+				if (published.isLive(i) && published.at(i) > best) {
+					best = published.at(i);
+					*winner = i;
+				}
+			}
+			return true;
+		});
 		synth.activate(48000.0, 4096);
 		params.setBase(static_cast<clap_id>(ParamId::OscType), static_cast<double>(OscType::Fm));
 		params.setBase(static_cast<clap_id>(ParamId::Level), 1.0);
@@ -958,7 +974,11 @@ TEST_CASE("scenes gesture: a drag's writes all go where its first step decided, 
 	const size_t level = fmSourceKey("fmsrc_level");
 	std::vector<std::string> lines;
 	// THE ROAD THE PLUGIN USES: its log is found by the bridge pointer the lane's gate carries, so the FM Rack's own cards reach it.
-	rack::setSceneLog(&s.bridge, [&](const std::string& line) { lines.push_back(line); });
+	rack::setSceneLog(&s.bridge, [&](const std::string& line) {
+		if (line.rfind("scene-edit", 0) == 0) { // the end lines; the begin lines have a case of their own
+			lines.push_back(line);
+		}
+	});
 	struct Unset {
 		const void* host;
 		~Unset() { rack::setSceneLog(host, {}); }
@@ -1004,7 +1024,11 @@ TEST_CASE("scenes gesture: the log road is looked up when a line is written: a p
 	}
 	SceneStand s;
 	std::vector<std::string> lines;
-	rack::setSceneLog(&s.bridge, [&](const std::string& line) { lines.push_back(line); });
+	rack::setSceneLog(&s.bridge, [&](const std::string& line) {
+		if (line.rfind("scene-edit", 0) == 0) { // the end lines; the begin lines have a case of their own
+			lines.push_back(line);
+		}
+	});
 	struct Unset {
 		const void* host;
 		~Unset() { rack::setSceneLog(host, {}); }
@@ -1108,7 +1132,11 @@ TEST_CASE("scenes recording: a gesture that begins while the host records goes t
 	SceneStand s;
 	const size_t level = fmSourceKey("fmsrc_level");
 	std::vector<std::string> lines;
-	rack::setSceneLog(&s.bridge, [&](const std::string& line) { lines.push_back(line); });
+	rack::setSceneLog(&s.bridge, [&](const std::string& line) {
+		if (line.rfind("scene-edit", 0) == 0) { // the end lines; the begin lines have a case of their own
+			lines.push_back(line);
+		}
+	});
 	struct Unset {
 		const void* host;
 		~Unset() { rack::setSceneLog(host, {}); }
@@ -1128,29 +1156,30 @@ TEST_CASE("scenes recording: a gesture that begins while the host records goes t
 	// NOT RECORDING: B's offset takes it and the host hears nothing, by count.
 	(void)outboxKinds(s);
 	knob.beginGesture();
-	knob.setValue(0.6);
-	knob.setValue(0.5);
+	knob.setValue(0.9);
+	knob.setValue(0.8);
 	knob.endGesture();
 	CHECK(outboxKinds(s).empty());
 	CHECK(s.lane->baseFieldAt(s.source, level) == base);
-	CHECK(s.lane->sceneTable().offsetOf(s.source, "fmsrc_level", 1) == doctest::Approx(static_cast<float>(0.5 - static_cast<double>(base))).epsilon(1e-5));
+	CHECK(s.lane->sceneTable().offsetOf(s.source, "fmsrc_level", 1) == doctest::Approx(static_cast<float>(0.8 - static_cast<double>(base))).epsilon(1e-5));
 	REQUIRE(lines.size() == 1);
 	CHECK(lines[0].find("to=offset why=ok rec=0") != std::string::npos);
 	// RECORDING: the base takes it, for every sound, and the host hears Begin, Value and End.
 	s.recording = true;
 	knob.beginGesture();
 	knob.setValue(0.7);
-	knob.setValue(0.65);
+	knob.setValue(0.6);
 	knob.endGesture();
 	const std::vector<hs::SlotEventKind> kinds = outboxKinds(s);
 	REQUIRE(kinds.size() >= 3);
 	CHECK(kinds.front() == hs::SlotEventKind::Begin);
 	CHECK(kinds.back() == hs::SlotEventKind::End);
 	CHECK(std::count(kinds.begin(), kinds.end(), hs::SlotEventKind::Value) >= 1);
-	CHECK(s.lane->baseFieldAt(s.source, level) == doctest::Approx(0.65f).epsilon(1e-5));
-	CHECK(s.lane->sceneTable().offsetOf(s.source, "fmsrc_level", 1) == doctest::Approx(static_cast<float>(0.5 - static_cast<double>(base))).epsilon(1e-5)); // kept
+	CHECK(s.lane->baseFieldAt(s.source, level) == doctest::Approx(0.8f).epsilon(1e-5)); // the hand's 0.6 is B's value: the base is 0.6 less B's -0.2
+	CHECK(s.lane->sceneTable().offsetOf(s.source, "fmsrc_level", 1) == doctest::Approx(static_cast<float>(0.8 - static_cast<double>(base))).epsilon(1e-5)); // kept
+	CHECK(knob.value() == doctest::Approx(0.6).epsilon(1e-5)); // and the knob shows B's value after the gesture, as it did before it
 	REQUIRE(lines.size() == 2);
-	CHECK(lines[1].find("to=base why=recording rec=1") != std::string::npos);
+	CHECK(lines[1].find("to=record-base why=recording rec=1") != std::string::npos);
 }
 
 TEST_CASE("scenes recording: the flag is read at a gesture's begin and held to its end, whichever way recording moves meanwhile, and the next gesture reads it afresh") {
@@ -1158,7 +1187,11 @@ TEST_CASE("scenes recording: the flag is read at a gesture's begin and held to i
 	SceneStand s;
 	const size_t level = fmSourceKey("fmsrc_level");
 	std::vector<std::string> lines;
-	rack::setSceneLog(&s.bridge, [&](const std::string& line) { lines.push_back(line); });
+	rack::setSceneLog(&s.bridge, [&](const std::string& line) {
+		if (line.rfind("scene-edit", 0) == 0) { // the end lines; the begin lines have a case of their own
+			lines.push_back(line);
+		}
+	});
 	struct Unset {
 		const void* host;
 		~Unset() { rack::setSceneLog(host, {}); }
@@ -1180,15 +1213,15 @@ TEST_CASE("scenes recording: the flag is read at a gesture's begin and held to i
 	CHECK(s.lane->sceneTable().offsetOf(s.source, "fmsrc_level", 1) == doctest::Approx(static_cast<float>(0.6 - static_cast<double>(base))).epsilon(1e-5));
 	// BEGINS RECORDING, recording stops between two steps: every step is the base.
 	knob.beginGesture();
-	knob.setValue(0.7);
+	knob.setValue(0.45);
 	s.recording = false;
-	knob.setValue(0.9);
+	knob.setValue(0.5);
 	knob.endGesture();
-	CHECK(s.lane->baseFieldAt(s.source, level) == doctest::Approx(0.9f).epsilon(1e-5));
+	CHECK(s.lane->baseFieldAt(s.source, level) == doctest::Approx(0.9f).epsilon(1e-5)); // 0.5 less B's -0.4, whichever way the flag moved meanwhile
 	CHECK(s.lane->sceneTable().offsetOf(s.source, "fmsrc_level", 1) == doctest::Approx(static_cast<float>(0.6 - static_cast<double>(base))).epsilon(1e-5)); // untouched
 	REQUIRE(lines.size() == 2);
 	CHECK(lines[0].find("to=offset why=ok rec=0") != std::string::npos);
-	CHECK(lines[1].find("to=base why=recording rec=1") != std::string::npos);
+	CHECK(lines[1].find("to=record-base why=recording rec=1") != std::string::npos);
 }
 
 TEST_CASE("scenes recording: a write with no gesture (a wheel step, a typed value) reads the flag at the write: recording sends it to the base, otherwise to the selected sound's offset") {
@@ -1212,13 +1245,186 @@ TEST_CASE("scenes recording: a write with no gesture (a wheel step, a typed valu
 	(void)base;
 }
 
+TEST_CASE("scenes recording, pinned at the bottom: with the selected sound sitting +0.5 above the base, a recorded drag to the bottom leaves the base exactly at the minimum and the offset untouched bit for bit, the knob stops at the sound's limit, and one step back up moves the base at once") {
+	namespace fsrc = feathers::fx::fmsource;
+	SceneStand s;
+	const size_t level = fmSourceKey("fmsrc_level");
+	ui::DeviceControl ctl(*s.lane, s.source, fsrc::kDescriptor, level);
+	ui::Knob knob(ctl, "Level", nullptr);
+	knob.setBounds(0.0f, 0.0f, 80.0f, ui::Knob::kDiameter + 30.0f);
+	s.params.setBase(static_cast<clap_id>(ParamId::Path), 0.0);
+	s.blocks(40);
+	REQUIRE(std::popcount(s.bridge.soundWeights().held) >= 2);
+	s.bridge.setSoundEditTarget(1);
+	REQUIRE(s.lane->sceneOwner().setOffset(s.source, "fmsrc_level", 1, 0.5f));
+	(void)s.lane->service();
+	const float offsetBefore = s.lane->sceneTable().offsetOf(s.source, "fmsrc_level", 1);
+	s.recording = true;
+	const float cx = 40.0f, cy = ui::Knob::kDiameter * 0.5f;
+	CHECK(ctl.value() == doctest::Approx(1.0).epsilon(1e-6)); // base 1.0 + 0.5, clamped: the knob shows the sound's value before the gesture, recording or not
+	knob.processMouseDown(at(cx, cy));
+	knob.processMouseDrag(at(cx, cy + 56.0f)); // down 0.4: the sound's value 0.6, base 0.1
+	CHECK(s.lane->baseFieldAt(s.source, level) == doctest::Approx(0.1f).epsilon(1e-5));
+	CHECK(ctl.value() == doctest::Approx(0.6).epsilon(1e-5));
+	knob.processMouseDrag(at(cx, cy + 126.0f)); // down 0.9: the hand wants 0.1, the base cannot go below 0
+	CHECK(s.lane->baseFieldAt(s.source, level) == 0.0f); // exactly the minimum
+	CHECK(s.lane->sceneTable().offsetOf(s.source, "fmsrc_level", 1) == offsetBefore); // never rewritten
+	CHECK(ctl.value() == doctest::Approx(0.5).epsilon(1e-6)); // min + offset: the sound's limit
+	REQUIRE(ctl.pinnedLimit().has_value());
+	CHECK(*ctl.pinnedLimit() == doctest::Approx(0.5).epsilon(1e-6));
+	REQUIRE(ctl.tooltipOverride() != nullptr);
+	CHECK(std::string(ctl.tooltipOverride()).find("The recorded value is at its end; this sound sits +0.5 above it.") != std::string::npos);
+	knob.processMouseDrag(at(cx, cy + 112.0f)); // ONE STEP BACK UP (a tenth of the travel): the value moves at once
+	CHECK(s.lane->baseFieldAt(s.source, level) == doctest::Approx(0.1f).epsilon(1e-5));
+	CHECK(ctl.value() == doctest::Approx(0.6).epsilon(1e-5));
+	CHECK_FALSE(ctl.pinnedLimit().has_value());
+	knob.processMouseUp(at(cx, cy + 112.0f));
+	CHECK(s.lane->sceneTable().offsetOf(s.source, "fmsrc_level", 1) == offsetBefore);
+	CHECK(ctl.value() == doctest::Approx(0.6).epsilon(1e-5)); // and it still shows B's value after the gesture
+}
+
+TEST_CASE("scenes recording, pinned at the top: with the selected sound sitting 0.5 below the base, a recorded drag to the top leaves the base exactly at the maximum and the offset untouched bit for bit, and one step back down moves the base at once") {
+	namespace fsrc = feathers::fx::fmsource;
+	SceneStand s;
+	const size_t level = fmSourceKey("fmsrc_level");
+	ui::DeviceControl ctl(*s.lane, s.source, fsrc::kDescriptor, level);
+	ui::Knob knob(ctl, "Level", nullptr);
+	knob.setBounds(0.0f, 0.0f, 80.0f, ui::Knob::kDiameter + 30.0f);
+	s.params.setBase(static_cast<clap_id>(ParamId::Path), 0.0);
+	s.blocks(40);
+	s.bridge.setSoundEditTarget(1);
+	s.lane->setFieldBase(s.source, level, 0.0f); // the DAW's base at the bottom
+	REQUIRE(s.lane->sceneOwner().setOffset(s.source, "fmsrc_level", 1, -0.5f));
+	(void)s.lane->service();
+	const float offsetBefore = s.lane->sceneTable().offsetOf(s.source, "fmsrc_level", 1);
+	s.recording = true;
+	const float cx = 40.0f, cy = ui::Knob::kDiameter * 0.5f;
+	CHECK(std::abs(ctl.value()) < 1e-6); // base 0 - 0.5, clamped
+	knob.processMouseDown(at(cx, cy));
+	knob.processMouseDrag(at(cx, cy - 126.0f)); // up 0.9: the hand wants 0.9, the base cannot pass 1
+	CHECK(s.lane->baseFieldAt(s.source, level) == 1.0f); // exactly the maximum
+	CHECK(s.lane->sceneTable().offsetOf(s.source, "fmsrc_level", 1) == offsetBefore);
+	CHECK(ctl.value() == doctest::Approx(0.5).epsilon(1e-6)); // max + offset
+	REQUIRE(ctl.pinnedLimit().has_value());
+	REQUIRE(ctl.tooltipOverride() != nullptr);
+	CHECK(std::string(ctl.tooltipOverride()).find("this sound sits -0.5 below it.") != std::string::npos);
+	knob.processMouseDrag(at(cx, cy - 112.0f)); // one step back down: at once
+	CHECK(s.lane->baseFieldAt(s.source, level) == doctest::Approx(0.9f).epsilon(1e-5));
+	CHECK(ctl.value() == doctest::Approx(0.4).epsilon(1e-5));
+	knob.processMouseUp(at(cx, cy - 112.0f));
+	CHECK(s.lane->sceneTable().offsetOf(s.source, "fmsrc_level", 1) == offsetBefore);
+}
+
+TEST_CASE("scenes log: a scene-begin line at a gesture's begin says what was decided, the scene-edit line gains the winner, the edited sound's weight and whether it was pinned, and a latch opened over one still open is said") {
+	namespace fsrc = feathers::fx::fmsource;
+	SceneStand s;
+	const size_t level = fmSourceKey("fmsrc_level");
+	const size_t phase = fmSourceKey("fmsrc_phase");
+	std::vector<std::string> lines;
+	rack::setSceneLog(&s.bridge, [&](const std::string& line) { lines.push_back(line); });
+	struct Unset {
+		const void* host;
+		~Unset() { rack::setSceneLog(host, {}); }
+	} unset { &s.bridge };
+	ui::DeviceControl knob(*s.lane, s.source, fsrc::kDescriptor, level);
+	ui::DeviceControl other(*s.lane, s.source, fsrc::kDescriptor, phase);
+	s.params.setBase(static_cast<clap_id>(ParamId::Path), 0.0);
+	s.blocks(40);
+	REQUIRE(std::popcount(s.bridge.soundWeights().held) >= 2);
+	s.bridge.setSoundEditTarget(1);
+	const SoundWeights w = s.bridge.soundWeights();
+	REQUIRE(w.at(0) > w.at(1)); // the puck on A: A wins
+	// A GESTURE NOT RECORDING: a begin line, and an end line with the winner (sound 1), B's weight and pinned=0.
+	knob.beginGesture();
+	REQUIRE(lines.size() == 1);
+	CHECK(lines[0] == "scene-begin device=fmsrc control=fmsrc_level sound=2 held=2 to=offset why=ok rec=0");
+	knob.setValue(0.5);
+	knob.endGesture();
+	REQUIRE(lines.size() == 2);
+	char want[160];
+	std::snprintf(want, sizeof want, "winner=1 weight=%.3f pinned=0 writes=1", w.at(1));
+	CHECK(lines[1].find("scene-edit device=fmsrc control=fmsrc_level sound=2 held=2 to=offset why=ok rec=0 seat=") == 0);
+	CHECK(lines[1].find(want) != std::string::npos);
+	// A RECORDED GESTURE: record-base, and pinned=1 when the base had to clamp (B holds -0.5 over a base of 1.0, so a hand at 1.0 would want base 1.5).
+	s.recording = true;
+	knob.beginGesture();
+	REQUIRE(lines.size() == 3);
+	CHECK(lines[2] == "scene-begin device=fmsrc control=fmsrc_level sound=2 held=2 to=record-base why=recording rec=1");
+	knob.setValue(1.0);
+	knob.endGesture();
+	REQUIRE(lines.size() == 4);
+	CHECK(lines[3].find("to=record-base why=recording rec=1") != std::string::npos);
+	CHECK(lines[3].find("pinned=1 writes=1") != std::string::npos);
+	// A LATCH OPENED OVER ONE STILL OPEN.
+	s.recording = false;
+	knob.beginGesture();
+	other.beginGesture();
+	std::vector<std::string> nested;
+	for (const std::string& l : lines) {
+		if (l.rfind("scene-latch-nested", 0) == 0) {
+			nested.push_back(l);
+		}
+	}
+	REQUIRE(nested.size() == 1);
+	CHECK(nested[0].find("old_control=fmsrc_level old_writes=0 new_device=") != std::string::npos);
+	CHECK(nested[0].find("new_control=fmsrc_phase") != std::string::npos);
+	other.endGesture();
+	knob.endGesture();
+}
+
+TEST_CASE("scenes gesture: a press that finds a gesture still open (a mouse-up that never arrived) ends it with its line and begins a fresh one that reads the selection of THIS press, so a second drag writes the newly selected sound's offset and leaves the first sound's where it was") {
+	namespace fsrc = feathers::fx::fmsource;
+	SceneStand s;
+	const size_t level = fmSourceKey("fmsrc_level");
+	std::vector<std::string> lines;
+	rack::setSceneLog(&s.bridge, [&](const std::string& line) {
+		if (line.rfind("scene-edit", 0) == 0) {
+			lines.push_back(line);
+		}
+	});
+	struct Unset {
+		const void* host;
+		~Unset() { rack::setSceneLog(host, {}); }
+	} unset { &s.bridge };
+	ui::DeviceControl ctl(*s.lane, s.source, fsrc::kDescriptor, level);
+	ui::Knob knob(ctl, "Level", nullptr);
+	knob.setBounds(0.0f, 0.0f, 80.0f, ui::Knob::kDiameter + 30.0f);
+	s.params.setBase(static_cast<clap_id>(ParamId::Path), 0.0);
+	s.blocks(40);
+	REQUIRE(std::popcount(s.bridge.soundWeights().held) >= 2);
+	const float cx = 40.0f, cy = ui::Knob::kDiameter * 0.5f;
+	const auto offsetOf = [&](size_t sound) { return s.lane->sceneTable().offsetOf(s.source, "fmsrc_level", sound); };
+	s.bridge.setSoundEditTarget(1);
+	knob.processMouseDown(at(cx, cy));
+	knob.processMouseDrag(at(cx, cy + 28.0f)); // down 0.2: B's value 0.8, offset -0.2
+	// (the mouse-up never arrives; the selection moves to A)
+	REQUIRE(lines.empty());
+	const float offsetB = offsetOf(1);
+	CHECK(offsetB == doctest::Approx(-0.2f).epsilon(1e-5));
+	s.bridge.setSoundEditTarget(0);
+	knob.processMouseDown(at(cx, cy)); // THE SECOND PRESS: the stale gesture ends here, with its line
+	REQUIRE(lines.size() == 1);
+	CHECK(lines[0].find("sound=2 ") != std::string::npos);
+	CHECK(lines[0].find("to=offset why=ok") != std::string::npos);
+	knob.processMouseDrag(at(cx, cy + 56.0f)); // down 0.4 from A's value (1.0): A's offset -0.4
+	knob.processMouseUp(at(cx, cy + 56.0f));
+	REQUIRE(lines.size() == 2);
+	CHECK(lines[1].find("sound=1 ") != std::string::npos);
+	CHECK(offsetOf(0) == doctest::Approx(-0.4f).epsilon(1e-5)); // the selected sound's
+	CHECK(offsetOf(1) == offsetB); // and B's stayed where the first gesture left it
+}
+
 TEST_CASE("scenes gesture: with one sound held a drag writes the base and its line says why; a solo of two held sounds does not; a one-shot write needs no gesture") {
 	namespace fsrc = feathers::fx::fmsource;
 	SceneStand s;
 	const size_t level = fmSourceKey("fmsrc_level");
 	std::vector<std::string> lines;
 	// THE ROAD THE PLUGIN USES: its log is found by the bridge pointer the lane's gate carries, so the FM Rack's own cards reach it.
-	rack::setSceneLog(&s.bridge, [&](const std::string& line) { lines.push_back(line); });
+	rack::setSceneLog(&s.bridge, [&](const std::string& line) {
+		if (line.rfind("scene-edit", 0) == 0) { // the end lines; the begin lines have a case of their own
+			lines.push_back(line);
+		}
+	});
 	struct Unset {
 		const void* host;
 		~Unset() { rack::setSceneLog(host, {}); }

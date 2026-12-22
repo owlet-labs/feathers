@@ -284,7 +284,8 @@ public:
 			transport.header.size = sizeof(transport);
 			transport.header.type = CLAP_EVENT_TRANSPORT;
 			transport.flags = CLAP_TRANSPORT_HAS_TEMPO | CLAP_TRANSPORT_HAS_BEATS_TIMELINE
-			                  | (transport_.playing ? static_cast<uint32_t>(CLAP_TRANSPORT_IS_PLAYING) : 0u);
+			                  | (transport_.playing ? static_cast<uint32_t>(CLAP_TRANSPORT_IS_PLAYING) : 0u)
+			                  | (transport_.recording ? static_cast<uint32_t>(CLAP_TRANSPORT_IS_RECORDING) : 0u);
 			transport.tempo = transport_.bpm;
 			transport.song_pos_beats = static_cast<clap_beattime>(std::llround(transport_.beats * CLAP_BEATTIME_FACTOR));
 			process.transport = &transport;
@@ -334,6 +335,7 @@ private:
 
 public:
 	/// THE HOST'S TRANSPORT, from the next block on: playing or stopped, at a tempo (48 kHz is assumed for its advance).
+	void setRecording(bool recording) { transport_.recording = recording; }
 	void transport(bool playing, double bpm = 120.0) {
 		transport_.has = true;
 		transport_.playing = playing;
@@ -344,6 +346,7 @@ private:
 	struct {
 		bool has = false;
 		bool playing = false;
+		bool recording = false;
 		double bpm = 120.0;
 		double beats = 0.0;
 	} transport_;
@@ -2201,5 +2204,73 @@ TEST_CASE("param indication, log only: the plugin offers the extension through g
 	CHECK(count("param-indication mapping id=" + std::to_string(feathers::hostslots::kFirstSlotId) + " key=- has_mapping=0 color=0") == 1);
 	CHECK(count("param-indication") == 3);
 	std::filesystem::remove(path);
+}
+
+TEST_CASE("scenes through the whole plugin, recorded: with B holding -0.4 over a base of 0.9, a recorded turn to 0.4 writes the base 0.8, and the knob shows 0.4 and B plays 0.4 before the turn ends, when recording stops and after; a turn to 0.8 clamps the base at 1.0, B plays 0.6 and its offset is still -0.4") {
+	Instance inst;
+	ParamEvents setup;
+	setup.set(static_cast<clap_id>(feathers::ParamId::OscType), static_cast<double>(feathers::OscType::Fm));
+	inst.activate(48000.0, 256);
+	inst.start();
+	inst.transport(true);
+	(void)inst.run(&setup);
+	const auto settle = [&](int n = 6) {
+		for (int i = 0; i < n; ++i) {
+			(void)inst.run();
+			inst.pumpMainThread();
+		}
+	};
+	const auto probe = [&](uint32_t what, int32_t sound, double value = 0.0) {
+		double out = -999.0;
+		REQUIRE(inst.chain()->scene_probe(inst.plugin(), what, "fmsrc_level", sound, value, &out));
+		return out;
+	};
+	const auto turn = [&](double v) { // one recorded gesture with the host recording, every step settled before it is read
+		inst.setRecording(true);
+		settle(2);
+		(void)probe(CLAP_FEATHERS_SCENE_HAND_BEGIN, 1);
+		(void)probe(CLAP_FEATHERS_SCENE_HAND_SET, 1, v);
+		settle(2);
+	};
+	settle(8);
+	(void)probe(CLAP_FEATHERS_SCENE_SELECT, 1);
+	// THE PUCK ON B, so what plays is B's.
+	ParamEvents puckB;
+	puckB.set(static_cast<clap_id>(feathers::ParamId::Path), 1.0);
+	(void)inst.run(&puckB);
+	settle(40);
+	// BASE 0.9 (a recorded turn with no offset held yet writes it as it is), then B holds -0.4.
+	turn(0.9);
+	(void)probe(CLAP_FEATHERS_SCENE_HAND_END, 1);
+	REQUIRE(probe(CLAP_FEATHERS_SCENE_SEED_OFFSET, 1, -0.4) == doctest::Approx(0.0)); // (the probe answers 0 on a write)
+	inst.setRecording(false);
+	settle(8);
+	REQUIRE(probe(CLAP_FEATHERS_SCENE_BASE, 1) == doctest::Approx(0.9).epsilon(1e-6));
+	CHECK(probe(CLAP_FEATHERS_SCENE_SHOWN, 1) == doctest::Approx(0.5).epsilon(1e-6)); // B's value, not recording: base + offset
+	// A RECORDED TURN TO 0.4: the base is 0.4 - (-0.4) = 0.8, the knob shows 0.4 all through, and B plays 0.4.
+	turn(0.4);
+	CHECK(probe(CLAP_FEATHERS_SCENE_SHOWN, 1) == doctest::Approx(0.4).epsilon(1e-6));
+	CHECK(probe(CLAP_FEATHERS_SCENE_BASE, 1) == doctest::Approx(0.8).epsilon(1e-6));
+	CHECK(probe(CLAP_FEATHERS_SCENE_OFFSET, 1) == doctest::Approx(-0.4).epsilon(1e-6));
+	CHECK(probe(CLAP_FEATHERS_SCENE_RESOLVED, 1) == doctest::Approx(0.4).epsilon(1e-3));
+	(void)probe(CLAP_FEATHERS_SCENE_HAND_END, 1);
+	settle(4);
+	CHECK(probe(CLAP_FEATHERS_SCENE_SHOWN, 1) == doctest::Approx(0.4).epsilon(1e-6)); // after the gesture, recording still on
+	inst.setRecording(false); // AND RECORDING STOPS: nothing the hand sees moves
+	settle(4);
+	CHECK(probe(CLAP_FEATHERS_SCENE_SHOWN, 1) == doctest::Approx(0.4).epsilon(1e-6));
+	CHECK(probe(CLAP_FEATHERS_SCENE_RESOLVED, 1) == doctest::Approx(0.4).epsilon(1e-3));
+	settle(20);
+	CHECK(probe(CLAP_FEATHERS_SCENE_SHOWN, 1) == doctest::Approx(0.4).epsilon(1e-6));
+	// A RECORDED TURN TO 0.8: the base would be 1.2, so it clamps at 1.0; B sits at 0.6 and its offset is untouched.
+	turn(0.8);
+	CHECK(probe(CLAP_FEATHERS_SCENE_BASE, 1) == doctest::Approx(1.0).epsilon(1e-6));
+	CHECK(probe(CLAP_FEATHERS_SCENE_OFFSET, 1) == doctest::Approx(-0.4).epsilon(1e-6));
+	CHECK(probe(CLAP_FEATHERS_SCENE_SHOWN, 1) == doctest::Approx(0.6).epsilon(1e-6));
+	CHECK(probe(CLAP_FEATHERS_SCENE_RESOLVED, 1) == doctest::Approx(0.6).epsilon(1e-3));
+	(void)probe(CLAP_FEATHERS_SCENE_HAND_END, 1);
+	inst.setRecording(false);
+	settle(4);
+	CHECK(probe(CLAP_FEATHERS_SCENE_SHOWN, 1) == doctest::Approx(0.6).epsilon(1e-6));
 }
 #endif

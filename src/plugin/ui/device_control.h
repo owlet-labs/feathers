@@ -30,6 +30,7 @@
 
 #include <cstddef>
 #include <functional>
+#include <cstdio>
 #include <memory>
 #include <string>
 #include <utility>
@@ -118,16 +119,27 @@ public:
 	void setStereoAllowed(bool allowed) noexcept { stereoAllowed_ = allowed; }
 	/// **THE INAUDIBLE HINT** (scenes): an edit of this control goes to a sound the host judges inaudible (off, or at no weight at the puck's place). It is
 	/// said where the control already speaks, its tooltip, and solo (the sound card's S) is one click away. It never gates or redirects the write.
+	/// **THE RECORDED VALUE IS AT ITS END** (scenes): while a recorded turn has the base clamped, where the selected sound sits, in the control's units; none otherwise.
+	[[nodiscard]] std::optional<double> pinnedLimit() const { return host_.pinnedLimit(device_, control_); }
 	[[nodiscard]] bool inaudibleHint() const { return editsSound() && !host_.editSoundAudible(device_, control_); }
 	const char* tooltipOverride() const override {
 		// **A PER-SOUND CONTROL THE DAW COULD HOLD SAYS WHEN IT IS RECORDED**: a turn made while the DAW records is the DAW's, for every sound; any other turn is this sound's offset.
 		const bool perSoundHost = sceneState().perSound && host_.hostSlotOf(device_, control_).state != device::HostSlotStatus::State::Unavailable;
-		if (!inaudibleHint() && !perSoundHost) {
+		const std::optional<double> pinned = pinnedLimit();
+		if (!inaudibleHint() && !perSoundHost && !pinned.has_value()) {
 			return tooltipOverride_.empty() ? nullptr : tooltipOverride_.c_str();
 		}
 		hintText_.clear();
+		if (pinned.has_value()) {
+			// IN THE CONTROL'S OWN UNITS: how far the selected sound sits from the recorded value, which is at the end of its range.
+			const double gap = *pinned - static_cast<double>(host_.baseFieldAt(device_, control_));
+			char said[120];
+			std::snprintf(said, sizeof said, "The recorded value is at its end; this sound sits %s%g %s it.", gap >= 0.0 ? "+" : "-", gap >= 0.0 ? gap : -gap, gap >= 0.0 ? "above" : "below");
+			hintText_ = said;
+			hintText_ += "\n";
+		}
 		if (inaudibleHint()) {
-			hintText_ = "Inaudible: this sound has no weight where the puck is (or is off). Solo it with S to hear this edit.";
+			hintText_ += "Inaudible: this sound has no weight where the puck is (or is off). Solo it with S to hear this edit.";
 		}
 		const char* declared = !tooltipOverride_.empty() ? tooltipOverride_.c_str() : desc().tooltip;
 		if (declared != nullptr && declared[0] != '\0') {
@@ -136,7 +148,7 @@ public:
 		}
 		if (perSoundHost) {
 			hintText_ += hintText_.empty() ? "" : "\n";
-			hintText_ += "Per sound. A turn made while the DAW records is recorded for all sounds. To record every turn, make it Shared (right-click).";
+			hintText_ += "Per sound. While the DAW records, a turn records the value this sound plays and every sound follows from its own offset. To record every turn alone, make it Shared (right-click).";
 		}
 		return hintText_.c_str();
 	}
@@ -261,6 +273,9 @@ private:
 	bool hostGesture_ = false;
 	/// The sound this gesture's writes go to, latched at its begin (none: the base).
 	std::optional<uint32_t> gestureSound_;
+	/// The gesture writes the BASE so that the selected sound shows the hand's value (a recorded one), and the base before it.
+	bool recordsBase_ = false;
+	double baseBefore_ = 0.0;
 };
 
 /// ONE OF A DOCKED DEVICE'S VALUES, CHANGED — the undo record for the value road.

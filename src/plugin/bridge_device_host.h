@@ -148,7 +148,7 @@ public:
 		if (rack::routeSceneEdit(bridge_.sceneSite(), bridge_.descriptorOf(device), device, control, value, baseFieldAt(device, control))) {
 			return;
 		}
-		bridge_.setDeviceControl(device, control, value);
+		bridge_.setDeviceControl(device, control, rack::recordedBaseWrite(bridge_.sceneSite(), bridge_.descriptorOf(device), device, control, value));
 	}
 	/// AN UNDO'S WRITE: the sound the edit went to (or the base), whatever is named now.
 	void setFieldAs(DeviceInstanceId device, size_t control, float value, std::optional<uint32_t> sound) override {
@@ -178,7 +178,7 @@ public:
 		if (rack::routeSceneEdit(bridge_.sceneSite(), bridge_.descriptorOf(device), device, control, value, baseFieldAt(device, control))) {
 			return;
 		}
-		bridge_.releaseDeviceControl(device, control, value);
+		bridge_.releaseDeviceControl(device, control, rack::recordedBaseWrite(bridge_.sceneSite(), bridge_.descriptorOf(device), device, control, value));
 	}
 	/// SCENES: whether a control is per sound here, the opt in or out, and what it shows (`rack/scene_edit.h`).
 	[[nodiscard]] SceneControl sceneControlOf(DeviceInstanceId device, size_t control) const override {
@@ -200,8 +200,13 @@ public:
 	void endControlGesture(DeviceInstanceId device, size_t control) override {
 		bridge_.endControlGesture(device, control);
 	}
-	[[nodiscard]] std::optional<uint32_t> beginSceneGesture(DeviceInstanceId device, size_t control) override {
-		return rack::beginSceneGesture(bridge_.sceneSite(), bridge_.descriptorOf(device), device, control);
+	[[nodiscard]] SceneGesture beginSceneGesture(DeviceInstanceId device, size_t control) override {
+		const rack::SceneGestureBegin b = rack::beginSceneGesture(bridge_.sceneSite(), bridge_.descriptorOf(device), device, control);
+		return SceneGesture { b.sound, b.recordsBase };
+	}
+	[[nodiscard]] std::optional<double> pinnedLimit(DeviceInstanceId device, size_t control) const override {
+		const rack::SceneOwner::Latch* latch = rack::openLatch(bridge_.sceneSite(), bridge_.descriptorOf(device), device, control);
+		return latch != nullptr && latch->pinned ? std::optional<double> { latch->limit } : std::nullopt;
 	}
 	void endSceneGesture(DeviceInstanceId device, size_t control) override {
 		rack::endSceneGesture(bridge_.sceneSite(), bridge_.descriptorOf(device), device, control);

@@ -112,6 +112,13 @@ void Knob::buildMouse() {
 		if (control_ == nullptr || (!usable() && !mappable(e.isAltDown()))) {
 			return;
 		}
+		// **A PRESS THAT FINDS A GESTURE STILL OPEN ENDS IT FIRST** (a mouse-up that never arrived): the stale gesture gets its end, and its log line, and the press
+		// begins a fresh one, so the new latch reads the selection and the recording flag of THIS press rather than keeping the old one's.
+		if (gestureOpen_) {
+			control_->endGesture();
+			gestureOpen_ = false;
+			dragging_ = false;
+		}
 		// A PRESS ON THE KNOB WHILE ITS FIELD IS OPEN is the house's click-elsewhere: the field gives the
 		// value back (`ui/type_in.h`), and the press goes on to be whatever it is.
 		const bool closedField = typeIn_.closeIfOpen();
@@ -315,6 +322,11 @@ void Knob::dragTo(const visage::MouseEvent& e) {
 	const float t = std::clamp(anchorValue_ + travel, 0.0f, 1.0f);
 	const device::ParamDesc& desc = control_->desc();
 	commit(desc.min + static_cast<double>(t) * (desc.max - desc.min));
+	// **A RECORDED TURN THAT HIT THE END OF THE RANGE PINS THE DRAG THERE** (scenes): the base is clamped and the selected sound sits at its limit, so the hand is
+	// re-anchored at the limit under the pointer. Reversing then moves the value at once, instead of first undoing the overshoot.
+	if (const auto* device = dynamic_cast<const DeviceControl*>(control_); device != nullptr && device->pinnedLimit().has_value()) {
+		anchor(e);
+	}
 }
 
 void Knob::resetToDefault() {

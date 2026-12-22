@@ -29,6 +29,7 @@
 // a new bridge at a reused address registers afresh. A sink is never copied into a lane bridge: it holds the host pointer and asks here at each line. A mutex guards the table (a sink must not call back into it).
 
 #include <algorithm>
+#include <cstdint>
 #include <functional>
 #include <mutex>
 #include <string>
@@ -44,6 +45,7 @@ struct SceneLogRegistry {
 	std::mutex lock; ///< several instances can live in one process, and a host may use more than one main thread
 	std::vector<std::pair<const void*, SceneLogSink>> table;
 	std::vector<std::pair<const void*, std::function<bool()>>> recording; ///< see `setSceneRecording`
+	std::vector<std::pair<const void*, std::function<bool(uint32_t, double*, uint32_t*)>>> weights; ///< see `setSceneWeights`
 };
 inline SceneLogRegistry& sceneLogRegistry() {
 	static SceneLogRegistry registry;
@@ -82,6 +84,30 @@ inline void setSceneRecording(const void* host, std::function<bool()> probe) {
 	for (const auto& e : registry.recording) {
 		if (e.first == host) {
 			return e.second();
+		}
+	}
+	return false;
+}
+
+/// **THE PUCK'S SHARE OF A SOUND AND WHICH SOUND WINS, ASKED OF THE PLUGIN THAT OWNS THE LANE** (same registration, same lookup-at-use rule): `sound`'s weight and
+/// the sound with the largest weight, for the event log. Read on the main thread from the weights the audio thread published; nothing is allocated.
+inline void setSceneWeights(const void* host, std::function<bool(uint32_t, double*, uint32_t*)> probe) {
+	detail::SceneLogRegistry& registry = detail::sceneLogRegistry();
+	const std::lock_guard<std::mutex> guard(registry.lock);
+	auto& table = registry.weights;
+	table.erase(std::remove_if(table.begin(), table.end(), [&](const auto& e) { return e.first == host; }), table.end());
+	if (host != nullptr && probe) {
+		table.emplace_back(host, std::move(probe));
+	}
+}
+
+/// `sound`'s weight and the winner under the host registered as `host`; false (and nothing written) when none is registered.
+[[nodiscard]] inline bool sceneWeightsOf(const void* host, uint32_t sound, double* weight, uint32_t* winner) {
+	detail::SceneLogRegistry& registry = detail::sceneLogRegistry();
+	const std::lock_guard<std::mutex> guard(registry.lock);
+	for (const auto& e : registry.weights) {
+		if (e.first == host) {
+			return e.second(sound, weight, winner);
 		}
 	}
 	return false;

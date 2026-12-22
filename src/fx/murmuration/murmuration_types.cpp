@@ -51,6 +51,9 @@ Row rowOf(const State& state) {
 	const Settings& s = state.settings;
 	row[static_cast<size_t>(Param::Enabled)] = s.enabled ? 1.0f : 0.0f;
 	row[static_cast<size_t>(Param::Flock)] = static_cast<float>(s.flock);
+	row[static_cast<size_t>(Param::Mode)] = static_cast<float>(s.mode);
+	row[static_cast<size_t>(Param::GrainSize)] = s.grainSize;
+	row[static_cast<size_t>(Param::Envelope)] = s.envelope;
 	row[static_cast<size_t>(Param::Cohesion)] = s.cohesion;
 	row[static_cast<size_t>(Param::Fear)] = s.fear;
 	row[static_cast<size_t>(Param::Regroup)] = s.regroup;
@@ -76,6 +79,9 @@ State stateOf(const Row& row, size_t fieldsPresent) {
 	Settings& s = out.settings;
 	s.enabled = read(Param::Enabled) >= 0.5f;
 	s.flock = static_cast<int>(std::lround(read(Param::Flock)));
+	s.mode = static_cast<int>(std::lround(read(Param::Mode)));
+	s.grainSize = read(Param::GrainSize);
+	s.envelope = read(Param::Envelope);
 	s.cohesion = read(Param::Cohesion);
 	s.fear = read(Param::Fear);
 	s.regroup = read(Param::Regroup);

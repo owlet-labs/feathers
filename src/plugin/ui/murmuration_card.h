@@ -30,21 +30,68 @@
 #include "plugin/ui/switch_chip.h"
 #include "plugin/ui/widget_registry.h"
 
+#include <array>
 #include <memory>
 #include <vector>
 
-// MURMURATION'S CARD — every control, and nothing else yet (the flock's picture is the next step: it needs the
-// birds' positions published from the audio thread, which this version does not do).
+// MURMURATION'S CARD — the flock as a picture, and every control round it.
 //
-//                                                [Roost]     freeze the buffer
-//   (◯) FLOCK  (◯) COHESION  (◯) FEAR  (◯) REGROUP  (◯) MIX       the flock and how it behaves
-//   (◯) ALTITUDE  (◯) WINGSPAN  (◯) DEPTH  (◯) SEED                where it plays: pitch, pan, delay
+//   [ Grains | Taps ]                            [Roost]     how the birds play, and the freeze
+//   ┌──────────────────────────────────────────┐
+//   │  · ·  ·   the flock, live:                │   `FlockView`: each bird a dot — across is pan, up is pitch,
+//   │    ·  ·· ·  across = pan, up = pitch,     │   nearer the centre in depth is larger and brighter — with a short
+//   │   ·    ·    far in depth = small and dim  │   fading trail, and a flash when the predator hears a hit
+//   └──────────────────────────────────────────┘
+//   (◯) FLOCK (◯) GRAIN (◯) ENVELOPE (◯) COHESION (◯) FEAR (◯) REGROUP
+//   (◯) ALTITUDE (◯) WINGSPAN (◯) DEPTH (◯) MIX (◯) SEED
 //
-// WHAT REACHES WHAT, because the reachability guard takes this card's word: Roost — a chip; every other control a
-// knob; Enabled — the square in the head, drawn by `FxCard` and answered here. There is no expanded view
-// (`hasExpanded = false`), so the card is the whole device.
+// Grain Size, Envelope and Altitude mean nothing in Taps (`gateControl`), so they are hidden there and the knobs close
+// up — hidden, not greyed (the honesty rule).
+//
+// WHAT REACHES WHAT, because the reachability guard takes this card's word: Mode — a segmented control; Roost — a
+// chip; every other control a knob; Enabled — the square in the head, drawn by `FxCard` and answered here. The picture
+// reaches nothing: it reads. There is no expanded view (`hasExpanded = false`), so the card is the whole device.
 
 namespace feathers::ui {
+
+/// THE FLOCK, AS THE ENGINE PUBLISHES IT (`fx::murmuration::Reading`). A frame that draws and offers nothing.
+class FlockView final : public visage::Frame {
+public:
+	FlockView(const backplane::DeviceHost& host, DeviceInstanceId device) : host_(host), device_(device) {}
+
+	/// READ THE LATEST READINGS. Answers whether anything drawn moved (`updateContent`'s contract).
+	bool refresh();
+	void draw(visage::Canvas& canvas) override;
+
+	/// HOW MANY REFRESHES A TRAIL REMEMBERS, and how fast a hit's flash fades per refresh.
+	static constexpr size_t kTrail = 6;
+	static constexpr float kFlashDecay = 0.8f;
+
+	/// WHAT THE PICTURE DRAWS — the test seam: the birds in the plot's own unit square (x right, y up, depth 0..1 with
+	/// 0 the centre), each with its trail, and the flash's strength.
+	struct Dot {
+		float x = 0.5f;
+		float y = 0.5f;
+		float depth = 0.0f;
+	};
+	struct Model {
+		int birds = 0;
+		std::array<std::array<Dot, kTrail>, fx::murmuration::kMaxBirds> trails {}; ///< [bird][age], age 0 the newest
+		size_t filled = 0; ///< how many of each trail's ages hold a real position
+		float flash = 0.0f;
+	};
+	[[nodiscard]] const Model& modelForTest() const noexcept { return model_; }
+
+	/// THE PLOT'S RECTANGLE INSIDE THIS FRAME, and a reading's place in it — asked by the drawing and by a case alike.
+	[[nodiscard]] visage::Bounds plotBounds() const;
+	[[nodiscard]] static Dot dotOf(float across, float height, float depth) noexcept;
+
+private:
+	const backplane::DeviceHost& host_;
+	DeviceInstanceId device_ = kNoInstance;
+	Model model_ {};
+	int lastHitSeq_ = -1;
+};
 
 class MurmurationCard final : public FxCard {
 public:
@@ -59,6 +106,7 @@ public:
 	float laneExtent(float cross) const override;
 	void setModulation(ModState* mod, EditHistory* history) override;
 	void foldedChanged() override;
+	bool updateContent() override;
 
 	const device::Descriptor* descriptor() const override { return &fx::murmuration::kDescriptor; }
 	const backplane::DeviceHost* deviceHost() const override { return &host_; }
@@ -70,25 +118,32 @@ public:
 	static constexpr float kCellHeight = Knob::columnHeight(kKnobDiameter);
 	static constexpr float kSwitchHeight = 18.0f;
 	static constexpr float kChipWidth = 58.0f;
-	static constexpr size_t kKnobsPerRow = 5;
+	static constexpr float kModeWidth = 130.0f;
+	static constexpr float kPictureHeight = 112.0f;
+	static constexpr size_t kKnobsPerRow = 6;
 
 	[[nodiscard]] static float openHeight();
 	[[nodiscard]] static constexpr float foldedHeight() { return kSlotHeadHeight; }
 
 	//-- test seams ---------------------------------------------------------------------------------//
 	[[nodiscard]] visage::Frame* widgetForTest(fx::murmuration::Param p) const;
+	[[nodiscard]] FlockView* viewForTest() const { return view_.get(); }
 
 private:
 	device::Modulatable* enableModulatable() override;
 	[[nodiscard]] DeviceControl& control(fx::murmuration::Param p) const;
+	[[nodiscard]] bool isLive(fx::murmuration::Param p) const;
 	void layOut();
 
 	backplane::DeviceHost& host_;
 	DeviceInstanceId device_ = kNoInstance;
 	Notifier* notifier_ = nullptr;
+	int laidOutMode_ = -1;
 
 	mutable std::vector<std::unique_ptr<DeviceControl>> controls_;
+	std::unique_ptr<SegmentedControl> mode_;
 	std::unique_ptr<SwitchChip> roost_;
+	std::unique_ptr<FlockView> view_;
 	std::vector<std::unique_ptr<Knob>> knobs_;
 	ModState* mod_ = nullptr;
 	EditHistory* history_ = nullptr;

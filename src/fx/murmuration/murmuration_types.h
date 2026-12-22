@@ -45,11 +45,20 @@
 // Fear, so a snare scatters the flock across stereo, pitch and time — and the spring brings the birds home over
 // Regroup. The motion has momentum, so the cloud answers the music instead of wobbling on its own clock.
 //
-// THE NUMBERS THAT DECIDE THE SOUND ARE PURE FUNCTIONS HERE (`panGains`, `pitchRatio`, `delaySeconds`,
-// `readAheadSeconds`, `springFor`, `grainWindow`), so a test restates them without going through the render.
+// GRAINS OR TAPS (Mode): in Grains each bird plays overlapping grains of Grain Size, shaped by Envelope and pitched by
+// its height. In Taps each bird is one continuous read head — no grains, so no pitch from height, which is why Grain
+// Size, Envelope and Altitude are hidden there (the honesty rule) — and its delay GLIDES as the bird moves, so a bird
+// flying in depth bends the pitch the way a tape does. The same flock drives both.
 //
-// THE CENTRE IS EXACT: a bird exactly at the centre plays its grains with unity pan, unity pitch and no delay, and
-// the grains' windows sum to exactly one, so a flock that has gathered at the centre (Cohesion 1, nothing to scatter it)
+// THE GRAINS' SUM IS NORMALISED BY THE WINDOWS' OWN SUM, sample by sample, so any Envelope, any Grain Size and any
+// change of either mid-stream keeps the cloud at the level of what it reads; a convex mix of reads cannot be louder
+// than its loudest one.
+//
+// THE NUMBERS THAT DECIDE THE SOUND ARE PURE FUNCTIONS HERE (`panGains`, `pitchRatio`, `delaySeconds`,
+// `readAheadSeconds`, `springFor`, `grainEnvelope`), so a test restates them without going through the render.
+//
+// THE CENTRE IS EXACT: a bird exactly at the centre plays with unity pan, unity pitch and no delay, and the reads
+// are normalised to their windows' sum, so a flock that has gathered at the centre (Cohesion 1, nothing to scatter it)
 // gives back the input itself — and any Mix of it is the dry signal, with no comb of its own. The tests pin it. A tight
 // flock near the centre is therefore nearly dry, which is what makes the cloud bloom out of the sound and fold back in.
 //
@@ -71,6 +80,9 @@ namespace feathers::fx::murmuration {
 enum class Param : int {
 	Enabled,
 	Flock,    ///< how many birds, kMinBirds..kMaxBirds
+	Mode,     ///< Grains or Taps (`Mode`)
+	GrainSize, ///< log2(seconds): each grain's length, Grains only
+	Envelope, ///< a grain's shape, 0..1 centred: swell, bell, pluck; Grains only
 	Cohesion, ///< 0 = a loose, wandering cloud; 1 = the flock gathers exactly at the centre
 	Fear,     ///< how hard a detected hit kicks the birds outward
 	Regroup,  ///< log2(seconds): how long the spring takes to bring them home; the bottom is instant
@@ -85,23 +97,37 @@ enum class Param : int {
 
 inline constexpr const char* kOffOnNames[] = { "Off", "On" };
 
+enum class Mode : int { Grains, Taps, kCount };
+inline constexpr const char* kModeNames[] = { "Grains", "Taps" };
+inline constexpr int16_t kModeControl = static_cast<int16_t>(Param::Mode);
+inline constexpr uint32_t kGrainsOnly = 1u << static_cast<unsigned>(Mode::Grains);
+
 /// THE FLOCK'S SIZE. Four is the fewest that still reads as a cloud; 32 keeps separation's all-pairs pass (32² per
 /// control tick) far under a block's budget.
 inline constexpr int kMinBirds = 4;
 inline constexpr int kMaxBirds = 32;
 
-/// ONE GRAIN'S LENGTH. Fixed in this version: 60 ms is long enough that pitch-shifted grains keep their tone and
-/// short enough that a scatter reads as motion rather than as echoes. (A Grain control would need an honest "off"
-/// at the bottom of a LogSeconds range — device.h's rule — and a grain size has none.)
-inline constexpr double kGrainSeconds = 0.060;
+/// THE GRAIN SIZE KNOB'S TRAVEL, in log2(seconds): 5 ms (a buzz) to 250 ms (each grain a phrase), default 60 ms —
+/// long enough that a pitched grain keeps its tone, short enough that a scatter reads as motion. THE BOTTOM IS A TIME,
+/// NOT "OFF": `kTextOps` prints it so, because grains of 5 ms are still grains (the LogSeconds convention would read
+/// "off", and there is no stage the device skips there — Taps is the Mode switch's, not this knob's).
+inline constexpr double kGrainLog2Min = -7.643856189774724;  // log2(0.005)
+inline constexpr double kGrainLog2Max = -2.0;                // log2(0.25)
+inline constexpr double kGrainLog2Default = -4.058893689053568; // log2(0.06)
+inline constexpr double kMaxGrainSeconds = 0.25;
+
+/// IN TAPS, HOW FAST A BIRD'S READ HEAD AND PAN FOLLOW WHERE IT IS: a one-pole of this time per sample. The flock
+/// moves every kTickSamples; the glide turns those steps into a continuous slide, which is the Doppler bend.
+inline constexpr double kTapGlideSeconds = 0.020;
 
 /// THE MAPPING'S EXTREMES: height ±1 is ±12 semitones at full Altitude; depth spans 0..250 ms at full Depth.
 inline constexpr double kMaxPitchSemitones = 12.0;
 inline constexpr double kMaxDepthSeconds = 0.250;
 
-/// THE BUFFER: long enough for a grain pitched an octave up (it starts a whole grain behind so as to end at the newest
-/// sample), the full depth, and a grain pitched an octave down reading half a grain further back as it goes — rounded up.
-inline constexpr double kBufferSeconds = 0.5;
+/// THE BUFFER: long enough for the longest grain pitched an octave up (it starts a whole grain behind so as to end at
+/// the newest sample) plus the full depth, or the full depth plus the half grain an octave-down one drifts back —
+/// 250 + 250 ms, rounded up.
+inline constexpr double kBufferSeconds = 0.75;
 
 /// THE FLOCK MOVES ON A FIXED GRID OF kTickSamples, counted from the last reset — never per host block — so the
 /// same samples in any partition give the same flock (the partition lesson, CLAUDE.md).
@@ -139,6 +165,10 @@ inline constexpr float kSeparationGain = 4.0f;
 inline constexpr float kCohesionGain = 3.0f;
 inline constexpr float kAlignmentGain = 2.0f;
 
+/// THE GRAINS' NORMALISATION FLOOR: the reads are divided by the windows' sum, but never by less than this, so a
+/// moment where every window is near zero fades instead of dividing by nothing. With the starts spread it never bites.
+inline constexpr double kMinWindowSum = 0.05;
+
 /// THE SNAP: a bird nearer the centre than this, and slower, is put exactly AT the centre and stopped, so a
 /// gathered flock is exactly centred rather than asymptotically so (the exact-centre claim above).
 inline constexpr float kSnap = 1.0e-5f;
@@ -167,16 +197,28 @@ struct PanGains {
 /// THE READ-AHEAD A GRAIN NEEDS FOR ITS OWN PITCH: a grain read faster than the buffer fills gains (ratio - 1) samples
 /// on the write head every sample, so it starts that many grain-lengths back and ends on the newest sample. A grain at
 /// unity or below needs none. Per grain, not per flock: a bird at unity pitch reads the input as it arrives.
-[[nodiscard]] inline double readAheadSeconds(double ratio) noexcept {
-	return std::max(0.0, ratio - 1.0) * kGrainSeconds;
+[[nodiscard]] inline double readAheadSeconds(double ratio, double grainSeconds) noexcept {
+	return std::max(0.0, ratio - 1.0) * grainSeconds;
 }
 
 /// A BIRD'S DELAY: its own read-ahead, plus how far the bird is from the centre in depth — |z| in 0..1 — mapped onto
 /// 0..Depth·kMaxDepthSeconds. Distance either way delays, so the centre is the nearest place; a scatter throws birds
 /// back in time in both directions alike. A bird exactly at the centre has no delay at all.
-[[nodiscard]] inline double delaySeconds(float y, float z, float depth, float altitude) noexcept {
+[[nodiscard]] inline double delaySeconds(float y, float z, float depth, float altitude, double grainSeconds) noexcept {
 	const double d01 = std::fabs(static_cast<double>(std::clamp(z, -1.0f, 1.0f)));
-	return readAheadSeconds(pitchRatio(y, altitude)) + d01 * static_cast<double>(std::clamp(depth, 0.0f, 1.0f)) * kMaxDepthSeconds;
+	return readAheadSeconds(pitchRatio(y, altitude), grainSeconds) +
+	       d01 * static_cast<double>(std::clamp(depth, 0.0f, 1.0f)) * kMaxDepthSeconds;
+}
+
+/// A TAP'S DELAY (Taps): depth only — a tap is never pitched, so it needs no read-ahead.
+[[nodiscard]] inline double tapDelaySeconds(float z, float depth) noexcept {
+	return std::fabs(static_cast<double>(std::clamp(z, -1.0f, 1.0f))) * static_cast<double>(std::clamp(depth, 0.0f, 1.0f)) *
+	       kMaxDepthSeconds;
+}
+
+/// THE GRAIN SIZE KNOB'S VALUE AS SECONDS.
+[[nodiscard]] inline double grainSeconds(float log2Seconds) noexcept {
+	return std::exp2(std::clamp(static_cast<double>(log2Seconds), kGrainLog2Min, kGrainLog2Max));
 }
 
 /// THE SPRING HOME FOR A REGROUP TIME: a critically damped spring of natural frequency ω = 4/T, which settles in
@@ -192,19 +234,23 @@ struct PanGains {
 	return s <= std::exp2(kRegroupLog2Min) * (1.0 + 1e-6) ? 0.0 : s;
 }
 
-/// ONE GRAIN'S WINDOW at sample n of a grain `length` samples long: a periodic Hann. kBirds of them started
-/// length/kBirds apart sum to exactly kBirds/2 at every sample, so the engine scales the sum by 2/kBirds.
-[[nodiscard]] inline float grainWindow(int n, int length) noexcept {
-	constexpr double kTwoPi = 6.283185307179586;
-	return static_cast<float>(0.5 - 0.5 * std::cos(kTwoPi * static_cast<double>(n) / static_cast<double>(length)));
+/// ONE GRAIN'S ENVELOPE at t in 0..1 of its length, for an Envelope knob in 0..1: a rise to a peak at p and a fall
+/// after it, each a raised-cosine quarter, so it starts and ends at exactly zero and is smooth through the peak. The
+/// knob moves the peak: at the centre p = 1/2 and this IS the periodic Hann (sin²(πt)); toward 0 the peak slides late
+/// (p → 0.95), a slow swell cut off like a reversed grain; toward 1 it slides early (p → 0.05), a plucked grain that
+/// rings out.
+[[nodiscard]] inline double envelopePeak(float envelope) noexcept {
+	const double skew = 2.0 * static_cast<double>(std::clamp(envelope, 0.0f, 1.0f)) - 1.0; // -1 swell .. +1 pluck
+	return 0.5 - 0.45 * skew;
 }
-
-/// THE GRAIN LENGTH IN SAMPLES FOR A FLOCK: the nearest multiple of the flock size to kGrainSeconds, so the birds'
-/// grain starts are exactly evenly spaced and the windows sum to a constant.
-[[nodiscard]] inline int grainSamples(double sampleRate, int birds) noexcept {
-	const int n = std::clamp(birds, kMinBirds, kMaxBirds);
-	const long per = std::max(1L, std::lround(kGrainSeconds * sampleRate / static_cast<double>(n)));
-	return static_cast<int>(per) * n;
+[[nodiscard]] inline float grainEnvelope(double t, float envelope) noexcept {
+	constexpr double kHalfPi = 1.5707963267948966;
+	if (!(t > 0.0) || t >= 1.0) {
+		return 0.0f;
+	}
+	const double p = envelopePeak(envelope);
+	const double s = t < p ? std::sin(kHalfPi * t / p) : std::cos(kHalfPi * (t - p) / (1.0 - p));
+	return static_cast<float>(s * s);
 }
 
 inline constexpr const char* kTags[] = { "granular", "texture", "stereo", "fx" };
@@ -235,6 +281,23 @@ inline constexpr fx::ParamDesc kParamDescs[] = {
 	 .modulatable = false, // a new flock size re-spaces every bird's grains: a step, so not a modulation target
 	 .offsetsMayLeaveRange = false,
 	 .tooltip = "How many birds — each one plays the sound back as its own stream of grains"},
+	{.key = "murm_mode", .name = "Murmuration Mode",
+	 .min = 0.0, .max = 1.0, .def = 0.0, .stepped = true, .unit = fx::ParamUnit::Choice, .names = kModeNames,
+	 .modulatable = false, // a switch between two different renders: a step, so not a modulation target
+	 .offsetsMayLeaveRange = false,
+	 .tooltip = "Grains: each bird plays overlapping grains, pitched by its height. Taps: each bird is one sliding read head, "
+	            "and its movement bends the pitch like tape"},
+	{.key = "murm_grain_size", .name = "Murmuration Grain Size",
+	 .min = kGrainLog2Min, .max = kGrainLog2Max, .def = kGrainLog2Default, .stepped = false,
+	 .unit = fx::ParamUnit::LogSeconds, .names = {},
+	 .modulatable = true, .offsetsMayLeaveRange = false,
+	 .tooltip = "How long each grain is — short buzzes and smears, long ones replay whole phrases",
+	 .gateControl = kModeControl, .gateMask = kGrainsOnly},
+	{.key = "murm_envelope", .name = "Murmuration Envelope",
+	 .min = 0.0, .max = 1.0, .def = 0.5, .stepped = false, .unit = fx::ParamUnit::Percent, .names = {},
+	 .modulatable = true, .offsetsMayLeaveRange = false,
+	 .tooltip = "Each grain's shape: down swells in like a reversed grain, centre is a smooth bell, up is a plucked grain",
+	 .gateControl = kModeControl, .gateMask = kGrainsOnly, .centred = true},
 	{.key = "murm_cohesion", .name = "Murmuration Cohesion",
 	 .min = 0.0, .max = 1.0, .def = 0.6, .stepped = false, .unit = fx::ParamUnit::Percent, .names = {},
 	 .modulatable = true, .offsetsMayLeaveRange = false,
@@ -251,7 +314,8 @@ inline constexpr fx::ParamDesc kParamDescs[] = {
 	{.key = "murm_altitude", .name = "Murmuration Altitude",
 	 .min = 0.0, .max = 1.0, .def = 0.25, .stepped = false, .unit = fx::ParamUnit::Percent, .names = {},
 	 .modulatable = true, .offsetsMayLeaveRange = false,
-	 .tooltip = "How far a bird's height bends its pitch — full is an octave up or down at the top and bottom"},
+	 .tooltip = "How far a bird's height bends its pitch — full is an octave up or down at the top and bottom",
+	 .gateControl = kModeControl, .gateMask = kGrainsOnly},
 	{.key = "murm_wingspan", .name = "Murmuration Wingspan",
 	 .min = 0.0, .max = 1.0, .def = 0.7, .stepped = false, .unit = fx::ParamUnit::Percent, .names = {},
 	 .modulatable = true, .offsetsMayLeaveRange = false,
@@ -283,6 +347,9 @@ static_assert(std::size(kParamDescs) == static_cast<size_t>(Param::kCount));
 struct Settings {
 	bool enabled = true;
 	int flock = 16;
+	int mode = static_cast<int>(Mode::Grains);
+	float grainSize = static_cast<float>(kGrainLog2Default);
+	float envelope = 0.5f;
 	float cohesion = 0.6f;
 	float fear = 0.5f;
 	float regroup = static_cast<float>(kRegroupLog2Default);
@@ -309,13 +376,27 @@ State stateOf(const Row& row, size_t fieldsPresent);
 float valueOf(const State& state, Param param);
 void setValueOf(State* state, Param param, float value);
 
+//--------------------------------------------------------------------------------------------------//
+// WHAT THE ENGINE PUBLISHES — the flock, for the card's picture.                                     //
+//--------------------------------------------------------------------------------------------------//
+
+/// THE READINGS, published once a block: how many birds there are, how many hits the predator has heard (mod 65536, so
+/// the card can flash on a new one), then every bird's position — across, height, depth — in -1..1.
+enum class Reading : size_t { Birds, HitSeq, Positions, kCount = Positions + 3 * kMaxBirds };
+static_assert(static_cast<size_t>(Reading::kCount) <= 224, "the readings store holds 224 values per device");
+[[nodiscard]] constexpr size_t birdReading(size_t bird, size_t axis) noexcept {
+	return static_cast<size_t>(Reading::Positions) + 3 * bird + axis;
+}
+
 extern const device::AudioOps kAudioOps;
+extern const device::TextOps kTextOps;
 
 inline constexpr device::Descriptor kDescriptor {
 	.traits = kTraits,
 	.params = kParamDescs,
 	.outputs = {},
 	.audio = &kAudioOps,
+	.text = &kTextOps,
 	.category = device::Category::TimeSpace,
 };
 

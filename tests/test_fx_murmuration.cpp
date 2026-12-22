@@ -30,6 +30,7 @@
 #include <cmath>
 #include <cstddef>
 #include <limits>
+#include <string>
 #include <vector>
 
 // MURMURATION — every claim is a value: the laws against restatements written from their descriptions, a gathered
@@ -37,6 +38,7 @@
 // any partition and across a reload, Roost holding the buffer, and the tail reaching exact silence.
 
 namespace mur = feathers::fx::murmuration;
+namespace device = feathers::device;
 
 namespace {
 
@@ -104,19 +106,26 @@ TEST_CASE("height is pitch, distance in depth is delay, and a pitched-up grain r
 	CHECK(mur::pitchRatio(0.0f, 1.0f) == 1.0);
 	CHECK(mur::pitchRatio(0.5f, 0.5f) == doctest::Approx(std::exp2(3.0 / 12.0)));
 	// THE READ-AHEAD: none at unity or below; an octave up starts a whole grain back, so it ends on the newest sample.
-	CHECK(mur::readAheadSeconds(1.0) == 0.0);
-	CHECK(mur::readAheadSeconds(0.5) == 0.0);
-	CHECK(mur::readAheadSeconds(2.0) == doctest::Approx(mur::kGrainSeconds));
+	const double grain = mur::grainSeconds(static_cast<float>(mur::kGrainLog2Default));
+	CHECK(grain == doctest::Approx(0.06).epsilon(1e-6));
+	CHECK(mur::readAheadSeconds(1.0, grain) == 0.0);
+	CHECK(mur::readAheadSeconds(0.5, grain) == 0.0);
+	CHECK(mur::readAheadSeconds(2.0, grain) == doctest::Approx(grain));
+	CHECK(mur::readAheadSeconds(2.0, 0.2) == doctest::Approx(0.2)); // the read-ahead follows the grain's own length
 	// Depth: the centre is no delay; distance from it either way adds up to the full depth at the cube's walls; and a
 	// pitched bird adds its own read-ahead on top.
-	CHECK(mur::delaySeconds(0.0f, 0.0f, 1.0f, 1.0f) == 0.0);
-	CHECK(mur::delaySeconds(0.0f, 1.0f, 1.0f, 0.0f) == doctest::Approx(mur::kMaxDepthSeconds));
-	CHECK(mur::delaySeconds(0.0f, -1.0f, 1.0f, 0.0f) == doctest::Approx(mur::kMaxDepthSeconds));
-	CHECK(mur::delaySeconds(0.0f, -0.5f, 0.5f, 0.0f) == doctest::Approx(0.25 * mur::kMaxDepthSeconds));
-	CHECK(mur::delaySeconds(1.0f, 0.0f, 0.0f, 1.0f) == doctest::Approx(mur::kGrainSeconds));
-	CHECK(mur::delaySeconds(-1.0f, 0.0f, 0.0f, 1.0f) == 0.0);
+	CHECK(mur::delaySeconds(0.0f, 0.0f, 1.0f, 1.0f, grain) == 0.0);
+	CHECK(mur::delaySeconds(0.0f, 1.0f, 1.0f, 0.0f, grain) == doctest::Approx(mur::kMaxDepthSeconds));
+	CHECK(mur::delaySeconds(0.0f, -1.0f, 1.0f, 0.0f, grain) == doctest::Approx(mur::kMaxDepthSeconds));
+	CHECK(mur::delaySeconds(0.0f, -0.5f, 0.5f, 0.0f, grain) == doctest::Approx(0.25 * mur::kMaxDepthSeconds));
+	CHECK(mur::delaySeconds(1.0f, 0.0f, 0.0f, 1.0f, grain) == doctest::Approx(grain));
+	CHECK(mur::delaySeconds(-1.0f, 0.0f, 0.0f, 1.0f, grain) == 0.0);
+	// A TAP is never pitched: depth alone.
+	CHECK(mur::tapDelaySeconds(-0.5f, 1.0f) == doctest::Approx(0.5 * mur::kMaxDepthSeconds));
+	CHECK(mur::tapDelaySeconds(0.0f, 1.0f) == 0.0);
 	// AND THE LONGEST LAG FITS THE BUFFER: an octave-up grain at full depth, or an octave-down one drifting half a grain.
-	const double longest = std::max(mur::delaySeconds(1.0f, 1.0f, 1.0f, 1.0f), mur::delaySeconds(-1.0f, 1.0f, 1.0f, 1.0f) + 0.5 * mur::kGrainSeconds);
+	const double longest = std::max(mur::delaySeconds(1.0f, 1.0f, 1.0f, 1.0f, mur::kMaxGrainSeconds),
+	                                mur::delaySeconds(-1.0f, 1.0f, 1.0f, 1.0f, mur::kMaxGrainSeconds) + 0.5 * mur::kMaxGrainSeconds);
 	CHECK(longest < mur::kBufferSeconds);
 }
 
@@ -129,24 +138,33 @@ TEST_CASE("the regroup knob's bottom means no time at all, and the spring settle
 	CHECK(mur::springFor(0.5) == doctest::Approx(8.0));
 }
 
-TEST_CASE("the birds' grain windows, evenly staggered, sum to exactly half the flock at every sample") {
-	// THE RESTATEMENT: a periodic Hann written out, summed over N copies started L/N apart, for every flock size.
-	for (int birds = mur::kMinBirds; birds <= mur::kMaxBirds; ++birds) {
-		CAPTURE(birds);
-		const int length = mur::grainSamples(kSampleRate, birds);
-		REQUIRE(length % birds == 0);
-		CHECK(std::fabs(static_cast<double>(length) / kSampleRate - mur::kGrainSeconds) < static_cast<double>(birds) / kSampleRate);
-		const int spacing = length / birds;
-		for (int n = 0; n < length; n += 7) {
-			double sum = 0.0;
-			for (int k = 0; k < birds; ++k) {
-				const int phase = (n + k * spacing) % length;
-				sum += 0.5 - 0.5 * std::cos(2.0 * kPi * phase / length);
-				CHECK(mur::grainWindow(phase, length) == doctest::Approx(0.5 - 0.5 * std::cos(2.0 * kPi * phase / length)));
-			}
-			CHECK(sum == doctest::Approx(0.5 * birds).epsilon(1e-9));
+TEST_CASE("the grain envelope: a periodic Hann at the centre, a late swell below it, an early pluck above it") {
+	// THE RESTATEMENT AT THE CENTRE: sin²(πt), the periodic Hann, exactly where the knob rests.
+	for (int n = 0; n < 480; n += 11) {
+		const double t = static_cast<double>(n) / 480.0;
+		CHECK(mur::grainEnvelope(t, 0.5f) == doctest::Approx(std::pow(std::sin(kPi * t), 2.0)).epsilon(1e-6));
+	}
+	for (const float env : { 0.0f, 0.2f, 0.5f, 0.8f, 1.0f }) {
+		CAPTURE(env);
+		// ZERO AT BOTH ENDS, ONE AT THE PEAK, nowhere outside 0..1.
+		CHECK(mur::grainEnvelope(0.0, env) == 0.0f);
+		CHECK(mur::grainEnvelope(1.0, env) == 0.0f);
+		const double p = mur::envelopePeak(env);
+		CHECK(mur::grainEnvelope(p, env) == doctest::Approx(1.0));
+		// CONTINUOUS: no step anywhere along it (sampled finely, neighbours never differ by more than a small slope).
+		float prev = 0.0f;
+		for (int n = 1; n <= 2000; ++n) {
+			const float w = mur::grainEnvelope(static_cast<double>(n) / 2000.0, env);
+			CHECK(w >= 0.0f);
+			CHECK(w <= 1.0f);
+			CHECK(std::fabs(w - prev) < 0.04f);
+			prev = w;
 		}
 	}
+	// THE KNOB MOVES THE PEAK: late for a swell, early for a pluck.
+	CHECK(mur::envelopePeak(0.0f) == doctest::Approx(0.95));
+	CHECK(mur::envelopePeak(0.5f) == doctest::Approx(0.5));
+	CHECK(mur::envelopePeak(1.0f) == doctest::Approx(0.05));
 }
 
 TEST_CASE("the row round-trips every control, and an absent field lands at its declared default") {
@@ -177,10 +195,25 @@ TEST_CASE("the row round-trips every control, and an absent field lands at its d
 
 TEST_CASE("a gathered flock gives back exactly the input, so any Mix of it is the dry signal") {
 	// Cohesion 1, no Fear, and time to gather: every bird ends exactly at the centre (the snap), so every grain reads the
-	// newest sample at unity pitch and pan, and the windows sum to one — whatever Altitude, Wingspan and Depth say.
-	for (const float altitude : { 0.0f, 0.6f }) {
+	// newest sample at unity pitch and pan and the reads are normalised to their windows — whatever Altitude, Wingspan,
+	// Depth, Envelope and Grain Size say; and every tap has glided to lag 0. Both modes.
+	struct Case {
+		int mode;
+		float altitude, envelope, grain;
+	};
+	for (const Case c : { Case { 0, 0.0f, 0.5f, static_cast<float>(mur::kGrainLog2Default) },
+	                      Case { 0, 0.6f, 0.0f, static_cast<float>(mur::kGrainLog2Min) },
+	                      Case { 0, 1.0f, 1.0f, static_cast<float>(mur::kGrainLog2Max) },
+	                      Case { 1, 0.6f, 0.5f, static_cast<float>(mur::kGrainLog2Default) } }) {
+		const float altitude = c.altitude;
+		CAPTURE(c.mode);
 		CAPTURE(altitude);
+		CAPTURE(c.envelope);
+		CAPTURE(c.grain);
 		mur::Settings s = quiet();
+		s.mode = c.mode;
+		s.envelope = c.envelope;
+		s.grainSize = c.grain;
 		s.cohesion = 1.0f;
 		s.altitude = altitude;
 		s.mix = 1.0f;
@@ -203,6 +236,130 @@ TEST_CASE("a gathered flock gives back exactly the input, so any Mix of it is th
 			CHECK(out.left[i] == doctest::Approx(in[i]).epsilon(1e-5).scale(1e-6));
 			CHECK(out.right[i] == doctest::Approx(inR[i]).epsilon(1e-5).scale(1e-6));
 		}
+	}
+}
+
+TEST_CASE("Taps ignores what it hides: Grain Size, Envelope and Altitude change nothing there, and do in Grains") {
+	// THE HONESTY RULE, by value: the card hides these three in Taps, so the render must not read them there. Each is
+	// moved to its far end on the same input; Taps' output is the same bits, Grains' is not.
+	std::vector<float> in = sine(static_cast<size_t>(0.6 * kSampleRate), 210.0, 0.5f, 100);
+	in[12000] = 0.9f;
+	const auto play = [&](int mode, mur::Param moved) {
+		mur::Settings s {};
+		s.mode = mode;
+		s.cohesion = 0.2f;
+		s.fear = 1.0f;
+		s.mix = 1.0f;
+		if (moved == mur::Param::GrainSize) { s.grainSize = static_cast<float>(mur::kGrainLog2Max); }
+		if (moved == mur::Param::Envelope) { s.envelope = 1.0f; }
+		if (moved == mur::Param::Altitude) { s.altitude = 1.0f; }
+		mur::Murmuration e;
+		e.prepare(kSampleRate);
+		e.setTarget(s);
+		return render(e, in, 256, &in).left;
+	};
+	const auto tapsRef = play(1, mur::Param::Enabled);
+	const auto grainsRef = play(0, mur::Param::Enabled);
+	for (const mur::Param moved : { mur::Param::GrainSize, mur::Param::Envelope, mur::Param::Altitude }) {
+		CAPTURE(static_cast<int>(moved));
+		CHECK(play(1, moved) == tapsRef);
+		CHECK(play(0, moved) != grainsRef);
+	}
+}
+
+TEST_CASE("Grain Size is each new grain's length, and a change reaches the next grain of every bird") {
+	mur::Settings s = quiet();
+	mur::Murmuration e;
+	e.prepare(kSampleRate);
+	e.setTarget(s);
+	settle(e, 0.2);
+	for (int k = 0; k < e.birdCount(); ++k) {
+		CHECK(e.grainLengthForTest(k) == static_cast<int>(std::lround(0.06 * kSampleRate)));
+	}
+	s.grainSize = static_cast<float>(std::log2(0.2));
+	e.setTarget(s);
+	settle(e, 0.25); // longer than one old grain: every bird has started a new one
+	for (int k = 0; k < e.birdCount(); ++k) {
+		CHECK(e.grainLengthForTest(k) == static_cast<int>(std::lround(0.2 * kSampleRate)));
+	}
+	// AND IT READS AS A TIME AT THE BOTTOM, NOT "OFF" (a 5 ms grain is a grain).
+	char text[32] {};
+	REQUIRE(mur::kTextOps.format(static_cast<size_t>(mur::Param::GrainSize), mur::kGrainLog2Min, {}, text, sizeof(text)));
+	CHECK(std::string(text).find("off") == std::string::npos);
+	CHECK(std::string(text).find("ms") != std::string::npos);
+}
+
+TEST_CASE("in Taps a bird's read head glides after it: a scatter bends the delay smoothly, never in a step") {
+	mur::Settings s {};
+	s.mode = 1;
+	s.cohesion = 1.0f;
+	s.fear = 1.0f;
+	s.depth = 1.0f;
+	s.regroup = static_cast<float>(std::log2(0.3));
+	mur::Murmuration e;
+	e.prepare(kSampleRate);
+	e.setTarget(s);
+	settle(e, 4.0);
+	REQUIRE(e.tapLagForTest(0) == 0.0);
+	// A click scatters the flock; the taps' lags are then followed sample by sample.
+	std::vector<float> click(1, 0.9f);
+	(void)render(e, click, 1);
+	REQUIRE(e.hitsForTest() == 1);
+	double worstStep = 0.0;
+	double farthest = 0.0;
+	std::vector<double> prev(static_cast<size_t>(e.birdCount()), 0.0);
+	std::vector<float> one(1, 0.0f);
+	for (int i = 0; i < static_cast<int>(0.4 * kSampleRate); ++i) {
+		(void)render(e, one, 1);
+		for (int k = 0; k < e.birdCount(); ++k) {
+			const double lag = e.tapLagForTest(k);
+			worstStep = std::max(worstStep, std::fabs(lag - prev[static_cast<size_t>(k)]));
+			farthest = std::max(farthest, lag);
+			prev[static_cast<size_t>(k)] = lag;
+		}
+	}
+	// THE GLIDE'S BOUND: a one-pole of kTapGlideSeconds moves at most its step times the whole depth range per sample.
+	const double range = mur::kMaxDepthSeconds * kSampleRate;
+	const double bound = (1.0 - std::exp(-1.0 / (mur::kTapGlideSeconds * kSampleRate))) * range;
+	CHECK(worstStep <= bound + 1e-9);
+	CHECK(farthest > 0.1 * range); // and it really moved: the scatter threw the taps back in time
+}
+
+TEST_CASE("the engine publishes the flock for the card: the count, a hit counter, and every bird where it is") {
+	struct Capture {
+		std::vector<float> values;
+		int calls = 0;
+	} cap;
+	device::ReadingsSink sink {};
+	sink.context = &cap;
+	sink.publish = [](void* ctx, const float* v, size_t n) {
+		auto* c = static_cast<Capture*>(ctx);
+		c->values.assign(v, v + n);
+		++c->calls;
+	};
+	mur::Settings s {};
+	s.flock = 9;
+	s.cohesion = 0.1f;
+	s.fear = 1.0f;
+	mur::Murmuration e;
+	e.prepare(kSampleRate);
+	e.setTarget(s);
+	e.setReadingsSink(sink);
+	std::vector<float> in(static_cast<size_t>(0.2 * kSampleRate), 0.0f);
+	in[100] = 0.9f;
+	(void)render(e, in, 256);
+	REQUIRE(cap.values.size() == static_cast<size_t>(mur::Reading::kCount));
+	CHECK(cap.calls == static_cast<int>((in.size() + 255) / 256)); // once a block
+	CHECK(cap.values[static_cast<size_t>(mur::Reading::Birds)] == 9.0f);
+	CHECK(cap.values[static_cast<size_t>(mur::Reading::HitSeq)] == 1.0f);
+	for (int k = 0; k < 9; ++k) {
+		for (size_t a = 0; a < 3; ++a) {
+			CHECK(cap.values[mur::birdReading(static_cast<size_t>(k), a)] == e.birdsForTest()[static_cast<size_t>(k)].pos[a]);
+		}
+	}
+	// THE BIRDS PAST THE FLOCK publish nothing: a card cannot draw a bird that is not flying.
+	for (size_t k = 9; k < static_cast<size_t>(mur::kMaxBirds); ++k) {
+		CHECK(cap.values[mur::birdReading(k, 0)] == 0.0f);
 	}
 }
 

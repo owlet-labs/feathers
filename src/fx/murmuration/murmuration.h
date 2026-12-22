@@ -30,7 +30,7 @@
 
 namespace feathers::fx::murmuration {
 
-/// ONE MURMURATION: the buffer, the flock and its grains, and the predator. What the numbers MEAN is
+/// ONE MURMURATION: the buffer, the flock and its grains or taps, and the predator. What the numbers MEAN is
 /// `murmuration_types.h`, each piece a pure function; this is the render around them.
 ///
 /// THE RENDER IS ONE SAMPLE AT A TIME and the flock moves on a fixed grid of kTickSamples counted from the last
@@ -45,14 +45,17 @@ public:
 	/// seeded starting places and still, the detector at rest, the tick grid at zero.
 	void reset() noexcept;
 
-	/// THE ROW ARRIVES. A new Seed re-seeds the flock at once (it is a different flock); a new Flock size re-spaces
-	/// every bird's grains. Everything else is read as it is played.
+	/// THE ROW ARRIVES. A new Seed re-seeds the flock at once (it is a different flock); a new Flock size or Mode lays
+	/// the birds' grains or taps out again at the next sample. Everything else is read as it is played.
 	void setTarget(const Settings& settings) noexcept;
 	[[nodiscard]] const Settings& target() const noexcept { return target_; }
 
 	void processStereo(float* left, float* right, int frames) noexcept;
 	/// THE STEREO ROAD'S LEFT CHANNEL — the house contract (CLAUDE.md).
 	void processMono(float* mono, int frames) noexcept;
+
+	/// WHERE THE FLOCK IS PUBLISHED once a block (`Reading`), for the card's picture. A null `publish` publishes nothing.
+	void setReadingsSink(const device::ReadingsSink& sink) noexcept { sink_ = sink; }
 
 	struct Bird {
 		std::array<float, 3> pos {}; ///< across (pan), height (pitch), depth (delay), each -1..1
@@ -67,17 +70,29 @@ public:
 	[[nodiscard]] int birdCount() const noexcept { return birdCount_; }
 	/// HOW MANY HITS THE PREDATOR HAS DETECTED since the last reset.
 	[[nodiscard]] uint64_t hitsForTest() const noexcept { return hits_; }
-	[[nodiscard]] int grainLengthForTest() const noexcept { return grainLength_; }
+	/// THE LENGTH OF BIRD k's CURRENT GRAIN, in samples.
+	[[nodiscard]] int grainLengthForTest(int bird) const noexcept { return grains_[static_cast<size_t>(bird)].length; }
+	/// BIRD k's TAP: where its read head is (samples behind the newest), and its pan.
+	[[nodiscard]] double tapLagForTest(int bird) const noexcept { return taps_[static_cast<size_t>(bird)].lag; }
 
 private:
-	/// ONE BIRD'S CURRENT GRAIN: where its read head started (in samples behind the write head), how fast it reads,
-	/// its pan, and how far through its window it is.
+	/// ONE BIRD'S CURRENT GRAIN: where its read head started (in samples behind the newest sample), how fast it reads,
+	/// its pan, its length, and how far through it is.
 	struct Grain {
 		double startLag = 0.0;
 		double ratio = 1.0;
 		float gainL = 1.0f;
 		float gainR = 1.0f;
+		int length = 1;
 		int phase = 0;
+	};
+	/// ONE BIRD'S TAP (Taps): a read head and a pan that glide toward where the bird is. IN DOUBLE: a float one-pole
+	/// with a 20 ms step stalls ~6e-5 short of its target (the step falls under half an ulp), which left a gathered
+	/// flock's taps at 0.99998 rather than unity.
+	struct Tap {
+		double lag = 0.0;
+		double gainL = 1.0;
+		double gainR = 1.0;
 	};
 
 	void processFrames(float* left, float* right, int frames, bool mono) noexcept;
@@ -86,6 +101,7 @@ private:
 	void startGrain(int bird) noexcept;
 	void tick() noexcept;
 	void scatter() noexcept;
+	void publish() noexcept;
 	[[nodiscard]] float readAt(const std::vector<float>& buf, double lag) const noexcept;
 	[[nodiscard]] float nextUniform() noexcept; ///< -1..1
 
@@ -98,10 +114,12 @@ private:
 
 	std::array<Bird, kMaxBirds> birds_ {};
 	std::array<Grain, kMaxBirds> grains_ {};
+	std::array<Tap, kMaxBirds> taps_ {};
 	int birdCount_ = 16;
-	bool respacePending_ = true; ///< lay the grains out at the next processed sample (see processFrames)
-	int grainLength_ = 1;
-	uint64_t sampleCount_ = 0; ///< samples since reset: the grain schedule and the tick grid are read off it
+	bool tapsMode_ = false;
+	bool respacePending_ = true; ///< lay the grains or taps out at the next processed sample (see processFrames)
+	uint64_t sampleCount_ = 0;   ///< samples since reset: the tick grid is read off it
+	double tapGlide_ = 1.0;
 
 	/// THE PREDATOR'S STATE: a fast and a slow follower of max(|L|,|R|), whether it is armed, and how long since
 	/// its last hit.
@@ -117,6 +135,7 @@ private:
 
 	uint32_t rng_ = 1;
 	dyn::LinearRamp mix_;
+	device::ReadingsSink sink_ {};
 };
 
 } // namespace feathers::fx::murmuration

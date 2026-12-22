@@ -21,13 +21,17 @@
 
 #include "fx/murmuration/murmuration.h"
 
+#include "device/format_value.h"
+
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <new>
+#include <string>
 
 // THE MURMURATION'S RENDER — per sample: the predator listens, the input goes into the buffer (unless Roost holds
-// it), every bird's grain reads the buffer at its own lag, pitch and pan, and the windows' sum is mixed with the
-// dry. Every kTickSamples the flock moves. See `murmuration_types.h` for what each control means.
+// it), every bird reads the buffer — a grain at its own lag, pitch, pan and envelope, or a tap gliding after it — and
+// the reads, normalised, are mixed with the dry. Every kTickSamples the flock moves. See `murmuration_types.h`.
 
 namespace feathers::fx::murmuration {
 
@@ -50,9 +54,9 @@ namespace {
 
 void Murmuration::prepare(double sampleRate) {
 	sampleRate_ = sampleRate > 0.0 ? sampleRate : 48000.0;
-	// **THE ONE ALLOCATION, SIZED FROM A CONSTANT.** The longest lag any grain can ask for is an octave-up grain's
-	// read-ahead plus the full depth, or the full depth plus the half grain an octave-down one drifts back; kBufferSeconds
-	// covers both.
+	// **THE ONE ALLOCATION, SIZED FROM A CONSTANT.** The longest lag any grain can ask for is the longest octave-up
+	// grain's read-ahead plus the full depth, or the full depth plus the half grain an octave-down one drifts back;
+	// kBufferSeconds covers both.
 	const auto frames = static_cast<size_t>(std::ceil(kBufferSeconds * sampleRate_)) + 4u;
 	bufL_.assign(frames, 0.0f);
 	bufR_.assign(frames, 0.0f);
@@ -60,6 +64,7 @@ void Murmuration::prepare(double sampleRate) {
 	fastDown_ = stepFor(0.020, sampleRate_);
 	slowStep_ = stepFor(kOnsetSlowSeconds, sampleRate_);
 	minHitSamples_ = static_cast<uint64_t>(std::max(1L, std::lround(kMinHitSeconds * sampleRate_)));
+	tapGlide_ = 1.0 - std::exp(-1.0 / std::max(1.0, kTapGlideSeconds * sampleRate_));
 	mix_.prepare(sampleRate_);
 	reset();
 }
@@ -82,11 +87,12 @@ void Murmuration::reset() noexcept {
 void Murmuration::setTarget(const Settings& settings) noexcept {
 	const bool newSeed = settings.seed != target_.seed;
 	const bool newFlock = settings.flock != target_.flock;
+	const bool newMode = settings.mode != target_.mode;
 	target_ = settings;
 	if (newSeed) {
 		seedFlock(); // a different seed IS a different flock: it starts again from its own places
 	}
-	if (newFlock || newSeed) {
+	if (newFlock || newSeed || newMode) {
 		respacePending_ = true;
 	}
 }
@@ -115,20 +121,22 @@ void Murmuration::seedFlock() noexcept {
 
 void Murmuration::respace() noexcept {
 	birdCount_ = std::clamp(target_.flock, kMinBirds, kMaxBirds);
-	grainLength_ = grainSamples(sampleRate_, birdCount_);
-	// THE GRAINS' PHASES ARE READ OFF THE SAMPLE COUNT, so bird k is always k·length/count into its grain: the starts
-	// stay evenly spaced and the windows keep summing to a constant. Each bird's current grain is taken up mid-way at
-	// the phase the schedule says, with the bird's present mapping.
-	const int spacing = grainLength_ / birdCount_;
+	tapsMode_ = target_.mode == static_cast<int>(Mode::Taps);
+	// GRAINS: bird k is k/count of the way through its first grain, so the starts are evenly spread; each grain after
+	// that begins when the bird's last one ends, at the Grain Size of that moment. The read head is where it would be
+	// had the grain started on time: the start lag less what the pitch has already advanced it.
 	for (int k = 0; k < birdCount_; ++k) {
-		const auto offset = static_cast<uint64_t>(k) * static_cast<uint64_t>(spacing);
-		const int phase = static_cast<int>((sampleCount_ + offset) % static_cast<uint64_t>(grainLength_));
 		startGrain(k);
-		grains_[static_cast<size_t>(k)].phase = phase;
-		// The read head is where it would be had the grain started on time: the start lag less what the pitch has
-		// already advanced it.
 		Grain& g = grains_[static_cast<size_t>(k)];
-		g.startLag += (g.ratio - 1.0) * static_cast<double>(phase);
+		g.phase = static_cast<int>(static_cast<long>(g.length) * k / birdCount_);
+		g.startLag += (g.ratio - 1.0) * static_cast<double>(g.phase);
+		// TAPS start where their birds are: no glide in from somewhere else.
+		Tap& t = taps_[static_cast<size_t>(k)];
+		const Bird& b = birds_[static_cast<size_t>(k)];
+		t.lag = tapDelaySeconds(b.pos[2], target_.depth) * sampleRate_;
+		const PanGains pan = panGains(b.pos[0], target_.wingspan);
+		t.gainL = pan.left;
+		t.gainR = pan.right;
 	}
 }
 
@@ -139,9 +147,11 @@ void Murmuration::startGrain(int bird) noexcept {
 	g.gainL = pan.left;
 	g.gainR = pan.right;
 	g.ratio = pitchRatio(b.pos[1], target_.altitude);
+	const double seconds = grainSeconds(target_.grainSize);
+	g.length = std::max(2, static_cast<int>(std::lround(seconds * sampleRate_)));
 	// THE LAG IS A WHOLE NUMBER OF SAMPLES: at the centre (ratio 1, lag 0) every read lands on the newest sample exactly,
 	// which is what makes a gathered flock the input itself.
-	g.startLag = std::round(delaySeconds(b.pos[1], b.pos[2], target_.depth, target_.altitude) * sampleRate_);
+	g.startLag = std::round(delaySeconds(b.pos[1], b.pos[2], target_.depth, target_.altitude, seconds) * sampleRate_);
 	g.phase = 0;
 }
 
@@ -304,8 +314,6 @@ void Murmuration::processFrames(float* left, float* right, int frames, bool mono
 	}
 	mix_.set(target_.mix);
 	const bool roost = target_.roost;
-	const double norm = 2.0 / static_cast<double>(birdCount_);
-	const int spacing = grainLength_ / birdCount_;
 	for (int i = 0; i < frames; ++i) {
 		float xl = left[i];
 		float xr = mono ? xl : right[i];
@@ -345,31 +353,84 @@ void Murmuration::processFrames(float* left, float* right, int frames, bool mono
 			}
 		}
 
-		// THE GRAINS. Bird k's grain restarts when the schedule comes round to it; its read head moves back toward the
-		// write head at (ratio - 1) samples per sample.
 		double wetL = 0.0;
 		double wetR = 0.0;
-		for (int k = 0; k < birdCount_; ++k) {
-			Grain& g = grains_[static_cast<size_t>(k)];
-			const auto offset = static_cast<uint64_t>(k) * static_cast<uint64_t>(spacing);
-			if ((sampleCount_ + offset) % static_cast<uint64_t>(grainLength_) == 0) {
-				startGrain(k);
+		if (tapsMode_) {
+			// THE TAPS: each read head and pan glide toward where its bird is — the glide is the Doppler bend — and the
+			// reads are averaged. A tap that has arrived (within a billionth of a sample, of unity) is put exactly there,
+			// so a gathered flock reads the newest sample exactly.
+			for (int k = 0; k < birdCount_; ++k) {
+				Tap& t = taps_[static_cast<size_t>(k)];
+				const Bird& b = birds_[static_cast<size_t>(k)];
+				const double lagTarget = tapDelaySeconds(b.pos[2], target_.depth) * sampleRate_;
+				const PanGains pan = panGains(b.pos[0], target_.wingspan);
+				t.lag += (lagTarget - t.lag) * tapGlide_;
+				t.gainL += (pan.left - t.gainL) * tapGlide_;
+				t.gainR += (pan.right - t.gainR) * tapGlide_;
+				if (std::fabs(t.lag - lagTarget) < 1.0e-9) {
+					t.lag = lagTarget;
+				}
+				if (std::fabs(t.gainL - pan.left) < 1.0e-9) {
+					t.gainL = pan.left;
+				}
+				if (std::fabs(t.gainR - pan.right) < 1.0e-9) {
+					t.gainR = pan.right;
+				}
+				wetL += t.gainL * readAt(bufL_, t.lag);
+				if (!mono) {
+					wetR += t.gainR * readAt(bufR_, t.lag);
+				}
 			}
-			const double lag = g.startLag - (g.ratio - 1.0) * static_cast<double>(g.phase);
-			const double w = grainWindow(g.phase, grainLength_);
-			wetL += w * g.gainL * readAt(bufL_, lag);
-			if (!mono) {
-				wetR += w * g.gainR * readAt(bufR_, lag);
+			wetL /= static_cast<double>(birdCount_);
+			wetR /= static_cast<double>(birdCount_);
+		}
+		else {
+			// THE GRAINS. A bird's next grain starts when its last one ends; its read head moves toward the newest sample
+			// at (ratio - 1) samples per sample. The sum is NORMALISED BY THE WINDOWS' OWN SUM, so any Envelope and any
+			// Grain Size keep the cloud at the level of what it reads — and a moment where every window is near zero
+			// (never, with the starts spread, but a guard costs nothing) fades rather than divides by nothing.
+			double windows = 0.0;
+			for (int k = 0; k < birdCount_; ++k) {
+				Grain& g = grains_[static_cast<size_t>(k)];
+				if (g.phase >= g.length) {
+					startGrain(k);
+				}
+				const double lag = g.startLag - (g.ratio - 1.0) * static_cast<double>(g.phase);
+				const double w = grainEnvelope(static_cast<double>(g.phase) / static_cast<double>(g.length), target_.envelope);
+				windows += w;
+				wetL += w * g.gainL * readAt(bufL_, lag);
+				if (!mono) {
+					wetR += w * g.gainR * readAt(bufR_, lag);
+				}
+				++g.phase;
 			}
-			++g.phase;
+			const double norm = 1.0 / std::max(windows, kMinWindowSum);
+			wetL *= norm;
+			wetR *= norm;
 		}
 		const float m = mix_.next();
-		left[i] = static_cast<float>((1.0 - m) * xl + m * wetL * norm);
+		left[i] = static_cast<float>((1.0 - m) * xl + m * wetL);
 		if (!mono) {
-			right[i] = static_cast<float>((1.0 - m) * xr + m * wetR * norm);
+			right[i] = static_cast<float>((1.0 - m) * xr + m * wetR);
 		}
 		++sampleCount_;
 	}
+	publish();
+}
+
+void Murmuration::publish() noexcept {
+	if (sink_.publish == nullptr) {
+		return;
+	}
+	std::array<float, static_cast<size_t>(Reading::kCount)> v {};
+	v[static_cast<size_t>(Reading::Birds)] = static_cast<float>(birdCount_);
+	v[static_cast<size_t>(Reading::HitSeq)] = static_cast<float>(hits_ % 65536u);
+	for (int k = 0; k < birdCount_; ++k) {
+		for (size_t a = 0; a < 3; ++a) {
+			v[birdReading(static_cast<size_t>(k), a)] = birds_[static_cast<size_t>(k)].pos[a];
+		}
+	}
+	sink_.publish(sink_.context, v.data(), v.size());
 }
 
 void Murmuration::processStereo(float* left, float* right, int frames) noexcept {
@@ -425,6 +486,27 @@ const device::AudioOps kAudioOps {
 		    asMurmuration(storage)->engine.processStereo(left, right, frames);
 	    },
 	.processMono = [](void* storage, float* mono, int frames) { asMurmuration(storage)->engine.processMono(mono, frames); },
+	.setReadingsSink = [](void* storage, device::ReadingsSink sink) { asMurmuration(storage)->engine.setReadingsSink(sink); },
 };
+
+namespace {
+
+bool formatText(size_t control, double value, const device::TextView&, char* out, size_t size) {
+	if (out == nullptr || size == 0) {
+		return false;
+	}
+	if (static_cast<Param>(control) == Param::GrainSize) {
+		// A TIME ALL THE WAY DOWN: the LogSeconds convention would print the bottom "off", and a 5 ms grain is a grain.
+		// NO HEAP: the longest reading ("250ms") sits inside the string's small buffer.
+		const std::string text = device::printSeconds(std::exp2(value));
+		std::snprintf(out, size, "%s", text.c_str());
+		return true;
+	}
+	return false;
+}
+
+} // namespace
+
+const device::TextOps kTextOps { .format = &formatText };
 
 } // namespace feathers::fx::murmuration

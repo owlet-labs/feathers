@@ -34,6 +34,7 @@
 #include "plugin/ui/param_control.h"
 
 #include <algorithm>
+#include <atomic>
 #include <bit>
 #include <string>
 #include <cmath>
@@ -973,6 +974,36 @@ TEST_CASE("scenes gesture: a drag's writes all go where its first step decided, 
 	CHECK(lines[0].find("control=fmsrc_level") != std::string::npos);
 	CHECK(lines[0].find("sound=2 ") != std::string::npos);
 	CHECK(lines[0].find("to=offset why=ok seat=") != std::string::npos);
+}
+
+TEST_CASE("scenes gesture: the log road is looked up when a line is written: a plugin that is gone is never called, and a later one logs to itself alone") {
+	namespace fsrc = feathers::fx::fmsource;
+	std::atomic<int> goneCalls { 0 };
+	{
+		SceneStand gone;
+		rack::setSceneLog(&gone.bridge, [&goneCalls](const std::string&) { ++goneCalls; });
+		// the first plugin goes with its registration removed, as the plugin's destructor does
+		rack::setSceneLog(&gone.bridge, {});
+	}
+	SceneStand s;
+	std::vector<std::string> lines;
+	rack::setSceneLog(&s.bridge, [&](const std::string& line) { lines.push_back(line); });
+	struct Unset {
+		const void* host;
+		~Unset() { rack::setSceneLog(host, {}); }
+	} unset { &s.bridge };
+	ui::DeviceControl knob(*s.lane, s.source, fsrc::kDescriptor, fmSourceKey("fmsrc_level"));
+	s.params.setBase(static_cast<clap_id>(ParamId::Path), 0.0);
+	s.blocks(40);
+	s.bridge.setSoundEditTarget(1);
+	knob.beginGesture();
+	knob.setValue(0.3);
+	knob.endGesture();
+	CHECK(lines.size() == 1);
+	CHECK(goneCalls.load() == 0);
+	// A HOST THAT NEVER REGISTERED (or whose plugin is gone) logs nowhere, and nothing throws.
+	rack::sayScene(&unset, "nobody");
+	CHECK(lines.size() == 1);
 }
 
 TEST_CASE("scenes gesture: with one sound held a drag writes the base and its line says why; a solo of two held sounds does not; a one-shot write needs no gesture") {

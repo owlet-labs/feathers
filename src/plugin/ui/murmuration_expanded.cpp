@@ -21,6 +21,7 @@
 
 #include "plugin/ui/murmuration_expanded.h"
 
+#include "plugin/ui/generic_card.h"
 #include "plugin/ui/plot_grid.h"
 #include "plugin/ui/theme.h"
 
@@ -48,14 +49,22 @@ MurmurationExpanded::MurmurationExpanded(backplane::DeviceHost& host, WidgetRegi
 	regroup_ = std::make_unique<ValueBox>(control(mur::Param::Regroup), "Regroup");
 	seed_ = std::make_unique<ValueBox>(control(mur::Param::Seed), "Seed");
 	depth_ = knob(mur::Param::Depth, "Depth");
+	distance_ = knob(mur::Param::Distance, "Distance");
 	grain_ = std::make_unique<ValueBox>(control(mur::Param::GrainSize), "Grain Size");
 	envelope_ = knob(mur::Param::Envelope, "Envelope");
 	roost_ = std::make_unique<SwitchChip>(control(mur::Param::Roost), "Roost");
 	linger_ = knob(mur::Param::Linger, "Linger");
+	arp_ = std::make_unique<ZoneCoordCell>(control(mur::Param::Arp), "Arp",
+	                                       GenericCard::zoneNamesFor(mur::kParamDescs[static_cast<size_t>(mur::Param::Arp)]),
+	                                       ZoneSelect::kCoordinatePerLap);
+	arp_->setFaceDiameter(kKnobDiameter);
+	sync_ = std::make_unique<ValueBox>(control(mur::Param::Sync), "Sync");
+	rate_ = knob(mur::Param::Rate, "Rate");
 	mix_ = knob(mur::Param::Mix, "Mix");
 	for (visage::Frame* f : std::initializer_list<visage::Frame*> { mode_.get(), view_.get(), flock_.get(), cohesion_.get(),
-	                                                                regroup_.get(), seed_.get(), depth_.get(), grain_.get(),
-	                                                                envelope_.get(), roost_.get(), linger_.get(), mix_.get() }) {
+	                                                                regroup_.get(), seed_.get(), depth_.get(), distance_.get(), grain_.get(),
+	                                                                envelope_.get(), roost_.get(), linger_.get(), arp_.get(), sync_.get(), rate_.get(),
+	                                                                mix_.get() }) {
 		addChild(f);
 	}
 }
@@ -77,7 +86,7 @@ bool MurmurationExpanded::isLive(mur::Param p) const {
 }
 
 void MurmurationExpanded::modulationBound(ModState* mod, EditHistory* history) {
-	for (Knob* k : { cohesion_.get(), depth_.get(), envelope_.get(), linger_.get(), mix_.get() }) {
+	for (Knob* k : { cohesion_.get(), depth_.get(), distance_.get(), envelope_.get(), linger_.get(), rate_.get(), mix_.get() }) {
 		k->setModulation(mod, history);
 	}
 	for (size_t i = 0; i < static_cast<size_t>(mur::Param::kCount); ++i) {
@@ -86,7 +95,7 @@ void MurmurationExpanded::modulationBound(ModState* mod, EditHistory* history) {
 }
 
 visage::Point MurmurationExpanded::minimumSize() const {
-	const float h = kPad + kSwitchHeight + kRowGap + kPictureHeight + kRowGap + kLabelHeight + kCellHeight + kRowGap +
+	const float h = kPad + kSwitchHeight + kRowGap + kPictureHeight + kRowGap + 2.0f * (kLabelHeight + kCellHeight + kRowGap) +
 	                kCellHeight + kPad;
 	return { kPad * 2.0f + kContentWidth, h };
 }
@@ -104,6 +113,7 @@ void MurmurationExpanded::resized() { layOut(); }
 
 void MurmurationExpanded::layOut() {
 	laidOutMode_ = static_cast<int>(std::lround(host_.fieldAt(device_, static_cast<size_t>(mur::Param::Mode))));
+	laidOutSync_ = static_cast<int>(std::lround(host_.fieldAt(device_, static_cast<size_t>(mur::Param::Sync))));
 	grainsShown_ = isLive(mur::Param::GrainSize);
 	const float left = kPad;
 	const float width = std::max(kContentWidth, visage::Frame::width() - 2.0f * kPad);
@@ -112,13 +122,13 @@ void MurmurationExpanded::layOut() {
 	y += kSwitchHeight + kRowGap;
 
 	// THE HERO, as wide as the window and as tall as the rows below leave it.
-	const float below = kRowGap + kLabelHeight + kCellHeight + kRowGap + kCellHeight + kPad;
+	const float below = kRowGap + 2.0f * (kLabelHeight + kCellHeight + kRowGap) + kCellHeight + kPad;
 	const float pictureHeight = std::max(kPictureHeight, height() - y - below);
 	view_->setBounds(left, y, width, pictureHeight);
 	view_->setAltitudeLive(isLive(mur::Param::Altitude));
 	y += pictureHeight + kRowGap;
 
-	// THE GROUPS, labelled: Flock, Where it plays, Grains (the last hidden in Taps).
+	// THE GROUPS, labelled: Flock, Space, Grains (the last hidden in Taps).
 	groupsY_ = y;
 	y += kLabelHeight;
 	const float boxY = y + (kCellHeight - ValueBox::kHeight) * 0.5f;
@@ -129,22 +139,35 @@ void MurmurationExpanded::layOut() {
 	seed_->setBounds(x + 3.0f * kCell, boxY, kCell - 6.0f, ValueBox::kHeight);
 	x += 4.0f * kCell + kGroupGap;
 	depth_->setBounds(x, y, kCell, kCellHeight);
-	x += kCell + kGroupGap;
+	distance_->setBounds(x + kCell, y, kCell, kCellHeight);
+	x += 2.0f * kCell + kGroupGap;
 	grain_->setBounds(x, boxY, kCell - 6.0f, ValueBox::kHeight);
 	envelope_->setBounds(x + kCell, y, kCell, kCellHeight);
 	grain_->setVisible(grainsShown_);
 	envelope_->setVisible(grainsShown_);
 	y += kCellHeight + kRowGap;
 
-	// THE MASTER STRIP: Roost on the left; Linger, then Mix — the one reached for most — last.
+	// THE LINGER GROUP: how long the cloud lives on, what each pass round the loop does to its pitch, and the pass's
+	// length — Sync's division, or Rate in Free (hidden otherwise).
+	lingerY_ = y;
+	y += kLabelHeight;
+	const float lingerBoxY = y + (kCellHeight - ValueBox::kHeight) * 0.5f;
+	linger_->setBounds(left, y, kCell, kCellHeight);
+	arp_->setBounds(left + kCell, y, kCell, kCellHeight);
+	sync_->setBounds(left + 2.0f * kCell, lingerBoxY, kCell - 6.0f, ValueBox::kHeight);
+	rate_->setBounds(left + 3.0f * kCell, y, kCell, kCellHeight);
+	rate_->setVisible(isLive(mur::Param::Rate));
+	y += kCellHeight + kRowGap;
+
+	// THE MASTER STRIP: Roost on the left; Mix — the one reached for most — last.
 	stripY_ = y - 0.5f * kRowGap;
 	roost_->setBounds(left, y + (kCellHeight - SwitchChip::kHeight) * 0.5f, kChipWidth, SwitchChip::kHeight);
 	mix_->setBounds(left + width - kCell, y, kCell, kCellHeight);
-	linger_->setBounds(left + width - 2.0f * kCell, y, kCell, kCellHeight);
 }
 
 bool MurmurationExpanded::updateContent() {
-	if (static_cast<int>(std::lround(host_.fieldAt(device_, static_cast<size_t>(mur::Param::Mode)))) != laidOutMode_) {
+	if (static_cast<int>(std::lround(host_.fieldAt(device_, static_cast<size_t>(mur::Param::Mode)))) != laidOutMode_ ||
+	    static_cast<int>(std::lround(host_.fieldAt(device_, static_cast<size_t>(mur::Param::Sync)))) != laidOutSync_) {
 		layOut();
 		redraw();
 	}
@@ -166,11 +189,12 @@ void MurmurationExpanded::draw(visage::Canvas& canvas) {
 	float x = kPad;
 	canvas.text("FLOCK", label, visage::Font::kLeft, x, groupsY_, 4.0f * kCell, kLabelHeight);
 	x += 4.0f * kCell + kGroupGap;
-	canvas.text("WHERE IT PLAYS", label, visage::Font::kLeft, x, groupsY_, kCell + kGroupGap, kLabelHeight);
-	x += kCell + kGroupGap;
+	canvas.text("SPACE", label, visage::Font::kLeft, x, groupsY_, 2.0f * kCell, kLabelHeight);
+	x += 2.0f * kCell + kGroupGap;
 	if (grainsShown_) {
 		canvas.text("GRAINS", label, visage::Font::kLeft, x, groupsY_, 2.0f * kCell, kLabelHeight);
 	}
+	canvas.text("LINGER", label, visage::Font::kLeft, kPad, lingerY_, 4.0f * kCell, kLabelHeight);
 	canvas.setColor(withAlpha(kLine, plot::kCoarseAlpha));
 	canvas.segment(kPad, stripY_, width() - kPad, stripY_, plot::kLineWidth, true);
 }
@@ -186,10 +210,14 @@ visage::Frame* MurmurationExpanded::widgetForTest(mur::Param p) const {
 	case mur::Param::Regroup: return regroup_.get();
 	case mur::Param::Seed: return seed_.get();
 	case mur::Param::Depth: return depth_.get();
+	case mur::Param::Distance: return distance_.get();
 	case mur::Param::GrainSize: return grain_.get();
 	case mur::Param::Envelope: return envelope_.get();
 	case mur::Param::Roost: return roost_.get();
 	case mur::Param::Linger: return linger_.get();
+	case mur::Param::Arp: return arp_.get();
+	case mur::Param::Sync: return sync_.get();
+	case mur::Param::Rate: return rate_.get();
 	case mur::Param::Mix: return mix_.get();
 	default: return nullptr;
 	}

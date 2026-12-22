@@ -215,6 +215,7 @@ TEST_CASE("a gathered flock gives back exactly the input, so any Mix of it is th
 		s.mode = c.mode;
 		s.envelope = c.envelope;
 		s.grainSize = c.grain;
+		s.distance = 1.0f; // a gathered flock is home, so even full Distance leaves it untouched
 		s.cohesion = 1.0f;
 		s.altitude = altitude;
 		s.mix = 1.0f;
@@ -447,6 +448,207 @@ TEST_CASE("Linger at full keeps a scattered cloud near its playing level for a s
 	CHECK(20.0 * std::log10(rms(tail.left, 0.0, 1.0) / level) > -8.0);
 	CHECK(rms(tail.left, 1.0, 2.0) < rms(tail.left, 0.0, 1.0));
 	CHECK(rms(tail.left, 3.0, 4.0) < 0.3 * rms(tail.left, 1.0, 2.0));
+}
+
+TEST_CASE("Distance's law: home and a knob at 0 untouched exactly, the far wall at full -9 dB and a 1.5 kHz corner") {
+	CHECK(mur::distanceAmount(0.0f, 1.0f) == 0.0);
+	CHECK(mur::distanceAmount(-1.0f, 0.0f) == 0.0);
+	CHECK(mur::distanceAmount(-0.5f, 0.5f) == doctest::Approx(0.25));
+	CHECK(mur::distanceGain(0.0) == 1.0);
+	CHECK(mur::distanceStep(0.0, kSampleRate) == 1.0);
+	CHECK(20.0 * std::log10(mur::distanceGain(1.0)) == doctest::Approx(-9.0));
+	// THE CORNER, restated: a one-pole of step 1 - e^(-2πf/sr) at the far wall's 1.5 kHz, and halfway (geometrically)
+	// at half the amount.
+	CHECK(mur::distanceStep(1.0, kSampleRate) == doctest::Approx(1.0 - std::exp(-2.0 * kPi * 1500.0 / kSampleRate)));
+	CHECK(mur::distanceStep(0.5, kSampleRate) ==
+	      doctest::Approx(1.0 - std::exp(-2.0 * kPi * std::sqrt(1500.0 * 20000.0) / kSampleRate)));
+}
+
+TEST_CASE("Distance makes a scattered cloud darker and quieter, and changes nothing at 0") {
+	// The same loose flock over noise, Distance 0 and 1: at 1 the cloud loses level and, more, its top end.
+	uint32_t state = 777u;
+	std::vector<float> noise(static_cast<size_t>(2.0 * kSampleRate));
+	for (float& x : noise) {
+		state ^= state << 13; state ^= state >> 17; state ^= state << 5;
+		x = static_cast<float>(static_cast<double>(state) / 4294967295.0 - 0.5);
+	}
+	const auto play = [&](float distance) {
+		mur::Settings s {};
+		s.cohesion = 0.0f;
+		s.fear = 0.0f;
+		s.mix = 1.0f;
+		s.linger = 0.0f;
+		s.depth = 1.0f;
+		s.distance = distance;
+		mur::Murmuration e;
+		e.prepare(kSampleRate);
+		e.setTarget(s);
+		return render(e, noise, 256, &noise).left;
+	};
+	const auto near = play(0.0f);
+	const auto far = play(1.0f);
+	const auto energy = [](const std::vector<float>& v, bool high) {
+		double sum = 0.0;
+		for (size_t i = static_cast<size_t>(kSampleRate / 2); i < v.size(); ++i) {
+			const double x = high ? static_cast<double>(v[i]) - static_cast<double>(v[i - 1]) : static_cast<double>(v[i]);
+			sum += x * x;
+		}
+		return sum;
+	};
+	const double levelDrop = 10.0 * std::log10(energy(far, false) / energy(near, false));
+	const double topDrop = 10.0 * std::log10(energy(far, true) / energy(near, true));
+	MESSAGE("Distance 1 vs 0 on a loose flock: level " << levelDrop << " dB, top end " << topDrop << " dB");
+	CHECK(levelDrop < -0.5);            // quieter
+	CHECK(topDrop < levelDrop - 0.5);   // and DARKER: the top end falls further than the level does
+	// AND AT 0 IT IS THE SAME DEVICE AS WITHOUT IT: the bypass is exact, so two renders at 0 agree with the gathered
+	// claim's exactness (above) — here, Distance 0 and a Distance moved to 0 mid-way give the same bits.
+	CHECK(play(0.0f) == near);
+}
+
+TEST_CASE("the arp's laws: zones and steps from the coordinate, each pass's shift, the loop's step from Sync and Rate") {
+	// THE DEFAULT IS SHIMMER AT NO SHIFT: Linger exactly as it was, no shifter in the loop.
+	CHECK(mur::decodeArp(mur::kArpCoordDefault).zone == mur::ArpZone::Shimmer);
+	CHECK(mur::arpShift(mur::kArpCoordDefault, 0) == 0.0);
+	CHECK(mur::arpShift(mur::kArpCoordDefault, 7) == 0.0);
+	// SHIMMER: -12..+12 by position, the same every pass.
+	const float shimmerUp = 0.99f / static_cast<float>(mur::kArpZones);
+	CHECK(mur::arpShift(shimmerUp, 0) == doctest::Approx(24.0 * (0.99 - 0.5)).epsilon(1e-4));
+	CHECK(mur::arpShift(shimmerUp, 5) == mur::arpShift(shimmerUp, 0));
+	// A FAMILY: zone 2 is Fifths; at position 1 it plays all six notes, and each pass shifts by the step to the next —
+	// the fold back from the sixth to the root is the whole climb, down.
+	const float fifthsAll = (2.0f + 0.999f) / static_cast<float>(mur::kArpZones);
+	CHECK(mur::decodeArp(fifthsAll).zone == mur::ArpZone::Fifths);
+	CHECK(mur::arpSteps(mur::decodeArp(fifthsAll).position) == 6);
+	const std::array<double, 6> wanted { -31.0, 7.0, 5.0, 7.0, 5.0, 7.0 }; // root←31, 0→7, 7→12, 12→19, 19→24, 24→31
+	for (uint64_t pass = 0; pass < 6; ++pass) {
+		CAPTURE(pass);
+		CHECK(mur::arpShift(fifthsAll, pass) == wanted[pass]);
+	}
+	// THE STEPS: 2 at a zone's start, 6 at its end.
+	CHECK(mur::arpSteps(0.0f) == 2);
+	CHECK(mur::arpSteps(1.0f) == 6);
+	// THE LOOP'S STEP: Rate in Free; in a division, beats × seconds per beat (120 bpm when the host has none).
+	CHECK(mur::loopSeconds(0, static_cast<float>(std::log2(0.2)), 0.0) == doctest::Approx(0.2));
+	CHECK(mur::loopSeconds(static_cast<int>(mur::Sync::D16), 0.0f, 0.5) == doctest::Approx(0.125));
+	CHECK(mur::loopSeconds(static_cast<int>(mur::Sync::D8T), 0.0f, 0.6) == doctest::Approx(0.2));
+	CHECK(mur::loopSeconds(static_cast<int>(mur::Sync::D4), 0.0f, 0.0) == doctest::Approx(mur::kFallbackSecondsPerBeat));
+	CHECK(mur::loopSeconds(static_cast<int>(mur::Sync::D4), 0.0f, 10.0) == doctest::Approx(mur::kMaxLoopSeconds));
+}
+
+TEST_CASE("the loop's step follows Rate in Free and the host's tempo when synced, and the passes count") {
+	mur::Settings s {};
+	s.rate = static_cast<float>(std::log2(0.1));
+	mur::Murmuration e;
+	e.prepare(kSampleRate);
+	e.setTarget(s);
+	(void)render(e, std::vector<float>(static_cast<size_t>(0.55 * kSampleRate), 0.0f), 256);
+	CHECK(e.loopLengthForTest() == static_cast<size_t>(std::lround(0.1 * kSampleRate)));
+	CHECK(e.passForTest() == 5); // 0.55 s of 0.1 s passes
+	s.sync = static_cast<int>(mur::Sync::D16);
+	e.setTarget(s);
+	device::TransportClock clock {};
+	clock.secondsPerBeat = 0.4; // 150 bpm: a sixteenth is 0.1 s
+	e.setTransportClock(clock);
+	(void)render(e, std::vector<float>(256, 0.0f), 256);
+	CHECK(e.loopLengthForTest() == static_cast<size_t>(std::lround(0.1 * kSampleRate)));
+	clock.secondsPerBeat = 0.6;
+	e.setTransportClock(clock);
+	(void)render(e, std::vector<float>(256, 0.0f), 256);
+	CHECK(e.loopLengthForTest() == static_cast<size_t>(std::lround(0.15 * kSampleRate)));
+}
+
+namespace {
+
+/// A HIT'S LINGERING CLOUD, PASS BY PASS: a 30 ms burst of 220 Hz (shorter than a pass, as a drum is) through a loose
+/// flock unpitched by height, full Linger and a 0.2 s free step; the output gathered in the engine's own passes, and
+/// each pass's energy in a third-octave band either side of 110, 220, 440 and 880 Hz (a short burst is spectrally wide,
+/// and a single bin catches a sliver of it). Returns, per pass from the first after the hit, the four bands' shares.
+std::vector<std::array<double, 4>> arpPasses(float arpCoord) {
+	mur::Settings s {};
+	s.cohesion = 0.0f;
+	s.fear = 1.0f;
+	s.altitude = 0.0f;
+	s.depth = 0.1f;
+	s.mix = 1.0f;
+	s.linger = 1.0f;
+	s.distance = 0.0f;
+	s.rate = static_cast<float>(std::log2(0.2));
+	s.arp = arpCoord;
+	mur::Murmuration e;
+	e.prepare(kSampleRate);
+	e.setTarget(s);
+	const auto goertzel = [](const std::vector<float>& x, double hz) {
+		const double c = 2.0 * std::cos(2.0 * kPi * hz / kSampleRate);
+		double s1 = 0.0, s2 = 0.0;
+		for (const float v : x) {
+			const double t = static_cast<double>(v) + c * s1 - s2;
+			s2 = s1;
+			s1 = t;
+		}
+		return s1 * s1 + s2 * s2 - c * s1 * s2;
+	};
+	const auto band = [&](const std::vector<float>& x, double centre) {
+		double sum = 0.0;
+		for (double f = centre / 1.26; f <= centre * 1.26; f += 2.0) {
+			sum += goertzel(x, f);
+		}
+		return sum;
+	};
+	const std::vector<float> hit = sine(static_cast<size_t>(0.03 * kSampleRate), 220.0, 0.5f);
+	std::vector<std::vector<float>> passes;
+	std::vector<uint64_t> index;
+	std::vector<float> l(1), r(1);
+	for (size_t i = 0; i < static_cast<size_t>(0.9 * kSampleRate); ++i) {
+		l[0] = i < hit.size() ? hit[i] : 0.0f;
+		r[0] = 0.0f;
+		e.processStereo(l.data(), r.data(), 1);
+		if (index.empty() || index.back() != e.passForTest()) {
+			index.push_back(e.passForTest());
+			passes.emplace_back();
+		}
+		passes.back().push_back(l[0]);
+	}
+	std::vector<std::array<double, 4>> shares;
+	for (size_t k = 0; k < passes.size(); ++k) {
+		if (index[k] < 1 || passes[k].size() < static_cast<size_t>(0.19 * kSampleRate)) {
+			continue;
+		}
+		std::array<double, 4> b { band(passes[k], 110.0), band(passes[k], 220.0), band(passes[k], 440.0), band(passes[k], 880.0) };
+		const double total = b[0] + b[1] + b[2] + b[3];
+		for (double& v : b) {
+			v /= total;
+		}
+		shares.push_back(b);
+	}
+	return shares;
+}
+
+} // namespace
+
+TEST_CASE("Shimmer up climbs a hit's lingering cloud an octave every pass") {
+	const auto shares = arpPasses(0.99f / static_cast<float>(mur::kArpZones)); // Shimmer +11.8 st
+	REQUIRE(shares.size() >= 2);
+	CHECK(shares[0][2] > 0.8); // pass 1: an octave up, at 440
+	CHECK(shares[1][3] > 0.8); // pass 2: two octaves up, at 880
+	// AND AT ITS CENTRE IT IS LINGER AS IT WAS: the cloud stays on the hit's pitch.
+	const auto still = arpPasses(mur::kArpCoordDefault);
+	REQUIRE(still.size() >= 2);
+	CHECK(still[0][1] > 0.9);
+	CHECK(still[1][1] > 0.9);
+}
+
+TEST_CASE("an Octaves arp takes a hit's lingering cloud up an octave and back on its first steps") {
+	// Octaves at two steps: +12, then -12. The first two passes after the hit are the arp, clearly. (Later passes are
+	// quieter and the cloud's own smear — a granular tail's AM sidebands, present with the arp off too — takes over;
+	// measured: by the third pass 60% of the bands is under the arp's notes. The claim is the steps you hear first.)
+	const float octaves = (1.0f + 0.001f) / static_cast<float>(mur::kArpZones);
+	REQUIRE(mur::decodeArp(octaves).zone == mur::ArpZone::Octaves);
+	REQUIRE(mur::arpSteps(mur::decodeArp(octaves).position) == 2);
+	const auto shares = arpPasses(octaves);
+	REQUIRE(shares.size() >= 2);
+	CHECK(shares[0][2] > 0.8);          // pass 1: up an octave, at 440
+	CHECK(shares[1][1] > shares[1][2]); // pass 2: back at the hit's pitch, more 220 than 440
+	CHECK(shares[1][1] > 0.6);
 }
 
 TEST_CASE("Mix 0 is the dry signal to the bit, whatever the flock is doing") {

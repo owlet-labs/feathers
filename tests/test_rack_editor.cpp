@@ -8077,6 +8077,7 @@ TEST_CASE("Murmuration's card: inside itself, nothing overlapping, the grain con
 }
 
 TEST_CASE("Murmuration's window: every control the card offers and Flock and Seed, inside it, nothing overlapping") {
+	// (and a synced loop hides Rate: checked below the mode loop)
 	namespace mur = fx::murmuration;
 	for (const int mode : { static_cast<int>(mur::Mode::Grains), static_cast<int>(mur::Mode::Taps) }) {
 		CAPTURE(mode);
@@ -8102,7 +8103,7 @@ TEST_CASE("Murmuration's window: every control the card offers and Flock and See
 			visage::Frame* w = window.widgetForTest(param);
 			REQUIRE(w != nullptr);
 			const bool gated = param == mur::Param::GrainSize || param == mur::Param::Envelope;
-			CHECK(w->isVisible() == (!gated || grains));
+			CHECK(w->isVisible() == (!gated || grains)); // Rate is shown: Sync's default is Free
 		}
 		// MIX IS THE LAST SLOT of the master strip: the strip is the bottom row, and Mix is right of everything in it.
 		const visage::Frame* mix = window.widgetForTest(mur::Param::Mix);
@@ -8116,5 +8117,25 @@ TEST_CASE("Murmuration's window: every control the card offers and Flock and See
 				CHECK(child->x() + child->width() <= mix->x() + 0.01f);
 			}
 		}
+	}
+}
+
+TEST_CASE("Murmuration's window hides Rate while the loop is synced, and lays out clean either way") {
+	namespace mur = fx::murmuration;
+	for (const int sync : { static_cast<int>(mur::Sync::Free), static_cast<int>(mur::Sync::D16) }) {
+		CAPTURE(sync);
+		Fixture f;
+		const DeviceInstanceId id = f.add(mur::kTraits.tag);
+		REQUIRE(id != kNoInstance);
+		f.bridge.setField(id, static_cast<size_t>(mur::Param::Sync), static_cast<float>(sync));
+		f.bridge.drain();
+		ui::WidgetRegistry registry;
+		ui::MurmurationExpanded window(f.bridge, registry, id);
+		const visage::Point size = window.minimumSize();
+		window.setBounds(0, 0, size.x, size.y);
+		window.resized();
+		CHECK(geometryFindings(window, size.x, size.y) == 0);
+		CHECK(window.widgetForTest(mur::Param::Rate)->isVisible() == (sync == static_cast<int>(mur::Sync::Free)));
+		CHECK(window.widgetForTest(mur::Param::Arp)->isVisible());
 	}
 }

@@ -56,6 +56,8 @@ public:
 
 	/// WHERE THE FLOCK IS PUBLISHED once a block (`Reading`), for the card's picture. A null `publish` publishes nothing.
 	void setReadingsSink(const device::ReadingsSink& sink) noexcept { sink_ = sink; }
+	/// THE HOST'S TEMPO, for a synced loop step. Held, read per block.
+	void setTransportClock(const device::TransportClock& clock) noexcept { secondsPerBeat_ = clock.secondsPerBeat; }
 
 	/// **WHETHER SOUND IS STILL IN HERE THAT WILL COME OUT WITH NO NEW INPUT** (`AudioOps::holdsTail`): anything
 	/// non-zero written into the buffer or the recirculation line within their length, so a bird may yet read it — or,
@@ -84,6 +86,11 @@ public:
 	/// THE FEEDBACK LINGER IS GIVING right now, and how unsettled the flock was at the last tick.
 	[[nodiscard]] double feedbackForTest() const noexcept { return feedback_; }
 	[[nodiscard]] float agitationForTest() const noexcept { return agitation_; }
+	/// THE LOOP'S STEP IN SAMPLES, and how many passes it has made since the cloud began (the arp's note index).
+	[[nodiscard]] size_t loopLengthForTest() const noexcept { return loopLength_; }
+	[[nodiscard]] uint64_t passForTest() const noexcept { return pass_; }
+	/// THIS PASS'S PITCH RATIO round the loop (1: the shifter is out of it).
+	[[nodiscard]] double passRatioForTest() const noexcept { return passRatio_; }
 	/// HOW ALIKE THE CLOUD'S READS ARE, as measured (1: all the same read).
 	[[nodiscard]] double coherenceForTest() const noexcept { return coherence_; }
 
@@ -97,6 +104,8 @@ private:
 		float gainR = 1.0f;
 		int length = 1;
 		int phase = 0;
+		double distGain = 1.0; ///< Distance's gain for this grain (its bird's depth at the start)
+		double distStep = 1.0; ///< Distance's one-pole step for this grain: 1 is no filter
 	};
 	/// ONE BIRD'S TAP (Taps): a read head and a pan that glide toward where the bird is. IN DOUBLE: a float one-pole
 	/// with a 20 ms step stalls ~6e-5 short of its target (the step falls under half an ulp), which left a gathered
@@ -105,6 +114,13 @@ private:
 		double lag = 0.0;
 		double gainL = 1.0;
 		double gainR = 1.0;
+		double distGain = 1.0;
+		double distStep = 1.0;
+	};
+	/// EACH BIRD'S DISTANCE FILTER, per channel: a one-pole on what the bird reads, running across its grains.
+	struct DistanceState {
+		double l = 0.0;
+		double r = 0.0;
 	};
 
 	void processFrames(float* left, float* right, int frames, bool mono) noexcept;
@@ -116,6 +132,9 @@ private:
 	void measureAgitation() noexcept;
 	void publish() noexcept;
 	[[nodiscard]] float readAt(const std::vector<float>& buf, double lag) const noexcept;
+	/// THE LOOP LINE'S READ: plain at the step's delay when the pass is unshifted, through the two-head shifter else.
+	[[nodiscard]] double loopRead(const std::vector<float>& line) const noexcept;
+	[[nodiscard]] double lineAt(const std::vector<float>& line, double lag) const noexcept;
 	[[nodiscard]] float nextUniform() noexcept; ///< -1..1
 
 	Settings target_ {};
@@ -128,6 +147,7 @@ private:
 	std::array<Bird, kMaxBirds> birds_ {};
 	std::array<Grain, kMaxBirds> grains_ {};
 	std::array<Tap, kMaxBirds> taps_ {};
+	std::array<DistanceState, kMaxBirds> distance_ {};
 	int birdCount_ = 16;
 	bool tapsMode_ = false;
 	bool respacePending_ = true; ///< lay the grains or taps out at the next processed sample (see processFrames)
@@ -162,11 +182,21 @@ private:
 	double dampStep_ = 1.0;
 	double loopL_ = 0.0;
 	double loopR_ = 0.0;
+	double loopLowL_ = 0.0; ///< the loop's high-pass: what it takes away, followed
+	double loopLowR_ = 0.0;
+	double loopHighPassStep_ = 0.0;
 	/// THE RECIRCULATION LINE: the cloud's last kLoopSeconds, per channel, read back kLoopSeconds later into the
 	/// buffer's write. Allocated in `prepare`, as the buffer is.
 	std::vector<float> loopLineL_;
 	std::vector<float> loopLineR_;
 	size_t loopHead_ = 0;
+	size_t loopLength_ = 1;  ///< the step, in samples: Rate or the synced division, clamped to the line
+	size_t loopSince_ = 0;   ///< samples into the current pass
+	uint64_t pass_ = 0;      ///< passes made: the arp's note
+	double passRatio_ = 1.0; ///< this pass's pitch ratio (1: the shifter is out of the loop)
+	double shifterPhase_ = 0.0;
+	double shifterWindow_ = 1.0; ///< kShifterWindowSeconds in samples
+	double secondsPerBeat_ = 0.0;
 	/// SAMPLES SINCE ANYTHING NON-ZERO WAS WRITTEN into the buffer or the line — held still under Roost, where the buffer
 	/// is not written and what it holds stays readable. Starts "long ago": a fresh device holds nothing.
 	uint64_t sinceSound_ = UINT64_MAX / 2;

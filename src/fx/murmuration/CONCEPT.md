@@ -10,10 +10,12 @@ pitch, distance in depth is delay. A gathered flock is the dry sound; a scattere
   cloud they make when left alone), Fear (how far a hit throws them), Regroup (how long they take to come home).
   The predator — an onset detector on the input — is what throws them; it has no control of its own.
 - **What the flock's position means**: Wingspan (how far across becomes pan), Altitude (how far up becomes
-  pitch), Depth (how far back becomes delay).
+  pitch), Depth (how far back becomes delay), Distance (how much further back also sounds further away).
 - **How each bird plays**: Mode (Grains or Taps), and in Grains, Grain Size and Envelope.
 - **What only shapes the result**: Linger (how long the cloud lives on while the flock is in the air — it feeds
-  itself until the birds settle), Mix, Flock (how many birds), Seed (which flock).
+  itself until the birds settle) and what each pass round that loop does to the pitch: Arp (a Shimmer interval, or a
+  little arpeggio climbing from each hit) at Sync's division of the beat or Rate's free time; Mix, Flock (how many
+  birds), Seed (which flock).
 
 The flock itself, drawn live from the engine, is the card's hero: what the player watches is what they hear.
 
@@ -24,7 +26,9 @@ The flock itself, drawn live from the engine, is the card's hero: what the playe
 3. Set how big the explosion is with **Fear**, how long it takes to come back with **Regroup**, and how long the
    cloud keeps sounding while the birds are in the air with **Linger**.
 4. Shape what the scatter sounds like with **Altitude**, **Wingspan** and **Depth** (pitch spray, stereo spread,
-   smear in time), and the grain's character with **Grain Size** and **Envelope** — or switch to **Taps** for a
-   tape-warble bloom.
+   smear in time) and **Distance** (how far away the late birds sound), and the grain's character with
+   **Grain Size** and **Envelope** — or switch to **Taps** for a tape-warble bloom.
 5. For a riser, automate **Cohesion** down over a few bars so the sound comes apart into a cloud, and snap it
    back at the drop. For a held texture, press **Roost**.
+6. For little arps on the tail, raise **Linger** and pick an **Arp** family, synced to the song: each hit's cloud
+   climbs a few notes of it as it lingers.

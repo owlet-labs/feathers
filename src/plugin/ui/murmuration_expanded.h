@@ -31,6 +31,7 @@
 #include "plugin/ui/switch_chip.h"
 #include "plugin/ui/value_box.h"
 #include "plugin/ui/widget_registry.h"
+#include "plugin/ui/zone_coord_cell.h"
 
 #include <memory>
 #include <string>
@@ -43,10 +44,12 @@
 //   ┌───────────────────────────────────────────────────────────────┐
 //   │  the flock, large — Wingspan ◀ ▶, Altitude ▲ ▼, Fear ○        │
 //   └───────────────────────────────────────────────────────────────┘
-//   FLOCK                             WHERE IT PLAYS   GRAINS
-//   [Flock] (◯)Cohesion [Regroup] [Seed]   (◯)Depth    [Grain] (◯)Envelope
+//   FLOCK                                 SPACE                  GRAINS
+//   [Flock] (◯)Cohesion [Regroup] [Seed]   (◯)Depth (◯)Distance   [Grain] (◯)Envelope
+//   LINGER
+//   (◯)Linger [Arp ▾] [Sync ▾] (◯)Rate                                   Rate in Free only
 //   ─────────────────────────────────────────────────────────────────
-//   [Roost]                                         (◯)Linger  (◯)Mix
+//   [Roost]                                                    (◯)Mix
 //
 // Every control the card offers is here (Wingspan, Altitude and Fear as the same handles), and Flock and Seed besides.
 // The grain group is hidden in Taps. The window is clamped, not scrolled: its minimum size holds every control.
@@ -76,8 +79,8 @@ public:
 	static constexpr float kSwitchHeight = 18.0f;
 	static constexpr float kChipWidth = 64.0f;
 	static constexpr float kPictureHeight = 240.0f;
-	/// THE GROUPS' CELLS: Flock 4 (Flock, Cohesion, Regroup, Seed), Where it plays 1 (Depth), Grains 2.
-	static constexpr float kContentWidth = 7.0f * kCell + 2.0f * kGroupGap;
+	/// THE GROUPS' CELLS: Flock 4 (Flock, Cohesion, Regroup, Seed), Space 2 (Depth, Distance), Grains 2.
+	static constexpr float kContentWidth = 8.0f * kCell + 2.0f * kGroupGap;
 
 	//-- test seams ---------------------------------------------------------------------------------//
 	[[nodiscard]] visage::Frame* widgetForTest(fx::murmuration::Param p) const;
@@ -95,6 +98,7 @@ private:
 	float groupsY_ = 0.0f;  ///< where the group labels sit, for `draw`
 	float stripY_ = 0.0f;   ///< where the master strip's rule is drawn
 	bool grainsShown_ = true;
+	int laidOutSync_ = -1;
 
 	mutable std::vector<std::unique_ptr<DeviceControl>> controls_;
 	std::unique_ptr<SegmentedControl> mode_;
@@ -104,11 +108,16 @@ private:
 	std::unique_ptr<ValueBox> regroup_;
 	std::unique_ptr<ValueBox> seed_;
 	std::unique_ptr<Knob> depth_;
+	std::unique_ptr<Knob> distance_;
 	std::unique_ptr<ValueBox> grain_;
 	std::unique_ptr<Knob> envelope_;
 	std::unique_ptr<SwitchChip> roost_;
 	std::unique_ptr<Knob> linger_;
+	std::unique_ptr<ZoneCoordCell> arp_;
+	std::unique_ptr<ValueBox> sync_;
+	std::unique_ptr<Knob> rate_;
 	std::unique_ptr<Knob> mix_;
+	float lingerY_ = 0.0f; ///< where the Linger group's label sits
 };
 
 } // namespace feathers::ui

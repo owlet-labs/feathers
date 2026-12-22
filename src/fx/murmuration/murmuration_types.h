@@ -101,7 +101,11 @@ enum class Param : int {
 	Altitude, ///< how far height maps to pitch, 0..1 of ±kMaxPitchSemitones
 	Wingspan, ///< how far across maps to pan, 0..1 of hard left/right
 	Depth,    ///< how far depth maps to delay, 0..1 of kMaxDepthSeconds
+	Distance, ///< how much further back also sounds further away (quieter, darker), 0..1
 	Linger,   ///< how much the cloud feeds itself while the flock is unsettled, 0..1
+	Arp,      ///< a zoned coordinate: what each pass round Linger's loop does to the pitch (`decodeArp`)
+	Sync,     ///< the loop's step: Free, or a division of the host's beat (`kSyncNames`)
+	Rate,     ///< log2(seconds): the loop's step in Free
 	Roost,    ///< freeze the buffer (Off/On)
 	Mix,      ///< dry to flock, 0..1
 	Seed,     ///< the flock's random stream
@@ -200,6 +204,120 @@ inline constexpr double kMinCoherence = 0.25;
 inline constexpr double kLoopCeiling = 1.0;
 inline constexpr double kLoopLimiterReleaseSeconds = 0.050;
 
+//--------------------------------------------------------------------------------------------------//
+// THE ARP — what each pass round Linger's loop does to the pitch.                                    //
+//--------------------------------------------------------------------------------------------------//
+//
+// **ONE UNBOUNDED COORDINATE, the house zone cell** (Delay's Tap Pattern is the model): the fraction of a lap times the
+// zone count is the ZONE, and where the coordinate sits inside it is the POSITION, 0..1.
+//   - SHIMMER (zone 0): every pass is shifted by the same interval, -12..+12 semitones by position, 0 at the centre —
+//     so the default, the centre of zone 0, is Linger exactly as it was (no shifter in the loop at all).
+//   - OCTAVES, FIFTHS, MAJOR, MINOR: pass k is the pattern's note k (the loop climbs it), folding back to the root
+//     after STEPS notes; the position sets the steps, 2..6. Each pass shifts by the step from the last note to this
+//     one, so what has gone round k times sits on note k.
+// A pass is one trip round the loop: Rate in Free, or a division of the beat (`kSyncNames`), so an arp lands on the
+// grid.
+
+enum class ArpZone : int { Shimmer, Octaves, Fifths, Major, Minor, kCount };
+inline constexpr device::ZoneName kArpZoneNames[] = {
+	{ "Shimmer", "Every pass round the loop shifted by the same interval, from an octave down to an octave up; none "
+	             "at the centre" },
+	{ "Octaves", "The lingering cloud climbs in octaves, a few steps, then folds back to where it started" },
+	{ "Fifths", "Root, fifth, octave and on, then back to the root" },
+	{ "Major", "A major arpeggio, climbing as the cloud lingers" },
+	{ "Minor", "A minor arpeggio, climbing as the cloud lingers" },
+};
+inline constexpr uint32_t kArpZones = static_cast<uint32_t>(ArpZone::kCount);
+static_assert(std::size(kArpZoneNames) == kArpZones);
+inline constexpr double kArpOneZone = 1.0 / static_cast<double>(kArpZones);
+/// The centre of zone 0 — Shimmer at no shift — the default.
+inline constexpr float kArpCoordDefault = 0.5f / static_cast<float>(kArpZones);
+inline constexpr double kArpCoordMax = 8388608.0;
+/// SHIMMER'S DEAD CENTRE: a position within this of 0.5 is no shift at all, so a coordinate that took a float round
+/// trip lands on "off" rather than on a shift of a hundredth of a semitone that would put the shifter in the loop.
+inline constexpr float kShimmerDeadZone = 0.02f;
+
+struct ArpZoneAt {
+	ArpZone zone = ArpZone::Shimmer;
+	float position = 0.5f;
+};
+[[nodiscard]] inline ArpZoneAt decodeArp(float coord) noexcept {
+	if (!std::isfinite(coord)) {
+		return {};
+	}
+	const double c = static_cast<double>(coord);
+	const double lap = c - std::floor(c);
+	const double scaled = lap * static_cast<double>(kArpZones);
+	const int zone = std::clamp(static_cast<int>(std::floor(scaled)), 0, static_cast<int>(kArpZones) - 1);
+	return { static_cast<ArpZone>(zone), static_cast<float>(scaled - static_cast<double>(zone)) };
+}
+
+/// THE NOTES OF EACH ARP FAMILY, in semitones over the root — the first `arpSteps` of them are played.
+inline constexpr std::array<std::array<int, 6>, 4> kArpNotes { {
+	{ 0, 12, 24, 36, 48, 60 }, // Octaves
+	{ 0, 7, 12, 19, 24, 31 },  // Fifths
+	{ 0, 4, 7, 12, 16, 19 },   // Major
+	{ 0, 3, 7, 12, 15, 19 },   // Minor
+} };
+inline constexpr int kMinArpSteps = 2;
+inline constexpr int kMaxArpSteps = 6;
+[[nodiscard]] inline int arpSteps(float position) noexcept {
+	return kMinArpSteps + static_cast<int>(std::lround(std::clamp(position, 0.0f, 1.0f) * (kMaxArpSteps - kMinArpSteps)));
+}
+
+/// THE SHIFT, IN SEMITONES, OF THE PASS NUMBERED `pass` (0 the first after the cloud enters the loop): Shimmer's fixed
+/// interval, or the step from the last note to this one — negative at the fold back to the root.
+[[nodiscard]] inline double arpShift(float coord, uint64_t pass) noexcept {
+	const ArpZoneAt at = decodeArp(coord);
+	if (at.zone == ArpZone::Shimmer) {
+		const float off = at.position - 0.5f;
+		return std::fabs(off) <= kShimmerDeadZone ? 0.0 : 24.0 * static_cast<double>(off);
+	}
+	const auto& notes = kArpNotes[static_cast<size_t>(at.zone) - 1];
+	const auto n = static_cast<uint64_t>(arpSteps(at.position));
+	const int now = notes[static_cast<size_t>(pass % n)];
+	const int before = notes[static_cast<size_t>((pass + n - 1) % n)];
+	return static_cast<double>(now - before);
+}
+
+//--------------------------------------------------------------------------------------------------//
+// THE LOOP'S STEP — Sync and Rate.                                                                   //
+//--------------------------------------------------------------------------------------------------//
+
+/// FREE, OR A DIVISION OF THE BEAT. In Free the Rate knob is the step; otherwise it is hidden (the honesty rule).
+enum class Sync : int { Free, D32, D16T, D16, D8T, D8, D4, kCount };
+inline constexpr const char* kSyncNames[] = { "Free", "1/32", "1/16T", "1/16", "1/8T", "1/8", "1/4" };
+static_assert(std::size(kSyncNames) == static_cast<size_t>(Sync::kCount));
+/// EACH DIVISION IN BEATS (quarter notes).
+inline constexpr std::array<double, 7> kSyncBeats { 0.0, 0.125, 1.0 / 6.0, 0.25, 1.0 / 3.0, 0.5, 1.0 };
+inline constexpr int16_t kSyncControl = static_cast<int16_t>(Param::Sync);
+inline constexpr uint32_t kFreeOnly = 1u << static_cast<unsigned>(Sync::Free);
+/// THE TEMPO WHEN THE HOST HAS NONE TO GIVE: a synced step still has a length.
+inline constexpr double kFallbackSecondsPerBeat = 0.5;
+
+/// THE RATE KNOB'S TRAVEL, in log2(seconds): 20 ms..1 s, default 80 ms (Linger's step before it had a knob). THE
+/// BOTTOM IS A TIME, NOT "OFF" — `kTextOps` prints it so; there is no stage the loop skips there.
+inline constexpr double kRateLog2Min = -5.643856189774724; // log2(0.02)
+inline constexpr double kRateLog2Max = 0.0;                // log2(1)
+inline constexpr double kRateLog2Default = -3.643856189774725; // log2(0.08)
+/// THE LONGEST STEP: 1 s free, or a quarter note at 30 bpm; the recirculation line is this long and the step clamped
+/// to it.
+inline constexpr double kMaxLoopSeconds = 2.0;
+
+/// THE LOOP'S STEP IN SECONDS for a Sync choice, a Rate, and the host's seconds per beat (0: none).
+[[nodiscard]] inline double loopSeconds(int sync, float rateLog2, double secondsPerBeat) noexcept {
+	const int s = std::clamp(sync, 0, static_cast<int>(Sync::kCount) - 1);
+	if (s == static_cast<int>(Sync::Free)) {
+		return std::exp2(std::clamp(static_cast<double>(rateLog2), kRateLog2Min, kRateLog2Max));
+	}
+	const double beat = secondsPerBeat > 0.0 ? secondsPerBeat : kFallbackSecondsPerBeat;
+	return std::min(kMaxLoopSeconds, kSyncBeats[static_cast<size_t>(s)] * beat);
+}
+
+/// THE LOOP'S PITCH SHIFTER'S WINDOW: two read heads half a window apart, each swept across it and crossfaded on a
+/// sin² — the classic delay-line shifter. 40 ms keeps a tone's period inside it down to 25 Hz.
+inline constexpr double kShifterWindowSeconds = 0.040;
+
 /// THE GRAINS' NORMALISATION FLOOR: the reads are divided by the windows' sum, but never by less than this, so a
 /// moment where every window is near zero fades instead of dividing by nothing. With the starts spread it never bites.
 inline constexpr double kMinWindowSum = 0.05;
@@ -211,11 +329,15 @@ inline constexpr double kMinWindowSum = 0.05;
 /// flock is — under 1 by construction, so the loop can only decay. kScatteredSpread is the spread that counts as fully
 /// scattered (a flock nearly home is still mostly "in the air"); the feedback glides after the flock; the loop is
 /// damped by a one-pole of kLoopDampSeconds (~4.8 kHz) so repeated passes darken rather than ring.
-inline constexpr double kLoopSeconds = 0.080;
+inline constexpr double kLoopSeconds = 0.080; ///< the loop's step at Rate's default, in Free
 inline constexpr double kMaxLingerSeconds = 8.0;
 inline constexpr float kScatteredSpread = 0.15f;
 inline constexpr double kFeedbackGlideSeconds = 0.020;
 inline constexpr double kLoopDampSeconds = 0.000033;
+/// LINGER'S LOOP IS ALSO HIGH-PASSED at kLoopHighPassHz: a pitch-shifting loop builds sub-bass — the shifter's head
+/// crossfade modulates what it reads, each pass resamples that again, and the debris recirculates (measured with the
+/// arp on: 20 ms windows of the tail whose mean swung ±0.15). A gentle one-pole under the music keeps it out.
+inline constexpr double kLoopHighPassHz = 40.0;
 /// A FED-BACK SAMPLE UNDER THIS (-120 dBFS) IS WRITTEN AS EXACT ZERO, so a lingering tail ends in exact silence
 /// rather than decaying through the denormals forever (the tail-reaches-zero rule, CLAUDE.md). -120 dB is under any
 /// listener's floor and ends a full-Linger tail 2× its decay time after the input, not 2.7× at -160.
@@ -278,6 +400,28 @@ struct PanGains {
 	const double d01 = std::fabs(static_cast<double>(std::clamp(z, -1.0f, 1.0f)));
 	return readAheadSeconds(pitchRatio(y, altitude), grainSeconds) +
 	       d01 * static_cast<double>(std::clamp(depth, 0.0f, 1.0f)) * kMaxDepthSeconds;
+}
+
+/// DISTANCE: a bird further back in time also sounds further away — quieter and darker — by how far it is from home in
+/// depth (|z|) times the Distance knob. At the far wall at full Distance it is kDistanceFloorDb down and low-passed at
+/// kDistanceCornerHz; at home, or with the knob at 0, it is untouched exactly (gain 1, and the filter's step 1, so the
+/// read passes as it is). The corner falls exponentially with the amount, so the darkening is even to the ear.
+inline constexpr double kDistanceFloorDb = -9.0;
+inline constexpr double kDistanceCornerHz = 1500.0;
+inline constexpr double kDistanceOpenHz = 20000.0;
+[[nodiscard]] inline double distanceAmount(float z, float distance) noexcept {
+	return std::fabs(static_cast<double>(std::clamp(z, -1.0f, 1.0f))) * static_cast<double>(std::clamp(distance, 0.0f, 1.0f));
+}
+[[nodiscard]] inline double distanceGain(double amount) noexcept {
+	return amount > 0.0 ? std::pow(10.0, kDistanceFloorDb * amount / 20.0) : 1.0;
+}
+/// THE ONE-POLE STEP for a distance amount at a sample rate: exactly 1 (no filter) at amount 0.
+[[nodiscard]] inline double distanceStep(double amount, double sampleRate) noexcept {
+	if (!(amount > 0.0)) {
+		return 1.0;
+	}
+	const double hz = kDistanceOpenHz * std::pow(kDistanceCornerHz / kDistanceOpenHz, amount);
+	return 1.0 - std::exp(-2.0 * 3.141592653589793 * hz / sampleRate);
 }
 
 /// A TAP'S DELAY (Taps): depth only — a tap is never pitched, so it needs no read-ahead.
@@ -394,10 +538,33 @@ inline constexpr fx::ParamDesc kParamDescs[] = {
 	 .min = 0.0, .max = 1.0, .def = 0.3, .stepped = false, .unit = fx::ParamUnit::Percent, .names = {},
 	 .modulatable = true, .offsetsMayLeaveRange = false,
 	 .tooltip = "How far a bird's depth delays its grains — full is up to a quarter second behind"},
+	{.key = "murm_distance", .name = "Murmuration Distance",
+	 .min = 0.0, .max = 1.0, .def = 0.4, .stepped = false, .unit = fx::ParamUnit::Percent, .names = {},
+	 .modulatable = true, .offsetsMayLeaveRange = false,
+	 .tooltip = "How much a bird further back in time also sounds further away — quieter and darker"},
 	{.key = "murm_linger", .name = "Murmuration Linger",
 	 .min = 0.0, .max = 1.0, .def = 0.35, .stepped = false, .unit = fx::ParamUnit::Percent, .names = {},
 	 .modulatable = true, .offsetsMayLeaveRange = false,
 	 .tooltip = "How long the cloud lives on while the flock is scattered — it feeds itself until the birds settle"},
+	{.key = "murm_arp", .name = "Murmuration Arp",
+	 .min = -kArpCoordMax, .max = kArpCoordMax, .def = static_cast<double>(kArpCoordDefault), .stepped = false,
+	 .unit = fx::ParamUnit::Number, .names = {},
+	 .modulatable = true, .offsetsMayLeaveRange = false,
+	 .tooltip = "What each pass round Linger's loop does to the pitch. Its zone is the family — Shimmer, Octaves, Fifths, "
+	            "Major, Minor — and turning within it shapes that family: Shimmer's interval, or how many notes the arp "
+	            "climbs before it folds back",
+	 .zones = kArpZones, .modSpan = kArpOneZone, .zoneNames = kArpZoneNames, .shortName = "Arp"},
+	{.key = "murm_sync", .name = "Murmuration Sync",
+	 .min = 0.0, .max = static_cast<double>(static_cast<int>(Sync::kCount) - 1), .def = 0.0, .stepped = true,
+	 .unit = fx::ParamUnit::Choice, .names = kSyncNames,
+	 .modulatable = false, .offsetsMayLeaveRange = false,
+	 .tooltip = "The loop's step: Free, set by Rate, or a division of the song's beat so the arp lands on the grid"},
+	{.key = "murm_rate", .name = "Murmuration Rate",
+	 .min = kRateLog2Min, .max = kRateLog2Max, .def = kRateLog2Default, .stepped = false,
+	 .unit = fx::ParamUnit::LogSeconds, .names = {},
+	 .modulatable = true, .offsetsMayLeaveRange = false,
+	 .tooltip = "How long one pass round the loop takes, in Free — the arp's step",
+	 .gateControl = kSyncControl, .gateMask = kFreeOnly},
 	{.key = "murm_roost", .name = "Murmuration Roost",
 	 .min = 0.0, .max = 1.0, .def = 0.0, .stepped = true, .unit = fx::ParamUnit::Choice, .names = kOffOnNames,
 	 .modulatable = true, .offsetsMayLeaveRange = false,
@@ -430,7 +597,11 @@ struct Settings {
 	float altitude = 0.25f;
 	float wingspan = 0.7f;
 	float depth = 0.3f;
+	float distance = 0.4f;
 	float linger = 0.35f;
+	float arp = kArpCoordDefault;
+	int sync = static_cast<int>(Sync::Free);
+	float rate = static_cast<float>(kRateLog2Default);
 	bool roost = false;
 	float mix = 0.5f;
 	int seed = 1;

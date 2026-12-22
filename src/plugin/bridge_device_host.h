@@ -149,6 +149,11 @@ public:
 	/// AN UNDO'S WRITE: the sound the edit went to (or the base), whatever is named now.
 	void setFieldAs(DeviceInstanceId device, size_t control, float value, std::optional<uint32_t> sound) override {
 		if (!sound.has_value()) {
+			if (const device::Descriptor* desc = bridge_.descriptorOf(device);
+			    desc != nullptr && desc->traits.extraState > 0 && control >= desc->params.size()) {
+				bridge_.setDeviceState(device, control - desc->params.size(), value); // a device's state blob: no sound has an offset of it
+				return;
+			}
 			bridge_.setDeviceControl(device, control, value);
 			return;
 		}

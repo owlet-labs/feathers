@@ -2291,3 +2291,93 @@ TEST_CASE("alt pause: a held Alt puts out the glow of EVERY control class, not o
 	CHECK(after.total() == before.total());
 	f.gui.setModifierProbeForTest(nullptr);
 }
+
+// ---------------------------------------------------------------------------------------------
+// SCENES: THE PER-SOUND MARK, ASKED OF THE PIXELS. A control whose edits go to the named sound wears a dot at the face's upper left; the same face with no
+// sound named, or with one sound live, does not. Windowless; the frames are marked, hashed, and the marked one is saved for the eye.
+// ---------------------------------------------------------------------------------------------
+
+#include "fx/fmrack/fm_rack_types.h"
+#include "plugin/bridge_device_host.h"
+#include "plugin/editor_lanes.h"
+#include "plugin/synth.h"
+#include "plugin/ui/device_control.h"
+
+#include <bit>
+#include <cstdlib>
+
+TEST_CASE("scenes capture: a knob over a per-sound control wears the per-sound dot at two live sounds, and without a named sound, or at one live sound, it does not") {
+	namespace fr = feathers::fx::fmrack;
+	feathers::ParamSet params;
+	feathers::Synth synth { params };
+	synth.activate(48000.0, 4096);
+	params.setBase(static_cast<clap_id>(ParamId::OscType), static_cast<double>(feathers::OscType::Fm));
+	feathers::ParamBridge bridge;
+	synth.setOuterGateMaker(&feathers::ParamBridge::outerGateOver, &bridge);
+	bridge.setSceneOwner(&synth.sceneOwner());
+	REQUIRE(bridge.provisionRoot(true));
+	const DeviceInstanceId root = bridge.rootDevice();
+	std::vector<float> l(256), r(256);
+	const auto block = [&] {
+		(void)synth.provisionDevices(bridge.chainState(), bridge.publishedChains().sequence(), &bridge.fxBodies());
+		bridge.publishSoundWeights(synth.soundWeights());
+		(void)feathers::publishEditorLanes(bridge, params, synth);
+		synth.render(l.data(), r.data(), 256);
+	};
+	for (int i = 0; i < 4; ++i) {
+		block();
+	}
+	REQUIRE(std::popcount(bridge.soundWeights().live) >= 2);
+	feathers::BridgeDeviceHost host { bridge };
+	ui::DeviceControl control(host, root, fr::kDescriptor, static_cast<size_t>(fr::Param::Master));
+	ui::Knob knob(control, "Master", nullptr);
+	constexpr int kW = 76;
+	constexpr int kH = 96;
+	knob.setBounds(0.0f, 0.0f, static_cast<float>(kW), static_cast<float>(kH));
+
+	visage::Canvas canvas;
+	markedWindowless(canvas, kW, kH);
+	visage::Region region;
+	region.setBounds(0, 0, kW, kH);
+	canvas.addRegion(&region);
+	const auto capture = [&]() {
+		canvas.setColor(0xff000000);
+		canvas.fill(0.0f, 0.0f, static_cast<float>(kW), static_cast<float>(kH));
+		canvas.beginRegion(&region);
+		knob.draw(canvas);
+		canvas.endRegion();
+		return takeMarkedCapture(canvas, kW, kH);
+	};
+	const auto hashOf = [](const visage::Screenshot& shot) {
+		uint64_t h = 1469598103934665603ull;
+		for (int y = 0; y < shot.height(); ++y) {
+			for (int x = 0; x < shot.width(); ++x) {
+				const visage::Color c = shot.sample(x, y);
+				h = (h ^ (static_cast<uint64_t>(c.hexRed()) << 16 | static_cast<uint64_t>(c.hexGreen()) << 8 | c.hexBlue())) * 1099511628211ull;
+			}
+		}
+		return h;
+	};
+	const uint64_t none = hashOf(capture());
+	CHECK(hashOf(capture()) == none); // the venue holds still: the same state, the same frame
+	bridge.setSoundEditTarget(1);
+	const visage::Screenshot marked = capture();
+	const uint64_t withMark = hashOf(marked);
+	CHECK(knob.perSoundMarked());
+	CHECK(withMark != none);
+	CHECK(hashOf(capture()) == withMark);
+	if (const char* dir = std::getenv("FEATHERS_SCENES_CAPTURE_DIR"); dir != nullptr) {
+		marked.save(std::string(dir) + "/per-sound-knob-marked.png");
+		bridge.setSoundEditTarget(std::nullopt);
+		capture().save(std::string(dir) + "/per-sound-knob-unmarked.png");
+		bridge.setSoundEditTarget(1);
+	}
+	// ONE LIVE SOUND: an edit writes the base, so the face is the unmarked one again, pixel for pixel.
+	params.setBase(static_cast<clap_id>(ParamId::BEnable), 0.0);
+	for (int i = 0; i < 4; ++i) {
+		block();
+	}
+	REQUIRE(std::popcount(bridge.soundWeights().live) == 1);
+	CHECK_FALSE(knob.perSoundMarked());
+	CHECK(hashOf(capture()) == none);
+}

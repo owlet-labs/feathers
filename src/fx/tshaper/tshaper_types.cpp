@@ -25,16 +25,21 @@
 
 namespace feathers::fx::tshaper {
 
-float gainOf(float envelope, double exponent) noexcept {
+float ratioOf(float numerator, float denominator) noexcept {
+	if (!(numerator > kEnvelopeFloor)) {
+		return 1.0f; // silence has no phase: nothing to shape, and no zero to divide by
+	}
+	return numerator / std::max(denominator, kEnvelopeFloor);
+}
+
+float gainOf(float ratio, double exponent) noexcept {
 	if (exponent == 0.0) {
 		return 1.0f; // the neutral patch's claim, exactly: no power is taken of anything
 	}
-	const float env = std::max(envelope, kEnvelopeFloor);
-	// THE UPPER CLAMP IS THE SAFETY HALF OF THE FLOOR'S STORY: a negative exponent on the floor amplifies without
-	// bound ((1e-5)^-2 = 1e10 per law), so the law's gain never passes kGainCeiling — see its declaration for the
-	// arithmetic. The lower end is NOT clamped: an attenuating law stays exactly env^exponent, and silence ends in
-	// exact zero through the floor, as always.
-	return std::min(std::pow(env, static_cast<float>(exponent)), kGainCeiling);
+	// THE CLAMP IS BOTH HALVES OF THE CLAIM: below 1 a ratio means its phase is not happening (a falling hit for the
+	// attack, a rising one for the tails), so it gains exactly 1; above kMaxRatio the phase has said all it can.
+	const float r = std::clamp(ratio, 1.0f, kMaxRatio);
+	return r == 1.0f ? 1.0f : std::pow(r, static_cast<float>(exponent));
 }
 
 //--------------------------------------------------------------------------------------------------//

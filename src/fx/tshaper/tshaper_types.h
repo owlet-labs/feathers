@@ -33,27 +33,34 @@
 //--------------------------------------------------------------------------------------------------//
 //
 // WHAT IT IS: a transient shaper in the Dynamics category, in the family of the classic two-knob tools
-// (Kilohearts' Transient Shaper is the reference for the control SET: Attack, Pump, Sustain, Clip). Three
-// one-pole followers run on every sample and each shapes the passing signal with its own gain law around
-// unity:
+// (Kilohearts' Transient Shaper is the reference for the control SET: Attack, Pump, Sustain, Clip).
 //
-//     attackGain  = fast^a     a from the Attack amount   (-2..+2 octaves of gain travel)
-//     pumpGain    = pumpEnv^p  p from the Pump amount     (0..-2: it only ever takes gain away)
-//     sustainGain = slow^s     s from the Sustain amount  (-2..+2 octaves)
+// **EACH PHASE IS DRIVEN BY A RATIO BETWEEN TWO FOLLOWERS, NEVER BY AN ABSOLUTE LEVEL.** Four followers run on
+// every sample, all on the rectified input:
+//
+//     held   instant rise, held for kHoldSeconds, then a short release — the signal's own peak level
+//     onset  rises toward `held` over the Attack Time, falls with it instantly
+//     pump   instant rise to `held`, releases over the Pump Time
+//     body   instant rise to `held`, releases over the Sustain Time
+//
+//     attackRatio  = held / onset   > 1 only while a hit is RISING (onset lags it)
+//     pumpRatio    = pump / held    > 1 only once the signal falls faster than the pump releases: the early tail
+//     sustainRatio = body / pump    > 1 only once the pump has released further than the body: the late tail
+//     phaseGain    = clamp(ratio, 1, kMaxRatio) ^ exponent,  exponent = master · (2·amount - 1)  (-1..+1)
 //     out = x · (1 - mix + mix · attackGain · pumpGain · sustainGain), optionally soft-clipped to ±1
 //
-// THE AMOUNTS ARE BIPOLAR AROUND UNITY, which is the shape a hand expects from these controls: at centre
-// each exponent is exactly 0, its gain is exactly 1 for every envelope value, and THE NEUTRAL PATCH IS EXACTLY
-// DRY at any Mix — a claim the tests check against an independent restatement, not against itself. Attack up
-// lifts onsets, down presses them; Sustain likewise for the body; Pump is one-ended by nature (it attenuates
-// what follows a transient to make the transient stand out WITHOUT raising the peak), so its centre is no
-// pump at all and its travel runs one way only.
+// WHY RATIOS: the earlier law raised each follower's ABSOLUTE level to a power, and all three followers are
+// non-zero through the whole of a hit — so Sustain bent the attack, Attack bent the tail, and the result depended
+// on how loud the input was. A ratio is exactly 1 on any steady signal (the hold keeps `held`, `pump` and `body`
+// at the same peak through a waveform's cycles) and is the same at every input level, so a knob acts ONLY in its
+// own phase and a steady tone passes at unity whatever the knobs say. Pump and Sustain PARTITION the tail:
+// pumpRatio · sustainRatio = body / held, so with Pump and Sustain set alike the device is one tail shaper, and
+// turning one up never double-counts the other's share. (A Pump Time longer than the Sustain Time leaves the
+// sustain ratio at 1: the pump then owns the whole tail. That is the knobs' own statement, not a fault.)
 //
-// THE FOLLOWERS' TIME CONSTANTS ARE FIXED, not knobs: a fast detector (~3 ms) for onsets, a slow one (~150 ms)
-// for the body, and a pump detector that snaps open on a hit and droops closed over ~80 ms. What Kilohearts
-// sells as "Speed" is here the house answer to the same problem — a control whose meaning changes with the
-// source stays out of the declaration until something measures what a hand actually wants (the honesty rule's
-// own lesson: an evocative name for an unmeasured region is a promise the sound may not keep).
+// THE AMOUNTS ARE BIPOLAR AROUND UNITY: at centre each exponent is exactly 0 and its gain exactly 1, so THE
+// NEUTRAL PATCH IS EXACTLY DRY at any Mix. Up boosts its phase, down cuts it, by up to kMaxRatio (±12 dB) each.
+// The master Amount scales all three exponents: 0 is exactly dry.
 //
 // THE DETECTORS ARE PER CHANNEL (Comp's L/R detector road): a transient panned left shapes the left alone.
 // The followers' state is NOT part of the saved patch: audio buffers are not persisted, and where a follower
@@ -90,26 +97,32 @@ enum class Param : int {
 
 inline constexpr const char* kOffOnNames[] = { "Off", "On" };
 
-/// THE GAIN TRAVEL EACH BIPOLAR AMOUNT REACHES AT ITS EXTREMES, as a power of two: ±2 octaves is ±12 dB. At
-/// centre the exponent is exactly 0 and the gain exactly 1; at an end the envelope's level is raised or pressed
-/// by that much. Pump runs one way only — 0 at its bottom (no pump), -kShapingOctaves at its top.
-inline constexpr double kShapingOctaves = 2.0;
+/// THE MOST A PHASE'S RATIO COUNTS FOR: a ratio is clamped to 1..kMaxRatio before its exponent is taken, so each
+/// phase moves the gain by at most ±12 dB (4 = +12.04 dB) at a full knob. The clamp is also what keeps the first
+/// sample of a hit out of silence finite: `onset` starts at zero there, and the unclamped ratio would be infinite.
+inline constexpr float kMaxRatio = 4.0f;
 
-/// THE FOLLOWERS' FLOOR: under it the envelope is exactly 0, so silence ends in exact zero and never parks in
-/// the denormals (`dsp::compander`'s discipline, -100 dBFS).
+/// THE FOLLOWERS' FLOOR: under it an envelope is exactly 0, so silence ends in exact zero and never parks in
+/// the denormals (`dsp::compander`'s discipline, -100 dBFS). A ratio whose numerator is under it is exactly 1.
 inline constexpr float kEnvelopeFloor = 1.0e-5f;
 
-/// THE PER-LAW GAIN CEILING: a NEGATIVE exponent on the floor amplifies without bound — (1e-5)^-2 is 1e10 per law,
-/// and three laws multiply past any sane output. The house contract (test_fx_devices.cpp's extreme-settings sweep)
-/// requires |out| < 1e6 with an input peaking at 4.0: C³ · 4 < 1e6 needs C ≤ 62, so the ceiling is 32 (+30 dB per
-/// law, product ≤ 3.3e4, output ≤ 1.3e5 — seven-fold headroom under the bound). It bites ONLY in the divergent
-/// regime (an envelope far below unity under a negative exponent); at and above unity the laws are untouched, so
-/// the musical claim — ±kShapingOctaves of travel around the knobs' centres — is unchanged. The clamp is on the
-/// UPPER end only: an attenuating law (a positive exponent pressing a sub-unity envelope) stays exactly as written.
-inline constexpr float kGainCeiling = 32.0f;
+/// THE PEAK DETECTOR'S HOLD: after any new peak, `held` stays put this long before it releases. It must outlast
+/// half a period of the lowest tone the device should treat as steady (rectified, a 42 Hz sine peaks every 12 ms),
+/// or `held` droops between a bass note's peaks and the pump and sustain ratios rise on a note that is not decaying.
+inline constexpr double kHoldSeconds = 0.012;
 
-/// THE FOLLOWERS' TIME CONSTANTS, in seconds — the DEFAULTS of the three timing knobs below. The fast one tracks
-/// an onset's shape; the slow one rides the body; the pump one snaps open on a hit and droops closed between hits.
+/// THE PEAK DETECTOR'S RE-ARM: a peak within this fraction of `held` (-0.45 dB) restarts the hold without moving
+/// `held`. A sampled tone's peaks fall short of its true peak by a varying amount — up to 17% at 9 kHz, 48 kHz —
+/// and a hold re-armed only by a peak AT OR ABOVE `held` runs out between them: measured on a model of this
+/// detector, +2.2 dB of pump-and-sustain gain on a steady 61.7 Hz sine at 0.99, none at 0.95 from 41 Hz to 9 kHz.
+inline constexpr float kRearmFraction = 0.95f;
+
+/// THE PEAK DETECTOR'S RELEASE once the hold has run out: short, so `held` follows a decaying hit closely and the
+/// tail ratios measure how far the slower followers trail it.
+inline constexpr double kPeakReleaseSeconds = 0.005;
+
+/// THE FOLLOWERS' TIME CONSTANTS, in seconds — the DEFAULTS of the three timing knobs below: how long `onset` takes
+/// to catch a rising hit (the length of the attack phase), and how fast `pump` and `body` release after one.
 inline constexpr double kFastSeconds = 0.003;
 inline constexpr double kSlowSeconds = 0.150;
 inline constexpr double kPumpReleaseSeconds = 0.080;
@@ -149,20 +162,21 @@ struct Times {
 /// shoulder to ±1 above it. A knee of a quarter keeps a bus carrying this stage honest until it nears the ceiling.
 inline constexpr float kClipKnee = 0.25f;
 
-/// THE GAIN EXPONENT A BIPOLAR AMOUNT MEANS: +kShapingOctaves at the bottom, -kShapingOctaves at the top,
-/// exactly 0 at centre — linear in the control's own units. ALL THREE amounts read this way now (Pump included):
-/// up boosts its phase, down presses it, centre does nothing. The sign is NEGATED on purpose: the gain law is
-/// env^exponent and a real signal's envelope sits BELOW unity, where a positive exponent ATTENUATES (0.5² = 0.25) —
-/// so "up boosts" for an audible signal means up drives the exponent toward MINUS kShapingOctaves. The MASTER
-/// amount scales every exponent toward unity: at 0 all exponents are exactly 0 (the patch is dry), at 1 they travel
-/// the full ±kShapingOctaves.
+/// THE GAIN EXPONENT A BIPOLAR AMOUNT MEANS: -1 at the bottom, +1 at the top, exactly 0 at centre — linear in the
+/// control's own units. Every ratio is >= 1, so a positive exponent BOOSTS its phase and a negative one cuts it:
+/// up is louder, the direction a hand expects.
 [[nodiscard]] constexpr double bipolarExponent(double amount) noexcept {
-	return -kShapingOctaves * (2.0 * std::clamp(amount, 0.0, 1.0) - 1.0);
+	return 2.0 * std::clamp(amount, 0.0, 1.0) - 1.0;
 }
 
-/// THE GAIN A FOLLOWER'S ENVELOPE EARNS: env^exponent, with the envelope floored so silence is exactly silent
-/// and the power never sees a zero. Exponent 0 gives exactly 1 for every envelope — the neutral patch's claim.
-[[nodiscard]] float gainOf(float envelope, double exponent) noexcept;
+/// THE RATIO A PHASE READS: numerator over denominator, exactly 1 when the numerator is under the floor (silence
+/// has no phase), the denominator floored so a hit out of silence is finite. Clamping to 1..kMaxRatio is
+/// `gainOf`'s, not this function's, so a test can see the raw ratio.
+[[nodiscard]] float ratioOf(float numerator, float denominator) noexcept;
+
+/// THE GAIN A PHASE'S RATIO EARNS: clamp(ratio, 1, kMaxRatio)^exponent. Exponent 0 gives exactly 1 for every
+/// ratio — the neutral patch's claim — and so does a ratio of 1 for every exponent: a steady signal is untouched.
+[[nodiscard]] float gainOf(float ratio, double exponent) noexcept;
 
 inline constexpr const char* kTags[] = { "dynamics", "transient", "fx" };
 
@@ -170,7 +184,7 @@ inline constexpr device::Traits kTraits {
 	.tag = "tshp",
 	.name = "Transient Shaper",
 	.hasCard = true,
-	// The card is hand-written (`tshaper_card.h`): the three amounts as a graph beside their knobs. Every
+	// The card is hand-written (`tshaper_card.h`): the gain over a reference hit as a graph above the knobs. Every
 	// control is on it, so an expanded view would be its complement and therefore empty.
 	.hasExpanded = false,
 	.perVoiceControl = -1, // no per-voice road is implemented, so none is claimed (device.h's rule)
@@ -202,7 +216,7 @@ inline constexpr fx::ParamDesc kParamDescs[] = {
 	 .names = {},
 	 .modulatable = true,
 	 .offsetsMayLeaveRange = false,
-	 .tooltip = "Scales all three shaping amounts: at 0 every exponent is unity (exactly dry), at 1 they travel the full range"},
+	 .tooltip = "Scales all three shaping amounts: at 0 the shaper is exactly dry, at 1 each phase travels its full ±12 dB"},
 	{.key = "tshp_attack", .name = "Transient Shaper Attack",
 	 .min = 0.0,
 	 .max = 1.0,
@@ -213,7 +227,7 @@ inline constexpr fx::ParamDesc kParamDescs[] = {
 	 .modulatable = true,
 	 .offsetsMayLeaveRange = false,
 	 .centred = true,
-	 .tooltip = "The transient: up lifts onsets above unity, down presses them, centre does nothing"},
+	 .tooltip = "The onset of each hit: up boosts it, down softens it, centre does nothing"},
 	{.key = "tshp_pump", .name = "Transient Shaper Pump",
 	 .min = 0.0,
 	 .max = 1.0,
@@ -224,7 +238,7 @@ inline constexpr fx::ParamDesc kParamDescs[] = {
 	 .modulatable = true,
 	 .offsetsMayLeaveRange = false,
 	 .centred = true,
-	 .tooltip = "The dip right after each transient: up lifts what follows a hit, down presses it, centre does nothing"},
+	 .tooltip = "The early tail just after each hit: up lifts it, down ducks it for a pumping feel, centre does nothing"},
 	{.key = "tshp_sustain", .name = "Transient Shaper Sustain",
 	 .min = 0.0,
 	 .max = 1.0,
@@ -235,7 +249,7 @@ inline constexpr fx::ParamDesc kParamDescs[] = {
 	 .modulatable = true,
 	 .offsetsMayLeaveRange = false,
 	 .centred = true,
-	 .tooltip = "The body: up lifts the sustained sound, down presses it, centre does nothing"},
+	 .tooltip = "The late tail: up lifts the ring-out, down tightens it, centre does nothing"},
 	{.key = "tshp_clip", .name = "Transient Shaper Clip",
 	 .min = 0.0,
 	 .max = 1.0,
@@ -265,7 +279,7 @@ inline constexpr fx::ParamDesc kParamDescs[] = {
 	 .names = {},
 	 .modulatable = true,
 	 .offsetsMayLeaveRange = false,
-	 .tooltip = "How fast the transient detector rides the input — off at the bottom is instant"},
+	 .tooltip = "How long the onset phase lasts after each hit begins — off at the bottom leaves Attack nothing to shape"},
 	{.key = "tshp_pump_time", .name = "Transient Shaper Pump Time",
 	 .min = kPumpLog2Min,
 	 .max = kPumpLog2Max,
@@ -275,7 +289,7 @@ inline constexpr fx::ParamDesc kParamDescs[] = {
 	 .names = {},
 	 .modulatable = true,
 	 .offsetsMayLeaveRange = false,
-	 .tooltip = "How long the pump's dip lasts after each transient — off at the bottom is instant"},
+	 .tooltip = "How fast the early tail hands over to the late tail — shorter moves the pump phase closer to the hit"},
 	{.key = "tshp_sustain_time", .name = "Transient Shaper Sustain Time",
 	 .min = kSustainLog2Min,
 	 .max = kSustainLog2Max,
@@ -285,7 +299,7 @@ inline constexpr fx::ParamDesc kParamDescs[] = {
 	 .names = {},
 	 .modulatable = true,
 	 .offsetsMayLeaveRange = false,
-	 .tooltip = "How fast the body detector rides the sustained level — off at the bottom is instant"},
+	 .tooltip = "How long the late tail is measured over — longer reaches further into the ring-out"},
 };
 
 static_assert(std::size(kParamDescs) == static_cast<size_t>(Param::kCount));
@@ -331,8 +345,8 @@ void setValueOf(State* state, Param param, float value);
 }
 
 /// THE THREE EXPONENTS A SETTINGS TRIPLE MEANS — the pure claim about what the numbers do, out here where a
-/// test can restate it independently of the render. The master AMOUNT scales all three exponents toward unity:
-/// at 0 every exponent is exactly 0 (dry), at 1 they are the full ±kShapingOctaves from their own knobs.
+/// test can restate it independently of the render. The master AMOUNT scales all three: at 0 every exponent is
+/// exactly 0 (dry), at 1 they are their knobs' full -1..+1.
 struct Shaping {
 	double attackExponent = 0.0;
 	double pumpExponent = 0.0;

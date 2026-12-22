@@ -16,7 +16,10 @@
 
 #include "plugin/ui/tshaper_card.h"
 
+#include "fx/tshaper/tshaper.h"
+
 #include "plugin/ui/dyn_meter.h"
+#include "plugin/ui/plot_grid.h"
 #include "plugin/ui/theme.h"
 
 #include <algorithm>
@@ -49,39 +52,61 @@ void TshaperGraph::draw(visage::Canvas& canvas) {
 	canvas.setColor(kSurfaceRaised);
 	canvas.roundedRectangle(plot.x(), plot.y(), plot.width(), plot.height(), 2.0f);
 
-	// THE VERTICAL AXIS IS SYMMETRIC ABOUT UNITY: ±kShapingOctaves octaves (±12 dB at the defaults' extremes), so a
-	// BOOST draws above the unity line and a CUT below it, on the same travel. The old axis ran -60 dB..0 dBFS —
-	// unity AT THE TOP — which made every boost invisible (clipped) and every cut read against the ceiling: the
-	// plot showed one half of what the device does. Gain is clamped to the axis, not to zero: a graph that lies
-	// about how far a knob travels is worse than no graph.
+	// **THE VERTICAL AXIS IS LOGARITHMIC — dB, SYMMETRIC ABOUT UNITY.** The axis spans ±kAxisDb dB (±12 dB at the
+	// defaults' extremes), so a BOOST draws above the unity line and a CUT below it, on equal travel: doubling is
+	// always the same number of pixels, which is what makes the curve read as gain rather than as a shape. The old
+	// linear-amplitude axis made every boost look small and every cut look dramatic — the same decibels drew
+	// differently at different levels. Gain is clamped to the axis, not to zero: a graph that lies about how far a
+	// knob travels is worse than no graph.
 	const auto yOf = [&](float gain) {
 		const float db = gain > 0.0f ? 20.0f * std::log10(gain) : -kAxisDb;
 		const float t = (db + kAxisDb) / (2.0f * kAxisDb); // 0 at -kAxisDb, 0.5 at unity, 1 at +kAxisDb
 		return plot.bottom() - std::clamp(t, 0.0f, 1.0f) * plot.height();
 	};
 
+	// THE GRID: a line every 6 dB (half the axis's half-range), fainter between — the house plot discipline
+	// (`plot_grid.h`: one pixel wide, alpha carries the faintness). The unity line is the bright one; the gridlines
+	// are where a hand reads "+6 dB" without counting pixels.
+	canvas.setColor(withAlpha(kLine, plot::kFineAlpha));
+	for (float db = -kAxisDb + 6.0f; db < kAxisDb; db += 6.0f) {
+		if (std::fabs(db) < 1e-3f) {
+			continue; // unity gets the bright line below, not a faint one here
+		}
+		const float y = yOf(std::pow(10.0f, db / 20.0f));
+		canvas.segment(plot.x() + 1.0f, y, plot.right() - 1.0f, y, plot::kLineWidth, true);
+	}
+
 	canvas.setColor(kDisabled);
 	const float unityY = yOf(1.0f);
 	canvas.segment(plot.x(), unityY, plot.right(), unityY, 1.0f, true);
 
-	// **ONE WAVEFORM — THE COMPOSITE.** The device applies its three laws as a PRODUCT per sample
-	// (`out = x · g_attack · g_pump · g_sustain`), so the picture of what the device DOES is that product: one
-	// line, boost above unity and cut below it. Kilohearts draws exactly this — one curve, no component traces
-	// behind it; the card's knobs are how a hand finds out which phase bent what. `gainOf` already floors its
-	// envelope input at kEnvelopeFloor, so the law's own zero reads as -kAxisDb on the axis — the bottom end,
-	// exactly where "no gain" belongs.
+	// THE TIME GRID: faint verticals at 1, 10 and 100 ms on the log axis, so a hand can tell the onset (left of
+	// 10 ms) from the tails without counting pixels.
+	const auto xOfSeconds = [&](double seconds) {
+		const double t = std::log(seconds / tsh::kPlotStartSeconds) / std::log(tsh::kPlotEndSeconds / tsh::kPlotStartSeconds);
+		return plot.x() + static_cast<float>(std::clamp(t, 0.0, 1.0)) * plot.width();
+	};
+	canvas.setColor(withAlpha(kLine, plot::kFineAlpha));
+	for (const double seconds : { 0.001, 0.010, 0.100 }) {
+		const float x = xOfSeconds(seconds);
+		canvas.segment(x, plot.y() + 1.0f, x, plot.bottom() - 1.0f, plot::kLineWidth, true);
+	}
+
+	// **ONE CURVE — THE GAIN OVER A HIT.** The card fills `composite` from the engine itself run over the reference
+	// hit, so this line is what the device applies at each moment of a hit: onset at the left, early and late tail
+	// to the right, unity wherever no phase is acting.
 	const std::vector<float>& curve = laws_.composite;
 	if (curve.size() >= 2) {
 		canvas.setColor(tokens::kValue);
 		for (size_t i = 1; i < curve.size(); ++i) {
-			const float x0 = plot.x() + static_cast<float>(i - 1) / static_cast<float>(curve.size() - 1) * plot.width();
-			const float x1 = plot.x() + static_cast<float>(i) / static_cast<float>(curve.size() - 1) * plot.width();
+			const float x0 = xOfSeconds(tsh::plotTimeAt(i - 1, curve.size()));
+			const float x1 = xOfSeconds(tsh::plotTimeAt(i, curve.size()));
 			canvas.segment(x0, yOf(curve[i - 1]), x1, yOf(curve[i]), 2.0f, true);
 		}
 	}
 
 	canvas.setColor(kDisabled);
-	canvas.text("envelope", font(dyn_meter::kCaptionSize), visage::Font::kCenter, plot.x(), plot.bottom() + 1.0f,
+	canvas.text("time after the hit", font(dyn_meter::kCaptionSize), visage::Font::kCenter, plot.x(), plot.bottom() + 1.0f,
 	            plot.width(), dyn_meter::kCaptionHeight);
 }
 
@@ -200,20 +225,26 @@ float TshaperCard::openHeight() {
 
 void TshaperCard::foldedChanged() { layOut(); }
 
+tsh::Settings TshaperCard::currentSettings() const {
+	tsh::Row row {};
+	for (size_t i = 0; i < row.size(); ++i) {
+		row[i] = static_cast<float>(control(static_cast<tsh::Param>(i)).value());
+	}
+	return tsh::stateOf(row, row.size()).settings;
+}
+
 void TshaperCard::refreshGraph() {
 	if (graph_ == nullptr) {
 		return;
 	}
+	const tsh::Settings s = currentSettings();
+	if (drawnFrom_ == s) {
+		return;
+	}
+	drawnFrom_ = s;
 	TshaperGraph::Laws laws;
 	laws.composite.resize(TshaperGraph::kCurvePoints);
-	const double master = std::clamp(static_cast<double>(control(tsh::Param::Amount).value()), 0.0, 1.0);
-	const double a = master * tsh::bipolarExponent(control(tsh::Param::Attack).value());
-	const double p = master * tsh::bipolarExponent(control(tsh::Param::Pump).value());
-	const double s = master * tsh::bipolarExponent(control(tsh::Param::Sustain).value());
-	for (size_t i = 0; i < TshaperGraph::kCurvePoints; ++i) {
-		const float env = static_cast<float>(i) / static_cast<float>(TshaperGraph::kCurvePoints - 1);
-		laws.composite[i] = tsh::gainOf(env, a) * tsh::gainOf(env, p) * tsh::gainOf(env, s);
-	}
+	tsh::gainOverReferenceHit(s, laws.composite);
 	graph_->setLaws(std::move(laws));
 }
 

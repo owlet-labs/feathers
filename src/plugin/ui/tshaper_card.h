@@ -25,36 +25,37 @@
 #include "plugin/ui/widget_registry.h"
 
 #include <memory>
+#include <optional>
 #include <vector>
 
 // THE TRANSIENT SHAPER'S CARD — the whole device, and its card is all there is: no expanded view exists for this
-// device (`hasExpanded = false`), so every control lives here. The ENVELOPE GRAPH spans the full width as the top
-// row; BELOW it sit the knobs — Amount (the master scale on all three exponents) beside the three TIMES, with the
-// three AMOUNTS under them. All four amounts read the same way: up boosts their phase, down presses it, centre does
-// nothing. The graph draws what the DSP runs (`fx::tshaper::gainOf`, the same function): a symmetric dB axis about
-// unity so boost draws above the line and cut below, and ONE COMPOSITE WAVEFORM — the product of the three laws,
-// which is exactly the gain the device applies per sample — over the three faint component traces.
+// device (`hasExpanded = false`), so every control lives here. The GAIN GRAPH spans the full width as the top row;
+// BELOW it sit the knobs — Amount (the master scale on all three phases) and the three phase AMOUNTS and Mix, with
+// the three TIMES under them. All three phase amounts read the same way: up boosts their phase, down cuts it,
+// centre does nothing. The graph draws what the DSP runs — the engine itself, rendered over a reference hit
+// (`fx::tshaper::gainOverReferenceHit`) — as ONE curve of gain over a log time axis, on a dB axis symmetric about
+// unity so boost draws above the line and cut below.
 //
-// THE GRAPH IS A PICTURE OF THE LAWS, NOT A CONTROL: it offers no gestures of its own; every control is a knob on
+// THE GRAPH IS A PICTURE OF THE DEVICE, NOT A CONTROL: it offers no gestures of its own; every control is a knob on
 // the card, and the enable is the square in the head, drawn by `FxCard`.
 
 namespace feathers::ui {
 
-/// THE ENVELOPE GRAPH — ONE curve: the composite gain the device applies (the product of its three laws) over an
-/// envelope axis, drawn as a single line. A frame, not a `ControlFace`: it draws and offers nothing; the card's
-/// knobs are the controls. Kilohearts' Transient Shaper draws exactly one waveform here — the picture of what the
-/// device DOES, not three component curves behind it.
+/// THE GAIN GRAPH — ONE curve: the gain the device applies over the course of a reference hit, on a log time axis
+/// (`fx::tshaper::plotTimeAt`). A frame, not a `ControlFace`: it draws and offers nothing; the card's knobs are the
+/// controls. One curve, as Kilohearts draws it: the picture of what the device DOES, onset at the left and the
+/// tails to the right, so a knob visibly bends only its own stretch of the line.
 class TshaperGraph final : public visage::Frame {
 public:
 	TshaperGraph() = default;
 
 	void draw(visage::Canvas& canvas) override;
 
-	/// WHAT THE GRAPH DRAWS — ONE point list over one envelope axis (0..1): the composite gain per envelope level.
-	/// Set by the card from the device's current values every frame it updates; a test reads it back to assert the
+	/// WHAT THE GRAPH DRAWS — ONE point list over the log time axis: the device's gain at each point of the reference
+	/// hit. Set by the card from the device's current values when they change; a test reads it back to assert the
 	/// picture's numbers.
 	struct Laws {
-		std::vector<float> composite {}; ///< product of the three laws at env = 0..1 — the one curve drawn
+		std::vector<float> composite {}; ///< the device's gain at plotTimeAt(i, kCurvePoints) — the one curve drawn
 	};
 
 	[[nodiscard]] const Laws& laws() const noexcept { return laws_; }
@@ -64,10 +65,10 @@ public:
 	/// graph's lesson: one number, not two that must agree).
 	[[nodiscard]] visage::Bounds plotBounds() const;
 
-	static constexpr size_t kCurvePoints = 64;
+	static constexpr size_t kCurvePoints = 128;
 
-	/// **THE VERTICAL AXIS SPANS ±kAxisDb dB ABOUT UNITY**, the same travel as `tsh::kShapingOctaves` in dB: a
-	/// shaping amount at its extreme takes or gives exactly that much, so a curve pinned to an end of the axis is
+	/// **THE VERTICAL AXIS SPANS ±kAxisDb dB ABOUT UNITY**, one phase's full travel (`tsh::kMaxRatio`, 4 = +12 dB):
+	/// a phase amount at its extreme takes or gives exactly that much, so a curve pinned to an end of the axis is
 	/// saying "the knob is all the way over there", not being clipped arbitrarily. Unity sits at dead centre and
 	/// boost draws above it — the old one-sided -60..0 dBFS axis made every boost invisible (it drew AT the top).
 	static constexpr float kAxisDb = 12.0f;
@@ -120,7 +121,10 @@ public:
 private:
 	void layOut();
 	[[nodiscard]] DeviceControl& control(fx::tshaper::Param p) const;
+	/// RE-RENDERS THE REFERENCE HIT only when the settings it is drawn from changed (`drawnFrom_`): the render is
+	/// a few thousand engine samples, cheap but not free every frame.
 	void refreshGraph();
+	[[nodiscard]] fx::tshaper::Settings currentSettings() const;
 
 	backplane::DeviceHost& host_;
 	DeviceInstanceId device_ = kNoInstance;
@@ -136,6 +140,7 @@ private:
 	std::unique_ptr<Knob> sustain_;
 	std::unique_ptr<Knob> mix_;
 	std::unique_ptr<TshaperGraph> graph_;
+	std::optional<fx::tshaper::Settings> drawnFrom_;
 	ModState* mod_ = nullptr;
 	EditHistory* history_ = nullptr;
 };

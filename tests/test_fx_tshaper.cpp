@@ -30,8 +30,9 @@
 #include <vector>
 
 // THE TRANSIENT SHAPER — every claim is a value: the neutral patch is the dry signal to the bit, each amount's
-// exponent is what `shapingOf` says it is, the followers' levels are an independent restatement of the one-pole
-// equation, and the tail reaches exact silence.
+// exponent is what `shapingOf` says it is, the four followers and the gain they earn are an independent
+// restatement of the detector, a steady tone passes at unity, each phase acts only in its own stretch of a hit,
+// the result does not depend on the input's level, and the tail reaches exact silence.
 
 namespace tsh = feathers::fx::tshaper;
 
@@ -40,20 +41,77 @@ namespace {
 constexpr double kSampleRate = 48000.0;
 constexpr int kBlock = 256;
 
-/// THE INDEPENDENT RESTATEMENT of the follower equation — written out from the definition of a one-pole, not
-/// read from the device: `env += (level - env) * step` per sample, floored at zero under kEnvelopeFloor. The
-/// steps are recomputed here from the time constants in seconds, the way `dsp::compander::coefFor` defines them.
+/// THE INDEPENDENT RESTATEMENT of the detector and its gain — written out from the header's description, not read
+/// from the device: `held` takes a peak at once, re-arms its hold on a peak within kRearmFraction, and releases
+/// after kHoldSeconds; `onset` climbs toward `held` and drops with it; `pump` and `body` snap up to `held` and
+/// release toward it. One-pole steps are recomputed here from seconds, the way `dsp::compander::coefFor` defines them.
 struct Restatement {
 	static float step(double seconds, double rate) {
+		if (seconds <= 0.0) {
+			return 1.0f;
+		}
 		return static_cast<float>(1.0 - std::exp(-1.0 / std::max(1.0, seconds * rate)));
 	}
-	static void follow(float& env, float level, float up, float down, float floorValue) {
-		env += (level - env) * (level > env ? up : down);
-		if (env < floorValue) {
-			env = 0.0f;
-		}
+	static float toward(float env, float target, float stepValue) {
+		env += (target - env) * stepValue;
+		return env < tsh::kEnvelopeFloor ? 0.0f : env;
 	}
+	static float ratio(float num, float den) {
+		return num > tsh::kEnvelopeFloor ? num / std::max(den, tsh::kEnvelopeFloor) : 1.0f;
+	}
+	static double phaseGain(float r, double exponent) {
+		const double clamped = std::min(std::max(static_cast<double>(r), 1.0), static_cast<double>(tsh::kMaxRatio));
+		return std::pow(clamped, exponent);
+	}
+
+	explicit Restatement(const tsh::Settings& s, double rate = kSampleRate) {
+		const tsh::Times t = tsh::timesOf(s);
+		onsetStep = step(t.fast, rate);
+		pumpStep = step(t.pumpRelease, rate);
+		bodyStep = step(t.slow, rate);
+		peakStep = step(tsh::kPeakReleaseSeconds, rate);
+		holdSamples = static_cast<int>(std::lround(tsh::kHoldSeconds * rate));
+		const double master = std::min(std::max(static_cast<double>(s.amount), 0.0), 1.0);
+		attackExp = master * (2.0 * s.attack - 1.0);
+		pumpExp = master * (2.0 * s.pump - 1.0);
+		sustainExp = master * (2.0 * s.sustain - 1.0);
+	}
+	/// ONE SAMPLE: advances the followers on |x| and returns the gain the shaped (mix 1) signal earns.
+	double advance(float x) {
+		const float level = std::fabs(x);
+		if (level >= held) {
+			held = level;
+			holdLeft = holdSamples;
+		}
+		else if (level >= held * tsh::kRearmFraction) {
+			holdLeft = holdSamples;
+		}
+		else if (holdLeft > 0) {
+			--holdLeft;
+		}
+		else {
+			held = toward(held, level, peakStep);
+		}
+		onset = held < onset ? held : toward(onset, held, onsetStep);
+		pump = held >= pump ? held : toward(pump, held, pumpStep);
+		body = held >= body ? held : toward(body, held, bodyStep);
+		return phaseGain(ratio(held, onset), attackExp) * phaseGain(ratio(pump, held), pumpExp) *
+		       phaseGain(ratio(body, pump), sustainExp);
+	}
+	[[nodiscard]] std::array<float, 4> levels() const { return { held, onset, pump, body }; }
+
+	float onsetStep = 1.0f, pumpStep = 1.0f, bodyStep = 1.0f, peakStep = 1.0f;
+	int holdSamples = 0;
+	double attackExp = 0.0, pumpExp = 0.0, sustainExp = 0.0;
+	float held = 0.0f, onset = 0.0f, pump = 0.0f, body = 0.0f;
+	int holdLeft = 0;
 };
+
+using Levels = std::array<float, tsh::Tshaper::kFollowers>;
+constexpr size_t kHeld = tsh::Tshaper::Held;
+constexpr size_t kOnset = tsh::Tshaper::Onset;
+constexpr size_t kPumpEnv = tsh::Tshaper::Pump;
+constexpr size_t kBody = tsh::Tshaper::Body;
 
 /// THE ENGINE DIRECTLY — the levels seam lives on `Tshaper`, so a case that asserts the DETECTION holds the
 /// engine, not the ops table's opaque storage.
@@ -63,8 +121,15 @@ public:
 	void reset() { engine_.reset(); }
 	void set(const tsh::Settings& s) { engine_.setTarget(s); }
 	void process(float* l, float* r, int frames) { engine_.processStereo(l, r, frames); }
-	[[nodiscard]] std::array<float, 3> leftLevels() const { return engine_.levelsForTest().left; }
-	[[nodiscard]] std::array<float, 3> rightLevels() const { return engine_.levelsForTest().right; }
+	/// THE WHOLE BUFFER, in blocks of kBlock (the last one short), both channels the same buffer (the mono road).
+	void run(std::vector<float>& io) {
+		for (size_t i = 0; i < io.size(); i += static_cast<size_t>(kBlock)) {
+			const int n = static_cast<int>(std::min(io.size() - i, static_cast<size_t>(kBlock)));
+			engine_.processMono(io.data() + i, n);
+		}
+	}
+	[[nodiscard]] Levels leftLevels() const { return engine_.levelsForTest().left; }
+	[[nodiscard]] Levels rightLevels() const { return engine_.levelsForTest().right; }
 
 private:
 	tsh::Tshaper engine_ {};
@@ -105,6 +170,18 @@ tsh::Settings neutral() {
 	return s;
 }
 
+/// A DRUM-LIKE HIT: `lead` samples of silence, then a tone that starts at full level and decays exponentially —
+/// the shape whose phases the device exists to shape. `hz` 0 gives a positive DC hit, whose gain is out/in exactly.
+std::vector<float> hit(int frames, float level, double decaySeconds, double hz = 120.0, int lead = 0) {
+	std::vector<float> out(static_cast<size_t>(frames), 0.0f);
+	for (int i = lead; i < frames; ++i) {
+		const double t = static_cast<double>(i - lead) / kSampleRate;
+		const double carrier = hz > 0.0 ? std::sin(2.0 * 3.14159265358979323846 * hz * t + 1.0) : 1.0;
+		out[static_cast<size_t>(i)] = static_cast<float>(level * std::exp(-t / decaySeconds) * carrier);
+	}
+	return out;
+}
+
 /// A burst then silence — the shape the tail cases drive.
 std::vector<float> burst(int frames, float level = 0.8f) {
 	std::vector<float> out(frames);
@@ -133,38 +210,35 @@ TEST_CASE("the neutral patch's exponents are exactly zero, and an exponent of ze
 	}
 }
 
-TEST_CASE("each amount's exponent is what its declaration says: ALL FOUR read bipolar around unity, the master scales them") {
-	// Every phase amount reads the same way now — including Pump. The sign is NEGATED on purpose: the gain law is
-	// env^exponent and a real signal's envelope sits BELOW unity, where a positive exponent attenuates — so "up
-	// boosts" for an audible signal means up drives the exponent toward MINUS kShapingOctaves. Down presses (its
-	// exponent goes positive and presses sub-unity envelopes further); centre does nothing.
+TEST_CASE("each amount's exponent is what its declaration says: ALL THREE read bipolar around unity, the master scales them") {
+	// Every ratio is >= 1, so a positive exponent BOOSTS its phase: up is +1, down -1, centre 0.
 	for (const float amount : { 0.0f, 0.25f, 0.5f, 0.75f, 1.0f }) {
-		const double expected = -tsh::kShapingOctaves * (2.0 * static_cast<double>(amount) - 1.0);
+		const double expected = 2.0 * static_cast<double>(amount) - 1.0;
 		CHECK(tsh::bipolarExponent(amount) == doctest::Approx(expected));
 	}
-	CHECK(tsh::bipolarExponent(0.0) == tsh::kShapingOctaves);   // bottom of travel: down cuts, so the exponent is +2
-	CHECK(tsh::bipolarExponent(0.5) == 0.0);                   // centre: no shaping
-	CHECK(tsh::bipolarExponent(1.0) == -tsh::kShapingOctaves);  // top: up = boost, exponent -2
+	CHECK(tsh::bipolarExponent(0.0) == -1.0); // bottom of travel: down cuts
+	CHECK(tsh::bipolarExponent(0.5) == 0.0);  // centre: no shaping
+	CHECK(tsh::bipolarExponent(1.0) == 1.0);  // top: up boosts
 
 	// Out-of-range amounts clamp rather than run away: a route's offset cannot invent an exponent.
-	CHECK(tsh::bipolarExponent(-3.0f) == tsh::kShapingOctaves);
-	CHECK(tsh::bipolarExponent(9.0f) == -tsh::kShapingOctaves);
+	CHECK(tsh::bipolarExponent(-3.0f) == -1.0);
+	CHECK(tsh::bipolarExponent(9.0f) == 1.0);
 
-	// THE MASTER AMOUNT scales every exponent toward unity: at 0 all three are exactly 0 (the patch is dry),
-	// at 1 they are the full travel of their own knobs.
+	// THE MASTER AMOUNT scales every exponent: at 0 all three are exactly 0 (the patch is dry), at 1 they are
+	// the full travel of their own knobs.
 	const tsh::Shaping zeroed = tsh::shapingOf(0.0f, 0.0f, 1.0f, 1.0f);
 	CHECK(zeroed.attackExponent == 0.0);
 	CHECK(zeroed.pumpExponent == 0.0);
 	CHECK(zeroed.sustainExponent == 0.0);
-	const tsh::Shaping full = tsh::shapingOf(1.0f, 1.0f, 1.0f, 1.0f);
-	CHECK(full.attackExponent == doctest::Approx(-tsh::kShapingOctaves));
-	CHECK(full.pumpExponent == doctest::Approx(-tsh::kShapingOctaves));
-	CHECK(full.sustainExponent == doctest::Approx(-tsh::kShapingOctaves));
+	const tsh::Shaping full = tsh::shapingOf(1.0f, 1.0f, 0.0f, 1.0f);
+	CHECK(full.attackExponent == doctest::Approx(1.0));
+	CHECK(full.pumpExponent == doctest::Approx(-1.0));
+	CHECK(full.sustainExponent == doctest::Approx(1.0));
 	const tsh::Shaping half = tsh::shapingOf(0.5f, 1.0f, 1.0f, 1.0f);
-	CHECK(half.attackExponent == doctest::Approx(-0.5 * tsh::kShapingOctaves));
+	CHECK(half.attackExponent == doctest::Approx(0.5));
 	// An out-of-range master clamps like every other control: it cannot scale past its declared travel.
 	const tsh::Shaping over = tsh::shapingOf(9.0f, 1.0f, 1.0f, 1.0f);
-	CHECK(over.attackExponent == doctest::Approx(-tsh::kShapingOctaves));
+	CHECK(over.attackExponent == doctest::Approx(1.0));
 }
 
 TEST_CASE("the timing knobs are log2 seconds whose bottom means NO TIME AT ALL, and timesOf restates them") {
@@ -200,17 +274,29 @@ TEST_CASE("the timing knobs are log2 seconds whose bottom means NO TIME AT ALL, 
 	CHECK(fromSettings.slow == doctest::Approx(tsh::kSlowSeconds).epsilon(1e-6));
 }
 
-TEST_CASE("gainOf is the power the envelope earns, floored so silence is exactly silent") {
-	// An exponent of +2 squares the envelope; -2 raises an envelope below unity (its reciprocal, floored).
-	CHECK(tsh::gainOf(0.5f, 2.0) == doctest::Approx(0.25));
-	CHECK(tsh::gainOf(0.5f, -2.0) == doctest::Approx(4.0));
-	// Silence and the floor never see a zero power: the floor is the smallest envelope that can be raised.
-	CHECK(tsh::gainOf(0.0f, 2.0) == doctest::Approx(tsh::kEnvelopeFloor * tsh::kEnvelopeFloor));
-	CHECK(tsh::gainOf(-1.0f, 2.0) == doctest::Approx(tsh::kEnvelopeFloor * tsh::kEnvelopeFloor));
-	// The law stays finite for a finite envelope at every exponent in range.
-	for (const double e : { -2.0, -0.5, 0.0, 0.5, 2.0 }) {
-		CHECK(std::isfinite(tsh::gainOf(0.7f, e)));
+TEST_CASE("a phase's gain is its ratio clamped to 1..kMaxRatio, raised to its exponent; silence has no phase") {
+	// THE CLAMP'S LOWER END: a ratio at or under 1 means the phase is not happening, and gains exactly 1 at every
+	// exponent — this is what makes a steady signal pass untouched.
+	for (const double e : { -1.0, -0.5, 0.5, 1.0 }) {
+		CHECK(tsh::gainOf(1.0f, e) == 1.0f);
+		CHECK(tsh::gainOf(0.3f, e) == 1.0f);
 	}
+	// In range, the power: 2^1 = 2, 2^-1 = 0.5, 2^0.5 = sqrt 2.
+	CHECK(tsh::gainOf(2.0f, 1.0) == doctest::Approx(2.0));
+	CHECK(tsh::gainOf(2.0f, -1.0) == doctest::Approx(0.5));
+	CHECK(tsh::gainOf(2.0f, 0.5) == doctest::Approx(std::sqrt(2.0)));
+	// THE UPPER END: past kMaxRatio the phase has said all it can (±12 dB at a full knob).
+	CHECK(tsh::gainOf(1000.0f, 1.0) == doctest::Approx(tsh::kMaxRatio));
+	CHECK(tsh::gainOf(1000.0f, -1.0) == doctest::Approx(1.0 / tsh::kMaxRatio));
+	CHECK(tsh::gainOf(std::numeric_limits<float>::infinity(), 1.0) == doctest::Approx(tsh::kMaxRatio));
+
+	// THE RATIO: numerator over a floored denominator; a numerator under the floor is silence, and silence is 1.
+	CHECK(tsh::ratioOf(0.5f, 0.25f) == doctest::Approx(2.0));
+	CHECK(tsh::ratioOf(0.5f, 0.0f) == doctest::Approx(0.5 / tsh::kEnvelopeFloor)); // finite out of silence
+	CHECK(tsh::ratioOf(0.0f, 0.0f) == 1.0f);
+	CHECK(tsh::ratioOf(tsh::kEnvelopeFloor, 0.5f) == 1.0f);
+	// SCALE-FREE: the same shape at any level is the same ratio — the level-independence claim at its root.
+	CHECK(tsh::ratioOf(0.5f * 0.01f, 0.25f * 0.01f) == doctest::Approx(tsh::ratioOf(0.5f, 0.25f)));
 }
 
 //--------------------------------------------------------------------------------------------------//
@@ -282,50 +368,224 @@ TEST_CASE("the neutral patch passes the input to the bit, at every Mix and every
 // THE DETECTION — the followers' levels against an independent restatement.                                   //
 //--------------------------------------------------------------------------------------------------//
 
-TEST_CASE("the fast and slow followers track the level with their own steps, and the pump snaps open on a rise") {
-	Engine e;
-	e.prepare();
-	tsh::Settings s = neutral();
-	s.attack = 1.0f; // top: exponent -2 (up boosts) — but the LEVELS are what is asserted here, not the gain
-	s.pump = 1.0f;
-	s.sustain = 0.0f;
-	e.set(s);
+TEST_CASE("the four followers and the output are what the detector's description says, sample for sample") {
+	// THE VALUE PIN FOR THE WHOLE RENDER: an independent restatement of the detector (the `Restatement` above,
+	// written from the header) run beside the engine on a hit, a second hit and a decay, at several shaped
+	// patches. The followers' levels must agree after every block, and every output sample must be x · g with g
+	// restated. A wrong follower, a missing re-arm, swapped ratios or a sign error each fail here by value.
+	struct Patch {
+		float attack, pump, sustain, amount;
+	};
+	for (const Patch patch : { Patch { 1.0f, 0.5f, 0.5f, 1.0f }, Patch { 0.0f, 1.0f, 0.0f, 1.0f },
+	                           Patch { 0.5f, 0.0f, 1.0f, 1.0f }, Patch { 0.8f, 0.3f, 0.9f, 0.6f } }) {
+		CAPTURE(patch.attack);
+		CAPTURE(patch.pump);
+		CAPTURE(patch.sustain);
+		tsh::Settings s = neutral();
+		s.attack = patch.attack;
+		s.pump = patch.pump;
+		s.sustain = patch.sustain;
+		s.amount = patch.amount;
 
-	// A constant level: every follower climbs toward it by its own step per sample. Two buffers, identical
-	// content: the roads are independent, so each channel's followers see the LEVEL, not the other road's output.
-	const float level = 0.5f;
-	std::vector<float> ioL(kBlock, level), ioR(kBlock, level);
-	e.process(ioL.data(), ioR.data(), kBlock);
+		std::vector<float> in = hit(kBlock * 40, 0.6f, 0.04, 110.0, 64);
+		const std::vector<float> second = hit(kBlock * 40, 0.3f, 0.02, 230.0, 0);
+		in.insert(in.end(), second.begin(), second.end());
 
-	const auto left = e.leftLevels();
-	// THE RESTATEMENT, written from the one-pole definition: env_{n+1} = env_n + (level - env_n) * step.
-	const float fastStep = Restatement::step(tsh::kFastSeconds, kSampleRate);
-	const float slowStep = Restatement::step(tsh::kSlowSeconds, kSampleRate);
-	const float pumpStep = Restatement::step(tsh::kPumpReleaseSeconds, kSampleRate);
-
-	float fast = 0.0f, slow = 0.0f, pump = 0.0f;
-	for (int i = 0; i < kBlock; ++i) {
-		Restatement::follow(fast, level, fastStep, fastStep, tsh::kEnvelopeFloor);
-		Restatement::follow(slow, level, slowStep, slowStep, tsh::kEnvelopeFloor);
-		Restatement::follow(pump, level, 1.0f, pumpStep, tsh::kEnvelopeFloor);
+		Engine e;
+		e.prepare();
+		e.set(s);
+		Restatement r(s);
+		std::vector<float> out = in;
+		for (size_t start = 0; start < in.size(); start += static_cast<size_t>(kBlock)) {
+			e.process(out.data() + start, out.data() + start, kBlock);
+			for (size_t i = start; i < start + static_cast<size_t>(kBlock); ++i) {
+				const double g = r.advance(in[i]);
+				CHECK(out[i] == doctest::Approx(in[i] * g).epsilon(1e-4).scale(1e-6));
+			}
+			const Levels engineLevels = e.leftLevels();
+			const auto restated = r.levels();
+			for (size_t f = 0; f < engineLevels.size(); ++f) {
+				CHECK(engineLevels[f] == doctest::Approx(restated[f]).epsilon(1e-4).scale(1e-7));
+			}
+		}
 	}
-	CHECK(left[0] == doctest::Approx(fast).epsilon(1e-5));
-	CHECK(left[1] == doctest::Approx(slow).epsilon(1e-5));
-	// THE PUMP'S SNAP: its rise is instant, so after one sample of a rising level it IS the level.
-	CHECK(left[2] == doctest::Approx(level));
+}
 
-	// The right channel ran the same numbers on identical content — its followers agree with the left's.
-	const auto right = e.rightLevels();
-	CHECK(right[0] == doctest::Approx(fast).epsilon(1e-5));
+TEST_CASE("a steady tone passes at unity whatever the knobs say, from 41 Hz to 9 kHz") {
+	// THE CLAIM THE RATIOS BUY: on a signal that is not changing there is no phase to shape. `held` sits at the
+	// tone's peak through every cycle (the hold outlasts half a 41 Hz period; the re-arm covers a sampled peak that
+	// falls short of the true one), so every ratio is 1 and every gain exactly 1 — at every knob extreme, both ways.
+	for (const double hz : { 41.0, 61.7, 100.0, 441.0, 997.0, 3001.0, 9001.0 }) {
+		CAPTURE(hz);
+		for (const float knob : { 0.0f, 1.0f }) {
+			CAPTURE(knob);
+			tsh::Settings s = neutral();
+			s.attack = knob;
+			s.pump = knob;
+			s.sustain = knob;
+			std::vector<float> in(static_cast<size_t>(kSampleRate), 0.0f);
+			for (size_t i = 0; i < in.size(); ++i) {
+				in[i] = static_cast<float>(0.5 * std::sin(2.0 * 3.14159265358979323846 * hz * static_cast<double>(i) / kSampleRate + 0.3));
+			}
+			std::vector<float> out = in;
+			Engine e;
+			e.prepare();
+			e.set(s);
+			e.run(out);
+			// After the onset (the first 100 ms is the tone's own attack, which Attack is MEANT to shape), every
+			// sample is the input: the shaper has nothing to do on a steady tone.
+			size_t worst = 0;
+			double worstDb = 0.0;
+			for (size_t i = static_cast<size_t>(0.1 * kSampleRate); i < in.size(); ++i) {
+				if (std::fabs(in[i]) > 1e-3f) {
+					const double db = std::fabs(20.0 * std::log10(static_cast<double>(out[i]) / static_cast<double>(in[i])));
+					if (db > worstDb) {
+						worstDb = db;
+						worst = i;
+					}
+				}
+			}
+			CAPTURE(worst);
+			CHECK(worstDb < 0.001);
+		}
+	}
+}
+
+TEST_CASE("Attack acts only on the onset: its full boost on a hit's first samples, exactly nothing once the hit falls") {
+	// A DC hit (a positive level, so the gain is out/in exactly): `held` jumps to it on the first sample while
+	// `onset` has climbed one Attack-Time step, so the attack ratio is far past kMaxRatio and the gain is ±12 dB
+	// exactly. Once `held` starts to fall (after the hold), `onset` drops with it and the ratio is exactly 1.
+	for (const float attack : { 0.0f, 1.0f }) {
+		CAPTURE(attack);
+		tsh::Settings s = neutral();
+		s.attack = attack;
+		std::vector<float> in = hit(kBlock * 24, 0.5f, 0.04, 0.0);
+		std::vector<float> out = in;
+		Engine e;
+		e.prepare();
+		e.set(s);
+		e.run(out);
+		const float expected = attack > 0.5f ? tsh::kMaxRatio : 1.0f / tsh::kMaxRatio;
+		CHECK(out[0] == doctest::Approx(in[0] * expected));
+		// THE TAIL IS UNTOUCHED BY ATTACK: from 20 ms on (the hold ends ~14 ms in), out is in to the bit.
+		for (size_t i = static_cast<size_t>(0.02 * kSampleRate); i < in.size(); ++i) {
+			CHECK(out[i] == in[i]);
+		}
+	}
+}
+
+TEST_CASE("Pump and Sustain leave a hit's onset alone: the first 10 ms are the input to the bit at their extremes") {
+	// While `held` holds the hit's peak, `pump` and `body` sit at it too (they snap up to `held` and have nothing
+	// to trail yet): both tail ratios are exactly 1, so neither knob can reach the onset. This is the coupling the
+	// old absolute-level law had — Sustain at full bent the attack — pinned as gone.
+	for (const float pump : { 0.0f, 0.5f, 1.0f }) {
+		for (const float sustain : { 0.0f, 0.5f, 1.0f }) {
+			CAPTURE(pump);
+			CAPTURE(sustain);
+			tsh::Settings s = neutral();
+			s.pump = pump;
+			s.sustain = sustain;
+			std::vector<float> in = hit(kBlock * 40, 0.5f, 0.04, 0.0);
+			std::vector<float> out = in;
+			Engine e;
+			e.prepare();
+			e.set(s);
+			e.run(out);
+			for (size_t i = 0; i < static_cast<size_t>(0.01 * kSampleRate); ++i) {
+				CHECK(out[i] == in[i]);
+			}
+			// AND THEY DO ACT ON THE TAIL — the first assertion is not vacuous: at 150 ms an off-centre knob has moved
+			// the gain, upward for up and downward for down.
+			const size_t late = static_cast<size_t>(0.15 * kSampleRate);
+			REQUIRE(late < in.size());
+			const double g = static_cast<double>(out[late]) / static_cast<double>(in[late]);
+			if (pump == 0.5f && sustain == 0.5f) {
+				CHECK(g == 1.0);
+			}
+			else if (pump >= 0.5f && sustain >= 0.5f) {
+				CHECK(g > 1.01);
+			}
+			else if (pump <= 0.5f && sustain <= 0.5f) {
+				CHECK(g < 0.99);
+			}
+		}
+	}
+}
+
+TEST_CASE("Pump and Sustain partition the tail: their gains multiply, each owning its own stretch") {
+	// THE ANTI-DOUBLE-COUNT CLAIM: pumpRatio · sustainRatio = body/held, so with both knobs up the gain at every
+	// sample is the product of each knob's gain alone (until a ratio clamps). And their stretches are distinct:
+	// the pump's share grows first, the sustain's later.
+	const std::vector<float> in = hit(kBlock * 40, 0.5f, 0.03, 0.0);
+	const auto gains = [&](float pump, float sustain) {
+		tsh::Settings s = neutral();
+		s.pump = pump;
+		s.sustain = sustain;
+		std::vector<float> out = in;
+		Engine e;
+		e.prepare();
+		e.set(s);
+		e.run(out);
+		std::vector<double> g(in.size());
+		for (size_t i = 0; i < in.size(); ++i) {
+			g[i] = static_cast<double>(out[i]) / static_cast<double>(in[i]);
+		}
+		return g;
+	};
+	const auto pumpOnly = gains(0.75f, 0.5f);
+	const auto sustainOnly = gains(0.5f, 0.75f);
+	const auto both = gains(0.75f, 0.75f);
+	for (size_t i = 0; i < static_cast<size_t>(0.12 * kSampleRate); ++i) {
+		CHECK(both[i] == doctest::Approx(pumpOnly[i] * sustainOnly[i]).epsilon(1e-4));
+	}
+	// THE PUMP'S STRETCH COMES FIRST: at 25 ms (just past the hold) the pump has moved the gain more than the
+	// sustain has, and by 150 ms the sustain's share has grown past where it was at 25 ms.
+	const size_t early = static_cast<size_t>(0.025 * kSampleRate);
+	const size_t late = static_cast<size_t>(0.15 * kSampleRate);
+	CHECK(pumpOnly[early] > sustainOnly[early]);
+	CHECK(sustainOnly[late] > sustainOnly[early]);
+}
+
+TEST_CASE("the shaping does not depend on the input's level: a hit at -6 dBFS and at -30 dBFS earn the same gain") {
+	// THE OTHER THING THE RATIOS BUY: the old law raised absolute levels to powers, so a quieter drum was shaped
+	// differently. A ratio of two followers of the same signal is scale-free, so the gain sample for sample is the
+	// same at any level (until the floor, -100 dBFS, far below this case).
+	tsh::Settings s = neutral();
+	s.attack = 0.9f;
+	s.pump = 0.2f;
+	s.sustain = 0.85f;
+	const auto gainsAt = [&](float level) {
+		std::vector<float> in = hit(kBlock * 30, level, 0.05, 90.0, 32);
+		std::vector<float> out = in;
+		Engine e;
+		e.prepare();
+		e.set(s);
+		e.run(out);
+		std::vector<double> g(in.size(), 1.0);
+		for (size_t i = 0; i < in.size(); ++i) {
+			if (std::fabs(in[i]) > level * 1e-3f) {
+				g[i] = static_cast<double>(out[i]) / static_cast<double>(in[i]);
+			}
+		}
+		return g;
+	};
+	const auto loud = gainsAt(0.5f);
+	const auto quiet = gainsAt(0.5f * 0.0625f); // -24 dB further down
+	bool shaped = false;
+	for (size_t i = 0; i < loud.size(); ++i) {
+		CHECK(quiet[i] == doctest::Approx(loud[i]).epsilon(1e-3));
+		shaped = shaped || std::fabs(loud[i] - 1.0) > 0.05;
+	}
+	CHECK(shaped); // and the patch really shapes: equal gains of 1 would prove nothing
 }
 
 TEST_CASE("a burst's followers decay to exact silence and stay there") {
 	Engine e;
 	e.prepare();
 	tsh::Settings s = neutral();
-	s.attack = 0.0f; // bottom: exponent +2 (down presses), the harshest cut — the gain law is exercised too
+	s.attack = 0.0f;
 	s.pump = 1.0f;
-	s.sustain = 0.0f;
+	s.sustain = 1.0f; // the tails boosted to the full: the case where a tail could be kept alive, if one could
 	e.set(s);
 
 	std::vector<float> io = burst(kBlock * 4);
@@ -335,72 +595,13 @@ TEST_CASE("a burst's followers decay to exact silence and stay there") {
 	for (size_t i = 0; i < quiet.size(); i += static_cast<size_t>(kBlock)) {
 		e.process(quiet.data() + i, io.data(), kBlock);
 	}
-	const auto left = e.leftLevels();
-	CHECK(left[0] == 0.0f);
-	CHECK(left[1] == 0.0f);
-	CHECK(left[2] == 0.0f);
+	for (const float level : e.leftLevels()) {
+		CHECK(level == 0.0f);
+	}
 	// AND THE OUTPUT IS EXACTLY SILENT — the tail-reaches-zero rule, CLAUDE.md.
 	for (const float sample : quiet) {
 		CHECK(sample == 0.0f);
 	}
-}
-
-//--------------------------------------------------------------------------------------------------//
-// THE GAIN LAWS IN THE RENDER — asserted as values, not as "the output changed".                             //
-//--------------------------------------------------------------------------------------------------//
-
-TEST_CASE("Attack shapes a sustained level by its exponent: up lifts an envelope below unity, down presses one above") {
-	// A constant level: after the fast follower has arrived (many time constants in 2048 samples at 48 kHz),
-	// the gain is level^exponent. The sign is NEGATED so that UP boosts for an audible signal: up drives the
-	// exponent toward -2, which RAISES env^exponent for env < 1 (0.5^-2 = 4); down drives it toward +2, which
-	// PRESSES one below unity and raises one above. At level 0.5 (below unity) up lifts — that is the law as written.
-	const float level = 0.5f;
-	const int frames = kBlock * 8;
-	{
-		Engine e;
-		e.prepare();
-		tsh::Settings s = neutral();
-		s.attack = 1.0f; // top of travel: exponent -2 — an envelope below unity is RAISED by it (up boosts)
-		s.mix = 1.0f;
-		e.set(s);
-		std::vector<float> io(frames, level);
-		for (int i = 0; i < frames; i += kBlock) {
-			e.process(io.data() + i, io.data() + i, kBlock);
-		}
-		const float expectedGain = std::pow(level, -2.0f);
-		CHECK(io.back() == doctest::Approx(level * expectedGain).epsilon(1e-3));
-	}
-	{
-		Engine e;
-		e.prepare();
-		tsh::Settings s = neutral();
-		s.attack = 0.0f; // bottom of travel: exponent +2 — an envelope below unity is PRESSED by it (down cuts)
-		s.mix = 1.0f;
-		e.set(s);
-		std::vector<float> io(frames, level);
-		for (int i = 0; i < frames; i += kBlock) {
-			e.process(io.data() + i, io.data() + i, kBlock);
-		}
-		const float expectedGain = std::pow(level, 2.0f);
-		CHECK(io.back() == doctest::Approx(level * expectedGain).epsilon(1e-4));
-	}
-}
-
-TEST_CASE("Pump's law is bipolar like its siblings now: up lifts, down presses, centre does nothing") {
-	// The old one-ended law (exponent always <= 0) meant the pump RAISED every envelope below unity — the
-	// opposite of "takes gain away from what follows a hit". All three amounts read the same way now, and the
-	// sign is negated so that UP boosts for an audible (sub-unity) signal: up drives the exponent toward -2,
-	// which RAISES env^exponent for env < 1; down drives it toward +2, which presses. Centre does nothing.
-	for (const float amount : { 0.0f, 0.1f, 0.5f, 0.9f, 1.0f }) {
-		const double e = tsh::bipolarExponent(amount); // the one law every phase amount reads now
-		// At an envelope of exactly 1 the gain is 1 whatever the exponent — unity is the fixed point.
-		CHECK(tsh::gainOf(1.0f, e) == doctest::Approx(1.0));
-	}
-	CHECK(tsh::bipolarExponent(0.5) == 0.0); // centre: no pump at all
-	// The exponent's sign is what reads: -2 RAISES an envelope below unity and PRESSES one above it, so "up boosts"
-	// means up lifts the audible (sub-unity) part of its phase — the direction a hand expects.
-	CHECK(tsh::gainOf(0.5f, tsh::bipolarExponent(1.0f)) > 0.5f); // an envelope below unity is RAISED by up
-	CHECK(tsh::gainOf(2.0f, tsh::bipolarExponent(1.0f)) < 2.0f); // one above it is pressed
 }
 
 TEST_CASE("Clip caps the output at ±1 through the house soft-clip curve") {
@@ -527,10 +728,9 @@ TEST_CASE("reset means as if just switched on: the followers go back to silence"
 	REQUIRE(before[0] > 0.0f); // the followers are live — the case is about what reset does to them
 
 	e.reset();
-	const auto after = e.leftLevels();
-	CHECK(after[0] == 0.0f);
-	CHECK(after[1] == 0.0f);
-	CHECK(after[2] == 0.0f);
+	for (const float level : e.leftLevels()) {
+		CHECK(level == 0.0f);
+	}
 }
 
 TEST_CASE("the sample rate reaches the engine, and prepare is what carries it") {
@@ -538,8 +738,7 @@ TEST_CASE("the sample rate reaches the engine, and prepare is what carries it") 
 	// after a fixed number of SAMPLES the slower-rate engine's follower has taken MORE of the level (its per-sample
 	// step is twice as large). Asserted through the levels seam after an identical burst — and each engine gets its
 	// OWN fresh copy: the followers track |input|, so sharing one buffer would feed an engine the other's GAIN-SHAPED
-	// output instead of the burst (with a negative exponent that contamination amplifies sub-unity envelopes without
-	// bound — measured: env reached 201 where the honest value is ~0.3).
+	// output instead of the burst.
 	Engine fast;
 	fast.prepare(48000.0);
 	Engine slowEngine;
@@ -558,17 +757,18 @@ TEST_CASE("the sample rate reaches the engine, and prepare is what carries it") 
 	// THE SLOWER-RATE ENGINE'S FOLLOWER HAS TAKEN MORE OF THE LEVEL in the same number of samples — its step per
 	// sample is twice as large, so 1-(1-step)^n grows faster. That IS the rate reaching the engine: half the rate,
 	// twice the step, more level taken per sample.
-	CHECK(slowEngine.leftLevels()[0] > fast.leftLevels()[0]);
-	CHECK(fast.leftLevels()[0] <= 0.5f + 1e-6); // and neither overshoots the level it tracks
+	// (`onset` is the follower read: `held` takes a peak at once at EVERY rate, so it cannot show the rate.)
+	CHECK(slowEngine.leftLevels()[kOnset] > fast.leftLevels()[kOnset]);
+	CHECK(fast.leftLevels()[kOnset] <= 0.5f + 1e-6); // and neither overshoots the level it tracks
 }
 
 TEST_CASE("a hot signal through extreme settings stays finite") {
 	Engine e;
 	e.prepare();
 	tsh::Settings s = neutral();
-	s.attack = 0.0f; // exponent +2: the harshest press (down cuts)
+	s.attack = 1.0f; // every phase boosted to the full: the most gain the device can give
 	s.pump = 1.0f;
-	s.sustain = 0.0f;
+	s.sustain = 1.0f;
 	s.clip = false;
 	s.mix = 1.0f;
 	e.set(s);
@@ -596,182 +796,128 @@ TEST_CASE("a hot signal through extreme settings stays finite") {
 
 TEST_CASE("every amount that scales audio TRAVELS: a mid-flight change ramps over dyn::kRampSeconds, it does not step") {
 	// THE HOUSE RULE (comp_dsp.h: "EVERY CONTROL THAT SCALES AUDIO MOVES OVER kRampSeconds"), asked of all FIVE:
-	// Amount, Attack, Pump, Sustain and Mix. A ramp only moves when it is READ — `.value()` freezes it at whatever it last
-	// landed on — so this case drives a change mid-stream and measures the output's journey: the samples between the
-	// change and its landing must differ from BOTH ends, because the gain is in flight. A step would show nothing
-	// between them. Each amount is driven against an input whose envelope makes its exponent OBSERVABLE (the neutral
-	// patch gains unity at every envelope, so a constant input would hide three of the four by design): Pump and Mix
-	// against a constant level, Attack and Sustain against a swell whose envelope the exponent bends.
+	// Amount, Attack, Pump, Sustain and Mix. A ramp only moves when it is READ, so this case drives a change
+	// mid-stream and compares against a render parked at the end setting: through the ramp's window the two must
+	// differ, because the gain is in flight. A step would make them identical. A steady signal has no phase to shape
+	// (every ratio is 1), so each amount is driven where its OWN phase is happening: Attack, Mix and Amount on a hit
+	// that starts at the change, Pump and Sustain 40 ms into a hit's tail.
 	const int travelSamples = 240; // dyn::kRampSeconds at 48 kHz: the length of one ramp
+	const int changeAt = kBlock * 8;
 	struct Probe {
 		int which;
-		std::vector<float> in;
+		int hitStart;
 		tsh::Settings start, end;
 	};
 	std::vector<Probe> probes;
-	{
-		// PUMP AND MIX against a constant level. The pump's journey is read off a neutral patch: its exponent is
-		// +2 at the top, and an envelope of 0.5 pressed by it moves visibly against any input. Mix needs a
-		// patch whose WET end differs from dry or its journey is invisible by design (the neutral patch gains unity
-		// at every envelope, so both of its mix ends are the dry signal): attack pressed to its harshest makes the
-		// wet end a real curve, and Mix 0 -> 1 then crosses between two different signals.
-		for (const int which : { 0, 3 }) {
-			Probe p {};
-			p.which = which;
-			p.in.assign(kBlock * 8, 0.5f);
-			p.start = neutral();
-			p.end = neutral();
-			if (which == 0) {
-				p.end.pump = 1.0f; // the pump's exponent at its top: -2 octaves, up boosts like every phase now
-			}
-			else {
-				p.start.attack = 0.0f; // exponent -2: the wet end is a real curve, so Mix has somewhere to travel
-				p.end.mix = 1.0f;       // the crossfade: dry end to shaped end
-			}
-			probes.push_back(p);
-		}
-	}
-	{
-		// ATTACK AND SUSTAIN against a CONSTANT level ABOVE unity: at level L > 1 the gain is L^exponent, so an
-		// exponent travelling 0 -> +2 moves the output by a factor of L^2 — visible at EVERY sample of the ramp. An
-		// input under 1 hides the journey instead (a positive exponent presses an envelope toward the floor and float
-		// rounding makes mid-flight equal to both ends), and a swell starting AT unity hides it too: the slow follower
-		// has not opened yet in the first samples, so mid-flight equals the parked end there as well.
-		for (const int which : { 1, 2 }) {
-			Probe p {};
-			p.which = which;
-			p.in.assign(kBlock * 8, 2.0f); // constant 2.0: above unity, so the exponent's pull is unmistakable
-			p.start = neutral();
-			p.end = neutral();
-			if (which == 1) {
-				p.end.attack = 1.0f;
-			}
-			else {
-				p.end.sustain = 1.0f;
-			}
-			probes.push_back(p);
-		}
-	}
-	{
-		// THE MASTER AMOUNT against a SHAPEd patch at a constant level above unity: the master scales the three
-		// exponents, so its journey is only observable when there ARE exponents to scale — on the neutral patch every
-		// exponent is already 0 and 1·0 = 0 moves nothing BY DESIGN (measured: bit-identical renders). The phase
-		// amounts are driven off centre here so the master has something to scale, and the level sits above unity so
-		// L^e differs visibly as e travels.
+	for (const int which : { 0, 1, 2, 3, 4 }) {
 		Probe p {};
-		p.which = 4;
-		p.in.assign(kBlock * 8, 4.0f); // constant 4.0: the gain product is 4^(sum of exponents)
+		p.which = which;
 		p.start = neutral();
-		p.start.attack = 1.0f; // exponent +2 each: the patch being shaped has real exponents to scale
-		p.start.pump = 1.0f;
-		p.start.sustain = 1.0f;
-		p.end = p.start;
-		p.end.amount = 0.0f; // every exponent to exactly zero: the wet end is dry
+		p.end = neutral();
+		p.hitStart = changeAt;
+		switch (which) {
+		case 0: p.end.attack = 1.0f; break;
+		case 1:
+			p.end.pump = 1.0f;
+			p.hitStart = changeAt - static_cast<int>(0.04 * kSampleRate);
+			break;
+		case 2:
+			p.end.sustain = 1.0f;
+			p.hitStart = changeAt - static_cast<int>(0.04 * kSampleRate);
+			break;
+		case 3:
+			p.start.attack = 0.0f; // the wet end is a real curve, so Mix has somewhere to travel
+			p.end.attack = 0.0f;
+			p.start.mix = 0.0f;
+			p.end.mix = 1.0f;
+			break;
+		case 4:
+			p.start.attack = 1.0f; // real exponents for the master to scale
+			p.end.attack = 1.0f;
+			p.end.amount = 0.0f;
+			break;
+		default: break;
+		}
 		probes.push_back(p);
 	}
 	for (const Probe& p : probes) {
 		CAPTURE(p.which);
-		// THE JOURNEY, measured as two renders of ONE input that differ only in whether the amount moved mid-flight:
-		// `mid` starts at the start setting and changes to the end setting partway; `parked` never moves. A frozen
-		// amount makes them identical (the change landed as a step); a ramping one differs through the travel window.
-		// Comparing against the DRY input instead degenerates for a slow follower: its gain collapses toward zero and
-		// float rounding makes mid-flight equal to dry at every sample of the window — measured, not assumed.
-		auto render = [](const tsh::Settings& start, const tsh::Settings& end, bool changeMidway,
-		                 const std::vector<float>& in) {
+		const std::vector<float> tail = hit(kBlock * 16, 0.5f, 0.03, 0.0);
+		std::vector<float> in(static_cast<size_t>(p.hitStart), 0.0f);
+		in.insert(in.end(), tail.begin(), tail.end());
+		auto render = [&](const tsh::Settings& start, const tsh::Settings& end) {
 			Engine e;
 			e.prepare();
 			e.set(start);
 			std::vector<float> out = in;
-			e.process(out.data(), out.data(), kBlock); // block 0 settles the amount at its start value (the snap)
-			if (changeMidway) {
-				e.set(end);
-			}
-			e.process(out.data(), out.data(), static_cast<int>(out.size()) - kBlock);
+			e.process(out.data(), out.data(), changeAt);
+			e.set(end);
+			e.process(out.data() + changeAt, out.data() + changeAt, static_cast<int>(out.size()) - changeAt);
 			return out;
 		};
-		const std::vector<float> mid = render(p.start, p.end, true, p.in);
-		const std::vector<float> parked = render(p.end, p.end, false, p.in);
+		const std::vector<float> mid = render(p.start, p.end);
+		const std::vector<float> parked = render(p.end, p.end);
 
 		bool anyBetween = false;
-		for (int i = 1; i < travelSamples && i < static_cast<int>(mid.size()); ++i) {
-			const size_t k = static_cast<size_t>(i);
-			if (mid[k] != parked[k]) {
+		for (int i = changeAt + 1; i < changeAt + travelSamples; ++i) {
+			if (mid[static_cast<size_t>(i)] != parked[static_cast<size_t>(i)]) {
 				anyBetween = true;
 				break;
 			}
 		}
 		CHECK_MESSAGE(anyBetween, "amount ", p.which, " did not travel: the change landed as a step");
-		// THE LANDING IS EXACT BY CONSTRUCTION (`LinearRamp::next`'s last step IS the target) and is pinned
-		// bit-exactly by test_fx_devices.cpp's sweeps, which compare whole journeys; asking it twice here would
-		// only re-state those. What THIS case owns is that the amount MOVES between the ends at all — a ramp aimed
-		// but never read (`.value()`) freezes at its post-reset snap and lands as a step, which is the regression
-		// this case exists to catch.
+		// AND IT LANDS: one ramp later the two renders agree (`LinearRamp::next`'s last step IS the target).
+		const size_t landed = static_cast<size_t>(changeAt + 2 * travelSamples);
+		CHECK(mid[landed] == doctest::Approx(parked[landed]).epsilon(1e-5));
 	}
 }
 
-TEST_CASE("each timing knob moves ITS follower's step: faster time, faster climb — and the bottom means instant") {
-	// THE CLAIM: the three timing knobs are not decoration — each one sets its own follower's step, and the steps
-	// follow the row live (Comp's `refresh()` on `setFields`, not frozen at prepare). A constant level makes every
-	// follower climb toward it by its own step per sample, so after n samples env = level * (1 - (1-step)^n): a
-	// shorter time is measurably higher. The steps are restated here from the knob values via exp2 — the same law
-	// `timeSeconds` states, written independently of the engine.
+TEST_CASE("each timing knob moves ITS follower's step — and the bottom means instant") {
+	// THE CLAIM: the three timing knobs are not decoration — Attack Time sets how fast `onset` climbs toward `held`,
+	// Pump Time and Sustain Time how fast `pump` and `body` release behind it. Each knob is set one decade above its
+	// default and the detector is run against the independent restatement, which reads the time from the knob's
+	// own log2 value. A knob wired to the wrong follower, or ignored, fails here by value.
 	struct Probe {
-		int which;    // 0 = Attack Time (fast), 1 = Pump Time, 2 = Sustain Time (slow)
-		double seconds; // the time this probe sets that knob to — one decade above each default
+		int which;      // 0 = Attack Time, 1 = Pump Time, 2 = Sustain Time
+		double seconds; // one decade above each default
+		size_t follower;
 	};
-	for (const Probe p : { Probe { 0, 0.03 }, Probe { 1, 0.8 }, Probe { 2, 1.5 } }) {
+	const std::vector<float> in = hit(kBlock * 24, 0.5f, 0.02, 0.0);
+	for (const Probe p : { Probe { 0, 0.03, kOnset }, Probe { 1, 0.8, kPumpEnv }, Probe { 2, 1.5, kBody } }) {
 		CAPTURE(p.which);
 		const float log2Seconds = static_cast<float>(std::log2(p.seconds));
-
-		Engine e;
-		e.prepare();
 		tsh::Settings s = neutral();
 		if (p.which == 0) { s.attackTime = log2Seconds; }
 		if (p.which == 1) { s.pumpTime = log2Seconds; }
 		if (p.which == 2) { s.sustainTime = log2Seconds; }
+
+		Engine e;
+		e.prepare();
 		e.set(s);
-
-		const float level = 0.5f;
-		std::vector<float> ioL(kBlock, level), ioR(kBlock, level);
-		e.process(ioL.data(), ioR.data(), kBlock);
-
-		// THE VALUE PIN: the follower this probe moves sits at exactly its one-pole journey of step = 1-exp(-1/(T*rate)).
-		// The PUMP's rise is instant BY DESIGN (its snap-open on a transient), so what its time knob sets is the FALL —
-		// restated here with up=1, down=step rather than up=down=step for the other two.
-		const float step = Restatement::step(p.seconds, kSampleRate);
-		float expected = 0.0f;
-		for (int i = 0; i < kBlock; ++i) {
-			if (p.which == 1) {
-				Restatement::follow(expected, level, 1.0f, step, tsh::kEnvelopeFloor);
-			}
-			else {
-				Restatement::follow(expected, level, step, step, tsh::kEnvelopeFloor);
-			}
+		Restatement r(s);
+		Restatement def(neutral());
+		// Attack's follower is read DURING the climb (a few ms in); the tails' AFTER the hold, while they release.
+		const size_t readAt = p.which == 0 ? static_cast<size_t>(kBlock) : static_cast<size_t>(kBlock * 8);
+		std::vector<float> out(in.begin(), in.begin() + static_cast<std::ptrdiff_t>(readAt));
+		e.process(out.data(), out.data(), static_cast<int>(readAt));
+		for (size_t i = 0; i < readAt; ++i) {
+			(void)r.advance(in[i]);
+			(void)def.advance(in[i]);
 		}
-		const int idx = p.which == 0 ? 0 : (p.which == 1 ? 2 : 1); // levels: fast=0, slow=1, pump=2
-		CHECK(e.leftLevels()[static_cast<size_t>(idx)] == doctest::Approx(expected).epsilon(1e-5));
-
-		if (p.which != 1) {
-			// AND THE KNOB MEANS ITS DIRECTION: this probe's time is one decade above its default (3 ms / 150 ms), so
-			// its follower has climbed LESS than the default patch's after the same block. A knob wired to the wrong
-			// follower, or ignored entirely, fails here rather than passing on a shared constant. (The pump's rise is
-			// instant at EVERY time — its direction lives in the fall, pinned by value above.)
-			Engine def;
-			def.prepare();
-			tsh::Settings ds = neutral(); // defaults: 3 ms / 80 ms / 150 ms
-			def.set(ds);
-			std::vector<float> dl(kBlock, level), dr(kBlock, level);
-			def.process(dl.data(), dr.data(), kBlock);
-			CHECK(e.leftLevels()[static_cast<size_t>(idx)] < def.leftLevels()[static_cast<size_t>(idx)]);
+		CHECK(e.leftLevels()[p.follower] == doctest::Approx(r.levels()[p.follower]).epsilon(1e-5));
+		// AND THE KNOB MEANS ITS DIRECTION: a longer Attack Time climbs LESS far; a longer release stays HIGHER.
+		if (p.which == 0) {
+			CHECK(e.leftLevels()[p.follower] < def.levels()[p.follower]);
+		}
+		else {
+			CHECK(e.leftLevels()[p.follower] > def.levels()[p.follower]);
 		}
 	}
 
-	// THE BOTTOM OF EACH RANGE MEANS NO TIME AT ALL — the follower rides the level EXACTLY (its step is 1). This
-	// is device.h's LogSeconds rule, and it only holds if `timeSeconds`' minimum test reaches the engine.
+	// THE BOTTOM OF EACH RANGE MEANS NO TIME AT ALL — the follower rides `held` EXACTLY (its step is 1), so its
+	// phase has no length: device.h's LogSeconds rule, which only holds if `timeSeconds`' minimum reaches the engine.
 	for (const int which : { 0, 1, 2 }) {
 		CAPTURE(which);
-		Engine e;
-		e.prepare();
 		tsh::Settings s = neutral();
 		const auto& desc = tsh::kParamDescs[static_cast<size_t>(which == 0   ? tsh::Param::AttackTime :
 		                                                         which == 1   ? tsh::Param::PumpTime :
@@ -779,12 +925,50 @@ TEST_CASE("each timing knob moves ITS follower's step: faster time, faster climb
 		if (which == 0) { s.attackTime = static_cast<float>(desc.min); }
 		if (which == 1) { s.pumpTime = static_cast<float>(desc.min); }
 		if (which == 2) { s.sustainTime = static_cast<float>(desc.min); }
+		Engine e;
+		e.prepare();
 		e.set(s);
+		std::vector<float> io(in.begin(), in.begin() + kBlock * 8);
+		e.process(io.data(), io.data(), kBlock * 8);
+		const size_t f = which == 0 ? kOnset : (which == 1 ? kPumpEnv : kBody);
+		CHECK(e.leftLevels()[f] == e.leftLevels()[kHeld]);
+	}
+}
 
-		const float level = 0.5f;
-		std::vector<float> ioL(kBlock, level), ioR(kBlock, level);
-		e.process(ioL.data(), ioR.data(), kBlock);
-		const int idx = which == 0 ? 0 : (which == 1 ? 2 : 1); // levels: fast=0, slow=1, pump=2
-		CHECK(e.leftLevels()[static_cast<size_t>(idx)] == doctest::Approx(level).epsilon(1e-6)); // EXACTLY the level: step 1
+TEST_CASE("the graph's curve is the engine's gain over the reference hit") {
+	// THE PICTURE IS THE RENDER: `gainOverReferenceHit` runs the engine, so its points are checked against the
+	// restatement run over the same hit, at the same samples the plot axis names.
+	tsh::Settings s = neutral();
+	s.attack = 1.0f;
+	s.pump = 0.25f;
+	s.sustain = 0.9f;
+	s.mix = 0.8f;
+	s.clip = true; // the plot leaves Clip out: a ceiling on level, not a shape over time
+	std::array<float, 96> curve {};
+	tsh::gainOverReferenceHit(s, curve);
+
+	Restatement r(s, tsh::kPlotSampleRate);
+	const double decay = std::exp(-1.0 / (tsh::kPlotHitDecaySeconds * tsh::kPlotSampleRate));
+	double level = tsh::kPlotHitLevel;
+	long sample = 0;
+	double g = 1.0;
+	for (size_t point = 0; point < curve.size(); ++point) {
+		const long target = std::lround(tsh::plotTimeAt(point, curve.size()) * tsh::kPlotSampleRate);
+		while (sample <= target) {
+			g = r.advance(static_cast<float>(level));
+			level *= decay;
+			++sample;
+		}
+		CAPTURE(point);
+		CHECK(curve[point] == doctest::Approx(1.0 - s.mix + s.mix * g).epsilon(1e-4));
+	}
+	// THE AXIS: log-spaced from start to end.
+	CHECK(tsh::plotTimeAt(0, 96) == doctest::Approx(tsh::kPlotStartSeconds));
+	CHECK(tsh::plotTimeAt(95, 96) == doctest::Approx(tsh::kPlotEndSeconds));
+	// AND THE NEUTRAL PATCH DRAWS FLAT UNITY.
+	std::array<float, 32> flat {};
+	tsh::gainOverReferenceHit(neutral(), flat);
+	for (const float v : flat) {
+		CHECK(v == 1.0f);
 	}
 }

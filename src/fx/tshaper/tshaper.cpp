@@ -27,21 +27,18 @@
 #include <cmath>
 #include <new>
 
-// THE TRANSIENT SHAPER'S RENDER — one sample at a time, per channel: three one-pole followers shape the gain
-// around unity, and the optional clip stage caps what leaves. See `tshaper.h` for the state's shape and
-// `tshaper_types.h` for what each control MEANS.
+// THE TRANSIENT SHAPER'S RENDER — one sample at a time, per channel: four followers detect where a hit is (its
+// onset, its early tail, its late tail), each phase's ratio earns its gain, and the optional clip stage caps what
+// leaves. See `tshaper.h` for the state's shape and `tshaper_types.h` for what each control MEANS.
 //
-// THE FOLLOWERS ARE `dsp::compander`'s discipline applied three times: a one-pole in the LINEAR domain with an
-// asymmetric rise and fall, floored at kEnvelopeFloor so silence ends in EXACT zero and never parks in the
-// denormals (the tail-reaches-silence rule, CLAUDE.md). The fast follower rides the signal's own envelope
-// (rise = fall = its step); the slow follower likewise; the PUMP follower snaps open instantly on a rise and
-// droops closed at its release step — that asymmetry IS the pump: gain is taken away from what follows a hit,
-// which is why its exponent runs one way only.
+// THE FOLLOWERS ARE `dsp::compander`'s discipline: one-poles in the LINEAR domain, floored at kEnvelopeFloor so
+// silence ends in EXACT zero and never parks in the denormals (the tail-reaches-silence rule, CLAUDE.md). Only
+// `held` reads the input; the other three read `held`, so a steady tone — whose `held` sits still at its peak
+// through every cycle — leaves all three ratios at exactly 1.
 //
-// THE GAIN LAW IS APPLIED PER SAMPLE TO THE INPUT SAMPLE ITSELF (no lookahead, no delay): out = x · g(env(x)),
-// where g is the product of the three laws mixed toward dry. A transient's first samples raise the envelope as
-// they pass, so the shaping of a hit is immediate — the same immediacy the classic two-knob tools are bought
-// for.
+// THE GAIN IS APPLIED PER SAMPLE TO THE INPUT SAMPLE ITSELF (no lookahead, no delay): out = x · g, where g is the
+// product of the three phase gains mixed toward dry. A hit's first sample raises `held` as it passes, so the
+// shaping of a hit is immediate. Silence in is silence out, whatever g is: the device has no tail of its own.
 
 namespace feathers::fx::tshaper {
 
@@ -56,26 +53,24 @@ namespace {
 	return static_cast<float>(1.0 - std::exp(-1.0 / std::max(1.0, seconds * sampleRate)));
 }
 
-/// ONE FOLLOWER'S STEP: toward the level when it rises (the `up` step), away when it falls (the `down` step),
-/// then floored — anything under kEnvelopeFloor is exactly 0, so a tail ends in exact silence. The asymmetry is
-/// the whole difference between the three followers: fast and slow are symmetric (up == down), pump is not.
-[[nodiscard]] inline float follow(float env, float level, float up, float down) noexcept {
-	env += (level - env) * (level > env ? up : down);
-	if (env < kEnvelopeFloor) {
-		env = 0.0f;
-	}
-	return env;
+/// A ONE-POLE MOVE TOWARD `target`, floored: anything under kEnvelopeFloor is exactly 0.
+[[nodiscard]] inline float approach(float env, float target, float step) noexcept {
+	env += (target - env) * step;
+	return env < kEnvelopeFloor ? 0.0f : env;
 }
 
 } // namespace
 
 void Tshaper::refreshSteps() noexcept {
-	// THE THREE FOLLOWER TIMES FROM THE ROW — `timesOf` turns each log2 control into seconds, its minimum meaning
-	// instant. A time of 0 gives a step of exactly 1: the follower rides the level sample for sample.
+	// THE THREE KNOB TIMES FROM THE ROW — `timesOf` turns each log2 control into seconds, its minimum meaning
+	// instant. A time of 0 gives a step of exactly 1: the follower rides `held` sample for sample, and its ratio
+	// is 1 — the phase has no length, so there is nothing for its amount to shape.
 	const Times t = timesOf(target_);
-	steps_[0] = stepFor(t.fast, sampleRate_);
-	steps_[1] = stepFor(t.slow, sampleRate_);
-	steps_[2] = stepFor(t.pumpRelease, sampleRate_);
+	onsetStep_ = stepFor(t.fast, sampleRate_);
+	pumpStep_ = stepFor(t.pumpRelease, sampleRate_);
+	bodyStep_ = stepFor(t.slow, sampleRate_);
+	peakStep_ = stepFor(kPeakReleaseSeconds, sampleRate_);
+	holdSamples_ = static_cast<int>(std::lround(kHoldSeconds * sampleRate_));
 }
 
 void Tshaper::prepare(double sampleRate) noexcept {
@@ -90,8 +85,8 @@ void Tshaper::prepare(double sampleRate) noexcept {
 }
 
 void Tshaper::reset() noexcept {
-	envL_.fill(0.0f);
-	envR_.fill(0.0f);
+	detL_ = {};
+	detR_ = {};
 	// THE RAMPS FORGET TOO — "as if just switched on": the first `set` after this SNAPS to its target
 	// (`LinearRamp`'s contract), so a device reset mid-ramp starts at its settings, not partway through one.
 	amountsL_.reset();
@@ -99,23 +94,21 @@ void Tshaper::reset() noexcept {
 }
 
 Tshaper::Levels Tshaper::levelsForTest() const noexcept {
-	return Levels { envL_, envR_ };
+	return Levels { detL_.env, detR_.env };
 }
 
-void Tshaper::processChannel(float* io, int frames, std::array<float, 3>& env, Amounts& amounts) noexcept {
-	// THE AMOUNTS THAT SCALE AUDIO ARE AIMED AT THE START OF EACH BLOCK (Comp's `aimRamps` in `process`), so
-	// the first block after a construct or a reset SNAPS to its settings whether or not fields arrived in
-	// between, and a mid-flight change continues from the value reached. The exponents are pure functions of
-	// these four numbers, so what ramps is the amount; the law reads the ramped value per sample — and every one
-	// of the four is CONSUMED with `.next()` here, once per sample: a ramp that is aimed but never read never
-	// moves (its `value` stays at whatever it last landed on), which froze attack/pump/sustain at their post-reset
-	// snap and left mid-flight changes inaudible until the next reset.
+void Tshaper::processChannel(float* io, int frames, Detector& det, Amounts& amounts) noexcept {
+	// THE AMOUNTS THAT SCALE AUDIO ARE AIMED AT THE START OF EACH BLOCK (Comp's `aimRamps` in `process`), so the
+	// first block after a construct or a reset SNAPS to its settings whether or not fields arrived in between, and
+	// a mid-flight change continues from the value reached. Every one is CONSUMED with `.next()` once per sample:
+	// a ramp that is aimed but never read never moves.
 	amounts.amount.set(target_.amount);
 	amounts.attack.set(target_.attack);
 	amounts.pump.set(target_.pump);
 	amounts.sustain.set(target_.sustain);
 	amounts.mix.set(target_.mix);
 	const bool clipOn = target_.clip;
+	std::array<float, kFollowers>& env = det.env;
 	for (int i = 0; i < frames; ++i) {
 		const float x = io[i];
 		if (!std::isfinite(x)) {
@@ -123,21 +116,40 @@ void Tshaper::processChannel(float* io, int frames, std::array<float, 3>& env, A
 			continue;
 		}
 		const float level = std::fabs(x);
-		// THE THREE FOLLOWERS. Fast and slow are symmetric one-poles on the rectified level; pump snaps open on
-		// a rise (up = 1) and droops at its release step.
-		env[0] = follow(env[0], level, steps_[0], steps_[0]);
-		env[1] = follow(env[1], level, steps_[1], steps_[1]);
-		env[2] = follow(env[2], level, 1.0f, steps_[2]);
+		// HELD: a new peak is taken at once and held; a peak NEARLY as high re-arms the hold without lowering it
+		// (a sampled sine's peaks wander below its true peak from cycle to cycle, and without the re-arm the hold
+		// runs out between two such peaks and `held` droops on a steady tone); once the hold runs out it releases
+		// toward the level.
+		if (level >= env[Held]) {
+			env[Held] = level;
+			det.holdLeft = holdSamples_;
+		}
+		else if (level >= env[Held] * kRearmFraction) {
+			det.holdLeft = holdSamples_;
+		}
+		else if (det.holdLeft > 0) {
+			--det.holdLeft;
+		}
+		else {
+			env[Held] = approach(env[Held], level, peakStep_);
+		}
+		const float held = env[Held];
+		// ONSET lags `held` on the way up (the attack phase is the lag) and drops with it at once, so a falling
+		// hit has no attack ratio at all.
+		env[Onset] = held < env[Onset] ? held : approach(env[Onset], held, onsetStep_);
+		// PUMP and BODY take every new peak at once and release behind `held` at their own speeds: how far each
+		// trails is the tail it measures.
+		env[Pump] = held >= env[Pump] ? held : approach(env[Pump], held, pumpStep_);
+		env[Body] = held >= env[Body] ? held : approach(env[Body], held, bodyStep_);
+
 		const Shaping shaping = shapingOf(amounts.amount.next(), amounts.attack.next(), amounts.pump.next(),
 		                                amounts.sustain.next());
-		// THE GAIN LAW: each follower's envelope raised to its exponent — unity at the neutral patch, because an
-		// exponent of 0 gives exactly 1 for every envelope (`gainOf`'s claim) — then mixed toward dry. The mix is
-		// read in the two-ended form Comp uses (`(1-m)*x + m*wet`), exact at both ends: at m == 0 it is 1*x + 0*finite = x,
-		// at m == 1 it is 0*x + wet = wet. Every amount is CONSUMED here per sample — `.next()`, not `.value()` —
-		// because a ramp only moves when read.
 		const float mix = amounts.mix.next();
-		const float g = gainOf(env[0], shaping.attackExponent) * gainOf(env[2], shaping.pumpExponent) *
-		                gainOf(env[1], shaping.sustainExponent);
+		// THE GAIN LAW: each phase's ratio raised to its exponent — exactly 1 at the neutral patch (exponent 0) and on
+		// any steady signal (ratio 1) — then mixed toward dry in the two-ended form Comp uses, exact at both ends.
+		const float g = gainOf(ratioOf(held, env[Onset]), shaping.attackExponent) *
+		                gainOf(ratioOf(env[Pump], held), shaping.pumpExponent) *
+		                gainOf(ratioOf(env[Body], env[Pump]), shaping.sustainExponent);
 		float y = x * (1.0f - mix + mix * g);
 		if (clipOn) {
 			y = dyn::softClip(y, kClipKnee);
@@ -150,7 +162,7 @@ void Tshaper::processStereo(float* left, float* right, int frames) noexcept {
 	// THE ALIASING GUARD (SmoothShaper's `renderFrames` discipline): the mono road hands ONE buffer as both
 	// channels (`processMono` calls this with left == right). With two distinct buffers each road reads its own
 	// input and there is nothing to guard. With one buffer, a sample written as the left's output must NOT be read
-	// back as the right's input — that would run it through the followers twice, and the mono road would cease to
+	// back as the right's input — that would run it through the detector twice, and the mono road would cease to
 	// BE the stereo road's left channel, sample for sample (the house contract `test_fx_devices.cpp` checks). So
 	// when the pointers are equal only the LEFT road runs: its render is what survives in the buffer, which is
 	// exactly the contract. The right road has no second buffer to live in — a host that wants true stereo passes
@@ -158,11 +170,11 @@ void Tshaper::processStereo(float* left, float* right, int frames) noexcept {
 	// later stereo call, where they will run on real samples. One channel shaped is the honest statement of what a
 	// mono call can be.
 	if (left == right) {
-		processChannel(left, frames, envL_, amountsL_);
+		processChannel(left, frames, detL_, amountsL_);
 		return;
 	}
-	processChannel(left, frames, envL_, amountsL_);
-	processChannel(right, frames, envR_, amountsR_);
+	processChannel(left, frames, detL_, amountsL_);
+	processChannel(right, frames, detR_, amountsR_);
 }
 
 void Tshaper::processMono(float* mono, int frames) noexcept {
@@ -170,6 +182,55 @@ void Tshaper::processMono(float* mono, int frames) noexcept {
 	// left, so a voice's timbre cannot change when the character bank's stereo window opens or shuts. The aliasing
 	// guard in `processStereo` keeps exactly that: one buffer as both channels leaves the LEFT channel's render.
 	processStereo(mono, mono, frames);
+}
+
+double plotTimeAt(size_t i, size_t n) noexcept {
+	if (n < 2) {
+		return kPlotStartSeconds;
+	}
+	const double t = static_cast<double>(i) / static_cast<double>(n - 1);
+	return kPlotStartSeconds * std::pow(kPlotEndSeconds / kPlotStartSeconds, t);
+}
+
+void gainOverReferenceHit(const Settings& settings, std::span<float> out) noexcept {
+	if (out.empty()) {
+		return;
+	}
+	Settings s = settings;
+	s.clip = false;
+	s.enabled = true;
+	Tshaper engine;
+	engine.prepare(kPlotSampleRate);
+	engine.setTarget(s);
+	constexpr int kBlockFrames = 256;
+	std::array<float, kBlockFrames> in {};
+	std::array<float, kBlockFrames> io {};
+	const double decayPerSample = std::exp(-1.0 / (kPlotHitDecaySeconds * kPlotSampleRate));
+	const auto lastSample = static_cast<long>(std::lround(kPlotEndSeconds * kPlotSampleRate));
+	size_t point = 0;
+	long pointSample = std::lround(plotTimeAt(0, out.size()) * kPlotSampleRate);
+	double level = kPlotHitLevel;
+	for (long start = 0; start <= lastSample && point < out.size(); start += kBlockFrames) {
+		for (int i = 0; i < kBlockFrames; ++i) {
+			in[static_cast<size_t>(i)] = static_cast<float>(level);
+			io[static_cast<size_t>(i)] = in[static_cast<size_t>(i)];
+			level *= decayPerSample;
+		}
+		engine.processMono(io.data(), kBlockFrames);
+		// EVERY PLOT POINT WHOSE SAMPLE FELL IN THIS BLOCK takes its gain; several points share a sample near the
+		// start of the log axis, where the points are closer together than one sample.
+		while (point < out.size() && pointSample < start + kBlockFrames) {
+			const auto k = static_cast<size_t>(pointSample - start);
+			out[point] = in[k] > 0.0f ? io[k] / in[k] : 1.0f;
+			++point;
+			if (point < out.size()) {
+				pointSample = std::lround(plotTimeAt(point, out.size()) * kPlotSampleRate);
+			}
+		}
+	}
+	for (; point < out.size(); ++point) {
+		out[point] = 1.0f; // past the rendered window (unreachable for a sane axis): unity, the honest default
+	}
 }
 
 //--------------------------------------------------------------------------------------------------//

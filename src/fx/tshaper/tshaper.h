@@ -25,18 +25,43 @@
 
 #include <array>
 #include <cmath>
+#include <cstddef>
+#include <span>
 
 namespace feathers::fx::tshaper {
 
 /// ONE TRANSIENT SHAPER: the bus's instance, or a voice's if a per-voice road is ever implemented. What the
-/// device IS — the three amounts and their exponents — is `tshaper_types.h`, each piece a pure function; this
-/// is the render around them, with its state per instance.
+/// device IS — the ratios, the exponents and the gains they earn — is `tshaper_types.h`, each piece a pure function;
+/// this is the render around them, with its state per instance.
 ///
-/// THE RENDER IS ONE SAMPLE AT A TIME, per channel: three one-pole followers (fast, slow, pump) advance per
-/// sample and the gain law is applied per sample, so a host that cuts a block anywhere gets the same bits —
-/// CLIP's and COMP's partition lesson, applied from the start. There is no block-level setup to grid: every
-/// rate-derived constant is computed once in `prepare`, and nothing is allocated after it (CLAUDE.md's engine
-/// rule).
+/// THE RENDER IS ONE SAMPLE AT A TIME, per channel: four followers (held, onset, pump, body) advance per sample and
+/// the gain law is applied per sample, so a host that cuts a block anywhere gets the same bits — CLIP's and COMP's
+/// partition lesson, applied from the start. Every rate-derived constant is computed in `prepare` or `setTarget`,
+/// and nothing is allocated after it (CLAUDE.md's engine rule).
+/// THE GRAPH'S REFERENCE HIT — what the card draws the gain over. A hit out of silence that decays like a drum
+/// (an exponential of kPlotHitDecaySeconds), a positive level so the gain is exactly out/in at every sample. The
+/// time axis is LOGARITHMIC from kPlotStartSeconds to kPlotEndSeconds: the attack phase lives in the first few
+/// milliseconds and the tails in the hundreds, and a linear axis long enough for the tails draws the attack four
+/// pixels wide. A hit decaying faster than the pump and sustain releases is what gives those phases a tail to
+/// shape — a slower one would show them doing nothing, which is what they do on it. THE WINDOW ENDS while the hit
+/// is still far above kEnvelopeFloor (0.25·e^(-0.3/0.04) ≈ -77 dBFS): past the floor every ratio is 1 by
+/// definition, and the curve would snap back to unity there for a reason that is the plot's, not the device's.
+inline constexpr double kPlotHitDecaySeconds = 0.040;
+inline constexpr float kPlotHitLevel = 0.25f;
+inline constexpr double kPlotStartSeconds = 0.0002;
+inline constexpr double kPlotEndSeconds = 0.3;
+inline constexpr double kPlotSampleRate = 48000.0;
+
+/// THE TIME OF PLOT POINT `i` OF `n`, in seconds after the hit's first sample — log-spaced over the axis.
+[[nodiscard]] double plotTimeAt(size_t i, size_t n) noexcept;
+
+/// THE GAIN THE DEVICE APPLIES AT EACH PLOT POINT OF THE REFERENCE HIT, written to `out` (one value per point,
+/// `out.size()` points). It runs THE ENGINE ITSELF — a fresh `Tshaper` at kPlotSampleRate with these settings —
+/// so the picture cannot drift from the render: there is no second copy of the law to keep in step. Clip is left
+/// out (it is a ceiling on the output's level, not a shape over time, and the reference hit's level is arbitrary).
+/// No allocation: the hit is rendered in blocks on the stack.
+void gainOverReferenceHit(const Settings& settings, std::span<float> out) noexcept;
+
 class Tshaper {
 public:
 	/// NO ALLOCATION: the rate-derived follower steps, then `reset`.
@@ -61,12 +86,13 @@ public:
 	// TEST SEAMS — a claim about a value cannot be inferred from a rendered buffer.                  //
 	//----------------------------------------------------------------------------------------------//
 
-	/// THE FOLLOWERS' LEVELS AFTER THE LAST BLOCK, per channel: fast, slow, pump — the levels the gain laws
-	/// were last applied with. A test asserts the DETECTION against an independent restatement of the follower
-	/// equation, not the output's shape.
+	/// THE FOLLOWERS' LEVELS AFTER THE LAST BLOCK, per channel, in `Follower` order — the levels the ratios were
+	/// last taken of. A test asserts the DETECTION against an independent restatement of the follower equations,
+	/// not the output's shape.
+	enum Follower : size_t { Held, Onset, Pump, Body, kFollowers };
 	struct Levels {
-		std::array<float, 3> left {};
-		std::array<float, 3> right {};
+		std::array<float, kFollowers> left {};
+		std::array<float, kFollowers> right {};
 	};
 	[[nodiscard]] Levels levelsForTest() const noexcept;
 
@@ -104,22 +130,31 @@ private:
 		}
 	};
 
-	void processChannel(float* io, int frames, std::array<float, 3>& env, Amounts& amounts) noexcept;
+	/// ONE CHANNEL'S DETECTOR: the four followers, and how many samples `held` has left to hold its peak.
+	struct Detector {
+		std::array<float, kFollowers> env {};
+		int holdLeft = 0;
+	};
+
+	void processChannel(float* io, int frames, Detector& det, Amounts& amounts) noexcept;
 
 	/// THE FOLLOWERS' ONE-POLE STEPS FROM THE SETTINGS' TIMES — Comp's `refresh()`, recomputed whenever the row
 	/// arrives (`setTarget`), not frozen at prepare: a timing knob is live. A time of 0 means instant, and its step
-	/// is exactly 1 (the follower rides the level); `stepFor` never goes under one sample whatever it is given.
+	/// is exactly 1 (the follower rides `held`); `stepFor` never goes under one sample whatever it is given. The
+	/// hold length and the peak release are fixed, so they follow the rate alone.
 	void refreshSteps() noexcept;
 
 	Settings target_ {};
 	double sampleRate_ = 48000.0;
-	/// THE FOLLOWERS' LEVELS, per channel: fast, slow, pump — `processChannel`'s state, one array per side.
-	std::array<float, 3> envL_ {};
-	std::array<float, 3> envR_ {};
-	/// THE FOLLOWERS' ONE-POLE STEPS, as `1 - e^(-1/(t·sr))` — `dsp::compander::coefFor`'s form, computed once
-	/// per rate: fast (the attack follower's rise AND fall), slow (the sustain follower's), pumpRelease (the
-	/// pump follower's fall; its rise is instant, see processChannel).
-	std::array<float, 3> steps_ {};
+	Detector detL_ {};
+	Detector detR_ {};
+	/// THE ONE-POLE STEPS, as `1 - e^(-1/(t·sr))` — `dsp::compander::coefFor`'s form: `held`'s release after its
+	/// hold, `onset`'s rise (the Attack Time), `pump`'s release and `body`'s release.
+	float peakStep_ = 1.0f;
+	float onsetStep_ = 1.0f;
+	float pumpStep_ = 1.0f;
+	float bodyStep_ = 1.0f;
+	int holdSamples_ = 0;
 	Amounts amountsL_, amountsR_;
 };
 

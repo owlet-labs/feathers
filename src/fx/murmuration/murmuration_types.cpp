@@ -57,6 +57,8 @@ Row rowOf(const State& state) {
 	row[static_cast<size_t>(Param::Steps)] = static_cast<float>(s.steps);
 	row[static_cast<size_t>(Param::Reverse)] = s.reverse;
 	row[static_cast<size_t>(Param::Harmonics)] = s.harmonics;
+	row[static_cast<size_t>(Param::Swoop)] = s.swoop;
+	row[static_cast<size_t>(Param::Ratchet)] = s.ratchet;
 	row[static_cast<size_t>(Param::Cohesion)] = s.cohesion;
 	row[static_cast<size_t>(Param::Reaction)] = s.reaction;
 	row[static_cast<size_t>(Param::Regroup)] = s.regroup;
@@ -110,6 +112,8 @@ State stateOf(const Row& row, size_t fieldsPresent) {
 	s.steps = static_cast<int>(std::lround(read(Param::Steps)));
 	s.reverse = read(Param::Reverse);
 	s.harmonics = read(Param::Harmonics);
+	s.swoop = read(Param::Swoop);
+	s.ratchet = read(Param::Ratchet);
 	s.cohesion = read(Param::Cohesion);
 	s.reaction = read(Param::Reaction);
 	s.regroup = read(Param::Regroup);

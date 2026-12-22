@@ -49,8 +49,8 @@
 //   [Flock] (◯)Cohesion [Regroup] [Seed]   (◯)Depth (◯)Distance   [Grain] (◯)Envelope [Steps ▾] (◯)Reverse (◯)Harmonics
 //   LINGER                                  REGEN                        MOTION
 //   (◯)Linger [Arp ▾] [Sync ▾] (◯)Rate      (◯)Regen (◯)Tone [Startle]   [Motion ▾] (◯)Rate (◯)Depth
-//   TWIN
-//   (◯)Twin (◯)Pitch (◯)Spread
+//   TWIN                       SWARM
+//   (◯)Twin (◯)Pitch (◯)Spread   (◯)Swoop (◯)Ratchet   (Swarm hidden in Taps, with the grain group)
 //   (Linger's Rate in Free only. Arp and Motion are mode cells: the dropdown is the kind, and each kind keeps a value of
 //   its own — an arp's -1..1, a motion's unbounded coordinate.)
 //   ─────────────────────────────────────────────────────────────────
@@ -123,6 +123,9 @@ private:
 	std::unique_ptr<ValueBox> steps_;
 	std::unique_ptr<Knob> reverse_;
 	std::unique_ptr<Knob> harmonics_;
+	std::unique_ptr<Knob> swoop_;
+	std::unique_ptr<Knob> ratchet_;
+	float swarmX_ = 0.0f; ///< where the Swarm group starts
 	std::unique_ptr<Knob> regen_;
 	std::unique_ptr<Knob> tone_;
 	std::unique_ptr<SwitchChip> startle_;

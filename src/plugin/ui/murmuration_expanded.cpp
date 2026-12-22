@@ -56,6 +56,8 @@ MurmurationExpanded::MurmurationExpanded(backplane::DeviceHost& host, WidgetRegi
 	steps_ = std::make_unique<ValueBox>(control(mur::Param::Steps), "Steps");
 	reverse_ = knob(mur::Param::Reverse, "Reverse");
 	harmonics_ = knob(mur::Param::Harmonics, "Harmonics");
+	swoop_ = knob(mur::Param::Swoop, "Swoop");
+	ratchet_ = knob(mur::Param::Ratchet, "Ratchet");
 	regen_ = knob(mur::Param::Regen, "Regen");
 	tone_ = knob(mur::Param::Tone, "Tone");
 	startle_ = std::make_unique<SwitchChip>(control(mur::Param::Startle), "Startle");
@@ -97,7 +99,7 @@ MurmurationExpanded::MurmurationExpanded(backplane::DeviceHost& host, WidgetRegi
 	                                           kKnobDiameter);
 	for (visage::Frame* f : std::initializer_list<visage::Frame*> { mode_.get(), view_.get(), flock_.get(), cohesion_.get(),
 	                                                                regroup_.get(), seed_.get(), depth_.get(), distance_.get(), grain_.get(),
-	                                                                envelope_.get(), steps_.get(), reverse_.get(), harmonics_.get(), regen_.get(), tone_.get(), startle_.get(), motion_.get(), motionRate_.get(), motionDepth_.get(), twin_.get(), twinPitch_.get(), twinSpread_.get(), roost_.get(), linger_.get(), arp_.get(), sync_.get(), rate_.get(),
+	                                                                envelope_.get(), steps_.get(), reverse_.get(), harmonics_.get(), swoop_.get(), ratchet_.get(), regen_.get(), tone_.get(), startle_.get(), motion_.get(), motionRate_.get(), motionDepth_.get(), twin_.get(), twinPitch_.get(), twinSpread_.get(), roost_.get(), linger_.get(), arp_.get(), sync_.get(), rate_.get(),
 	                                                                mix_.get() }) {
 		addChild(f);
 	}
@@ -121,7 +123,7 @@ bool MurmurationExpanded::isLive(mur::Param p) const {
 }
 
 void MurmurationExpanded::modulationBound(ModState* mod, EditHistory* history) {
-	for (Knob* k : { cohesion_.get(), depth_.get(), distance_.get(), envelope_.get(), reverse_.get(), harmonics_.get(), linger_.get(),
+	for (Knob* k : { cohesion_.get(), depth_.get(), distance_.get(), envelope_.get(), reverse_.get(), harmonics_.get(), swoop_.get(), ratchet_.get(), linger_.get(),
 	                 rate_.get(), regen_.get(), tone_.get(), motionRate_.get(), motionDepth_.get(), twin_.get(), twinPitch_.get(), twinSpread_.get(), mix_.get() }) {
 		k->setModulation(mod, history);
 	}
@@ -216,6 +218,12 @@ void MurmurationExpanded::layOut() {
 	twin_->setBounds(left, y, kCell, kCellHeight);
 	twinPitch_->setBounds(left + kCell, y, kCell, kCellHeight);
 	twinSpread_->setBounds(left + 2.0f * kCell, y, kCell, kCellHeight);
+	// THE SWARM GROUP, beside it: how each grain travels — its pitch bending, its first slice stuttering. Grains only.
+	swarmX_ = left + 3.0f * kCell + kGroupGap;
+	swoop_->setBounds(swarmX_, y, kCell, kCellHeight);
+	ratchet_->setBounds(swarmX_ + kCell, y, kCell, kCellHeight);
+	swoop_->setVisible(grainsShown_);
+	ratchet_->setVisible(grainsShown_);
 	y += kCellHeight + kRowGap;
 
 	// THE MASTER STRIP: Roost on the left; Mix — the one reached for most — last.
@@ -276,6 +284,9 @@ void MurmurationExpanded::draw(visage::Canvas& canvas) {
 	canvas.text("REGEN", label, visage::Font::kLeft, regenX_, lingerY_, 3.0f * kCell, kLabelHeight);
 	canvas.text("MOTION", label, visage::Font::kLeft, motionX_, lingerY_, 3.0f * kCell, kLabelHeight);
 	canvas.text("TWIN", label, visage::Font::kLeft, kPad, twinY_, 3.0f * kCell, kLabelHeight);
+	if (grainsShown_) {
+		canvas.text("SWARM", label, visage::Font::kLeft, swarmX_, twinY_, 2.0f * kCell, kLabelHeight);
+	}
 	canvas.setColor(withAlpha(kLine, plot::kCoarseAlpha));
 	canvas.segment(kPad, stripY_, width() - kPad, stripY_, plot::kLineWidth, true);
 }
@@ -297,6 +308,8 @@ visage::Frame* MurmurationExpanded::widgetForTest(mur::Param p) const {
 	case mur::Param::Steps: return steps_.get();
 	case mur::Param::Reverse: return reverse_.get();
 	case mur::Param::Harmonics: return harmonics_.get();
+	case mur::Param::Swoop: return swoop_.get();
+	case mur::Param::Ratchet: return ratchet_.get();
 	case mur::Param::Regen: return regen_.get();
 	case mur::Param::Tone: return tone_.get();
 	case mur::Param::Startle: return startle_.get();

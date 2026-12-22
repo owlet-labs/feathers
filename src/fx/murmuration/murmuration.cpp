@@ -75,6 +75,7 @@ void Murmuration::prepare(double sampleRate) {
 	loopLineL_.assign(loopFrames, 0.0f);
 	loopLineR_.assign(loopFrames, 0.0f);
 	shifterWindow_ = std::max(2.0, kShifterWindowSeconds * sampleRate_);
+	ratchetFade_ = std::max(1, static_cast<int>(std::lround(kRatchetFadeSeconds * sampleRate_)));
 	heatDcStep_ = 1.0 - std::exp(-2.0 * 3.141592653589793 * kHeatDcHz / sampleRate_);
 	// THE TWINS' LINES, sized from the lowest note any twin can take — never from a setting.
 	twinLen_ = static_cast<size_t>(std::ceil(sampleRate_ / kTwinLowestHz)) + 4u;
@@ -198,7 +199,15 @@ void Murmuration::respace() noexcept {
 		startGrain(k);
 		Grain& g = grains_[static_cast<size_t>(k)];
 		g.phase = static_cast<int>(static_cast<long>(g.length) * k / birdCount_);
-		g.startLag += (g.reversed ? -(1.0 + g.ratio) : (g.ratio - 1.0)) * static_cast<double>(g.phase);
+		if (g.plain()) {
+			g.startLag += (g.reversed ? -(1.0 + g.ratio) : (g.ratio - 1.0)) * static_cast<double>(g.phase);
+		}
+		else {
+			// THE SAME RULE FOR A SWOOPED OR RATCHETED GRAIN: where it reads now is where a fresh one would start.
+			const double advance = grainAdvance(g.ratio, g.bend, static_cast<double>(g.length),
+			                                    static_cast<double>(ratchetPhase(g.ratchet, g.phase)));
+			g.startLag += g.reversed ? -(advance + static_cast<double>(g.phase)) : advance - static_cast<double>(g.phase);
+		}
 		// TAPS start where their birds are: no glide in from somewhere else.
 		Tap& t = taps_[static_cast<size_t>(k)];
 		const Bird& b = birds_[static_cast<size_t>(k)];
@@ -222,7 +231,8 @@ void Murmuration::startGrain(int bird) noexcept {
 	g.ratio = pitchRatio(b.pos[1], target_.altitude, target_.steps);
 	// HARMONICS: this grain's own heat, from its bird's grain count (nothing at 0; the count moves on regardless, so
 	// turning Harmonics up later heats the same grains the same way however long it sat at 0).
-	g.heat = grainHeat(bird, grainCount_[static_cast<size_t>(bird)]++, target_.harmonics);
+	const uint32_t n = grainCount_[static_cast<size_t>(bird)]++;
+	g.heat = grainHeat(bird, n, target_.harmonics);
 	const double seconds = grainSeconds(target_.grainSize);
 	g.length = std::max(2, static_cast<int>(std::lround(seconds * sampleRate_)));
 	// THE LAG IS A WHOLE NUMBER OF SAMPLES: at the centre (ratio 1, lag 0) every read lands on the newest sample exactly,
@@ -237,9 +247,20 @@ void Murmuration::startGrain(int bird) noexcept {
 		grainRng_ ^= grainRng_ << 5;
 		g.reversed = static_cast<double>(grainRng_) / 4294967296.0 < static_cast<double>(target_.reverse);
 	}
-	g.startLag = g.reversed ? std::round(tapDelaySeconds(b.pos[2], target_.depth) * sampleRate_)
-	                        : std::round(delaySeconds(b.pos[1], b.pos[2], target_.depth, target_.altitude, seconds,
-	                                                  target_.steps) * sampleRate_);
+	// SWOOP AND RATCHET: the grain's own bend and stutter, from its draw (nothing at 0).
+	g.bend = grainSwoop(bird, n, target_.swoop, g.ratio);
+	g.ratchet = grainRatchet(bird, n, target_.ratchet, g.length);
+	if (g.bend != 0.0 && !g.reversed) {
+		// A SWOOPED FORWARD GRAIN starts as far back as its bend needs, so its head never overtakes the write head.
+		// ROUNDED UP: to the nearest, a fractional read-ahead could leave it a fraction of a sample in the future.
+		g.startLag = std::ceil(tapDelaySeconds(b.pos[2], target_.depth) * sampleRate_ +
+		                       swoopReadAhead(g.ratio, g.bend, static_cast<double>(g.length)));
+	}
+	else {
+		g.startLag = g.reversed ? std::round(tapDelaySeconds(b.pos[2], target_.depth) * sampleRate_)
+		                        : std::round(delaySeconds(b.pos[1], b.pos[2], target_.depth, target_.altitude, seconds,
+		                                                  target_.steps) * sampleRate_);
+	}
 	g.phase = 0;
 	const double far = distanceAmount(b.pos[2], target_.distance);
 	g.distGain = distanceGain(far);
@@ -506,9 +527,13 @@ void Murmuration::advanceTwin() noexcept {
 	for (int k = 0; k < kMaxBirds; ++k) {
 		TwinState& t = twins_[static_cast<size_t>(k)];
 		t.delayFrom = t.delayTo;
-		t.delayTo = std::clamp(sampleRate_ / twinHz(k, target_.twinPitch, target_.twinSpread), 2.0, longest);
+		t.delayFromR = t.delayToR;
+		const double hz = twinHz(k, target_.twinPitch, target_.twinSpread);
+		t.delayTo = std::clamp(sampleRate_ / hz, 2.0, longest);
+		t.delayToR = std::clamp(sampleRate_ / (hz * std::exp2(twinStereoOctaves(k, target_.twinSpread, twinTo_))), 2.0, longest);
 		if (wasOff) {
 			t.delayFrom = t.delayTo;
+			t.delayFromR = t.delayToR;
 		}
 	}
 }
@@ -531,6 +556,18 @@ double Murmuration::twinned(std::vector<float>& line, int bird, double x, double
 		sinceSound_ = 0; // the twin is still ringing: there is sound to come
 	}
 	return x + t * (twinNorm(g) * y - x);
+}
+
+double Murmuration::grainLag(const Grain& g) noexcept {
+	const auto p = static_cast<double>(g.phase);
+	if (g.plain()) {
+		return g.reversed ? g.startLag + (1.0 + g.ratio) * p : g.startLag - (g.ratio - 1.0) * p;
+	}
+	const double advance = grainAdvance(g.ratio, g.bend, static_cast<double>(g.length),
+	                                    static_cast<double>(ratchetPhase(g.ratchet, g.phase)));
+	// NEVER THE FUTURE: a grain laid out mid-life (`respace`) is placed where a fresh one would read, and a bend that
+	// climbs after that could gain a fraction more than the start allowed for — the newest sample is as near as it gets.
+	return std::max(0.0, g.reversed ? g.startLag + p + advance : g.startLag + p - advance);
 }
 
 Murmuration::MotionNow Murmuration::motionNow(int bird) const noexcept {
@@ -722,6 +759,10 @@ void Murmuration::processFrames(float* left, float* right, int frames, bool mono
 			const TwinState& t = twins_[static_cast<size_t>(k)];
 			return t.delayFrom + (t.delayTo - t.delayFrom) * tickU;
 		};
+		const auto twinDelayR = [&](int k) {
+			const TwinState& t = twins_[static_cast<size_t>(k)];
+			return t.delayFromR + (t.delayToR - t.delayFromR) * tickU;
+		};
 
 		double wetL = 0.0;
 		double wetR = 0.0;
@@ -785,7 +826,7 @@ void Murmuration::processFrames(float* left, float* right, int frames, bool mono
 				if (!mono) {
 					const double xr2 = readAt(bufR_, readLag);
 					d.r = step >= 1.0 ? xr2 : d.r + (xr2 - d.r) * step;
-					wetR += t.gainR * gain * (twinOn ? twinned(twinR_, k, d.r, twinAmt, delay) : d.r);
+					wetR += t.gainR * gain * (twinOn ? twinned(twinR_, k, d.r, twinAmt, twinDelayR(k)) : d.r);
 					loopWetR += xr2;
 				}
 			}
@@ -808,9 +849,7 @@ void Murmuration::processFrames(float* left, float* right, int frames, bool mono
 					startGrain(k);
 				}
 				const MotionNow mo = motionNow(k);
-				const double lag = (g.reversed ? g.startLag + (1.0 + g.ratio) * static_cast<double>(g.phase)
-				                               : g.startLag - (g.ratio - 1.0) * static_cast<double>(g.phase)) +
-				                   mo.lag;
+				const double lag = grainLag(g) + mo.lag;
 				const double w = grainEnvelope(static_cast<double>(g.phase) / static_cast<double>(g.length), target_.envelope);
 				windows += w;
 				// DISTANCE: the bird's read through its own one-pole, at its own gain (both exactly 1 at home).
@@ -820,7 +859,9 @@ void Murmuration::processFrames(float* left, float* right, int frames, bool mono
 				const double step = mo.glint ? mo.distStep : g.distStep;
 				const double gain = (mo.glint ? mo.distGain : g.distGain) * mo.amp;
 				DistanceState& d = distance_[static_cast<size_t>(k)];
-				const double xlRead = readAt(bufL_, lag);
+				// RATCHET'S SEAMS: the read faded at each repeat's edges (1 everywhere for a plain grain).
+				const double seam = g.plain() ? 1.0 : ratchetFade(g.ratchet, g.phase, ratchetFade_);
+				const double xlRead = seam * readAt(bufL_, lag);
 				// HARMONICS on the grain: what is heard is the read through the grain's saturator, DC-blocked; the
 				// loop and the coherence take the plain read.
 				const bool hot = g.heat.drive > 0.0;
@@ -843,10 +884,10 @@ void Murmuration::processFrames(float* left, float* right, int frames, bool mono
 				plainMix += w * xlRead;
 				readsPower += w * xlRead * xlRead;
 				if (!mono) {
-					const double xr2 = readAt(bufR_, lag);
+					const double xr2 = seam * readAt(bufR_, lag);
 					const double heardR = hot ? heated(xr2, dc.r) : xr2;
 					d.r = step >= 1.0 ? heardR : d.r + (heardR - d.r) * step;
-					wetR += swirled.right * gain * (twinOn ? twinned(twinR_, k, w * d.r, twinAmt, delay) : w * d.r);
+					wetR += swirled.right * gain * (twinOn ? twinned(twinR_, k, w * d.r, twinAmt, twinDelayR(k)) : w * d.r);
 					loopWetR += w * xr2;
 				}
 				++g.phase;

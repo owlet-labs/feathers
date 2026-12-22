@@ -97,10 +97,16 @@ public:
 	[[nodiscard]] double motionLevelForTest(int bird) const noexcept { return motion_[static_cast<size_t>(bird)].to.amp; }
 	/// WHETHER HP WET IS IN THE SIGNAL right now.
 	[[nodiscard]] bool hpWetOnForTest() const noexcept { return hp_.on(); }
+	/// BIRD k's CURRENT GRAIN's bend (octaves) and ratchet.
+	[[nodiscard]] double grainBendForTest(int bird) const noexcept { return grains_[static_cast<size_t>(bird)].bend; }
+	[[nodiscard]] GrainRatchet grainRatchetForTest(int bird) const noexcept { return grains_[static_cast<size_t>(bird)].ratchet; }
+	/// THE LAG BIRD k's CURRENT GRAIN READS AT right now (samples behind the newest), Motion aside.
+	[[nodiscard]] double grainLagForTest(int bird) const noexcept { return grainLag(grains_[static_cast<size_t>(bird)]); }
 	/// BIRD k's CURRENT GRAIN's heat (drive 0: none).
 	[[nodiscard]] const GrainHeat& grainHeatForTest(int bird) const noexcept { return grains_[static_cast<size_t>(bird)].heat; }
 	/// BIRD k's TWIN NOTE right now, in Hz (sample rate over its comb's delay), and Twin's amount at the tick's end.
 	[[nodiscard]] double twinHzForTest(int bird) const noexcept { return sampleRate_ / twins_[static_cast<size_t>(bird)].delayTo; }
+	[[nodiscard]] double twinHzRightForTest(int bird) const noexcept { return sampleRate_ / twins_[static_cast<size_t>(bird)].delayToR; }
 	[[nodiscard]] double twinForTest() const noexcept { return twinTo_; }
 	/// THIS PASS'S PITCH RATIO round the loop (1: the shifter is out of it).
 	[[nodiscard]] double passRatioForTest() const noexcept { return passRatio_; }
@@ -122,7 +128,12 @@ private:
 		double distGain = 1.0; ///< Distance's gain for this grain (its bird's depth at the start)
 		double distStep = 1.0; ///< Distance's one-pole step for this grain: 1 is no filter
 		GrainHeat heat {};     ///< Harmonics: this grain's own saturator (drive 0: none)
+		double bend = 0.0;     ///< Swoop: its pitch's bend over its life, in octaves (0: straight)
+		GrainRatchet ratchet {}; ///< Ratchet: its first slice's repeats (1: none)
+		/// NEITHER SWOOP NOR RATCHET: the render takes the old expression for its lag, so the device is what it was.
+		[[nodiscard]] bool plain() const noexcept { return bend == 0.0 && ratchet.repeats <= 1; }
 	};
+	int ratchetFade_ = 1; ///< kRatchetFadeSeconds in samples
 	/// EACH BIRD'S HEAT DC BLOCKER, per channel: the low end the heated read carries, followed and taken away.
 	struct HeatDc {
 		double l = 0.0;
@@ -151,6 +162,8 @@ private:
 	void seedFlock() noexcept;
 	void respace() noexcept;
 	void startGrain(int bird) noexcept;
+	/// WHERE A GRAIN READS at its present sample (`SWOOP AND RATCHET` in the types header), Motion aside.
+	[[nodiscard]] static double grainLag(const Grain& g) noexcept;
 	void tick() noexcept;
 	void scatter() noexcept;
 	void measureAgitation() noexcept;
@@ -204,6 +217,8 @@ private:
 	struct TwinState {
 		double delayFrom = 2.0;
 		double delayTo = 2.0;
+		double delayFromR = 2.0; ///< the right twin's, tuned off the left at the extremes (`twinStereoOctaves`)
+		double delayToR = 2.0;
 	};
 	std::array<TwinState, kMaxBirds> twins_ {};
 	double twinFrom_ = 0.0; ///< Twin's amount at the tick's two ends

@@ -1412,7 +1412,9 @@ TEST_CASE("the tail reaches exact silence once the buffer has played out, and Ro
 	s.depth = 1.0f;
 	s.mix = 1.0f;
 	const std::vector<float> burst = sine(static_cast<size_t>(0.3 * kSampleRate), 200.0, 0.7f);
-	std::vector<float> silence(static_cast<size_t>(1.0 * kSampleRate), 0.0f);
+	// LONGER THAN THE BUFFER, so the check below has samples to look at (it was one second against a 1.1 s buffer, and
+	// checked nothing).
+	std::vector<float> silence(static_cast<size_t>((mur::kBufferSeconds + 0.5) * kSampleRate), 0.0f);
 
 	mur::Murmuration e;
 	e.prepare(kSampleRate);
@@ -1420,10 +1422,17 @@ TEST_CASE("the tail reaches exact silence once the buffer has played out, and Ro
 	(void)render(e, burst, 256, &burst);
 	const Run tail = render(e, silence, 256);
 	// The longest lag is under kBufferSeconds: past it, every grain reads zeros and the output is exactly zero.
-	for (size_t i = static_cast<size_t>(mur::kBufferSeconds * kSampleRate); i < tail.left.size(); ++i) {
+	const auto quietFrom = static_cast<size_t>(mur::kBufferSeconds * kSampleRate);
+	REQUIRE(quietFrom + 1000 < tail.left.size());
+	for (size_t i = quietFrom; i < tail.left.size(); ++i) {
 		CHECK(tail.left[i] == 0.0f);
 		CHECK(tail.right[i] == 0.0f);
 	}
+	double early = 0.0;
+	for (size_t i = 0; i < 4800; ++i) {
+		early = std::max(early, static_cast<double>(std::fabs(tail.left[i])));
+	}
+	CHECK(early > 0.01); // not vacuous: the flock was still playing the burst as the silence began
 
 	// ROOST: the same burst, then Roost on and the same silence — the flock keeps playing what it holds.
 	mur::Murmuration r;
@@ -1633,6 +1642,36 @@ TEST_CASE("Twin's laws: every bird its own note round Pitch, within Spread's oct
 	CHECK(mur::twinFeedback(0.0) == 0.0);
 }
 
+TEST_CASE("Twin's extremes: the top rings harder, and each bird's right twin is tuned off its left — wide at full, none at Spread 0") {
+	// THE FEEDBACK: the middle as it was (0.85·t, plus a t⁴ that is small there), 0.95 at the top.
+	CHECK(mur::twinFeedback(0.5) == doctest::Approx(0.85 * 0.5 + 0.10 * 0.0625));
+	CHECK(mur::twinFeedback(1.0) == doctest::Approx(0.95));
+	// THE STEREO: Spread·Twin² of up to a quarter octave, either way, every bird its own; nothing at Spread 0.
+	double widest = 0.0;
+	for (int k = 0; k < mur::kMaxBirds; ++k) {
+		CHECK(mur::twinStereoOctaves(k, 0.0f, 1.0) == 0.0);
+		CHECK(std::fabs(mur::twinStereoOctaves(k, 1.0f, 1.0)) <= mur::kTwinStereoOctaves);
+		CHECK(mur::twinStereoOctaves(k, 1.0f, 0.5) == doctest::Approx(0.25 * mur::twinStereoOctaves(k, 1.0f, 1.0)));
+		widest = std::max(widest, std::fabs(mur::twinStereoOctaves(k, 1.0f, 1.0)));
+	}
+	CHECK(widest > 0.2);
+	// IN THE ENGINE: full Twin and Spread put the right twins off the left; the left stays on the bird's note.
+	mur::Settings s {};
+	s.twin = 1.0f;
+	s.twinSpread = 1.0f;
+	mur::Murmuration e;
+	e.prepare(kSampleRate);
+	e.setTarget(s);
+	settle(e, 0.1);
+	int apart = 0;
+	for (int k = 0; k < e.birdCount(); ++k) {
+		CHECK(e.twinHzForTest(k) == doctest::Approx(mur::twinHz(k, s.twinPitch, 1.0f)));
+		CHECK(e.twinHzRightForTest(k) == doctest::Approx(e.twinHzForTest(k) * std::exp2(mur::twinStereoOctaves(k, 1.0f, 1.0))));
+		apart += std::fabs(std::log2(e.twinHzRightForTest(k) / e.twinHzForTest(k))) > 0.05 ? 1 : 0;
+	}
+	CHECK(apart > e.birdCount() / 2);
+}
+
 TEST_CASE("Twin at 0 is no twin, to the bit, whatever Pitch and Spread say") {
 	std::vector<float> in = sine(static_cast<size_t>(0.6 * kSampleRate), 330.0, 0.4f, 0);
 	const auto run = [&](float pitch, float spread) {
@@ -1721,7 +1760,7 @@ TEST_CASE("Spread tunes every bird's twin apart; Pitch moves them together") {
 	}
 }
 
-TEST_CASE("a twin rings on past the buffer, is held as a tail while it does, and then ends in exact silence") {
+TEST_CASE("a twin rings on, is held as a tail while it does, and then ends in exact silence") {
 	// A GATHERED FLOCK IN TAPS reads the newest sample, so its reads — and the line's writes — end with the input. The
 	// buffer's and the line's own margin then runs out kBufferSeconds + kMaxLoopSeconds later; the lowest twins (a
 	// full Spread under the bottom Pitch, ~21 Hz) are still ringing then, and that alone must keep the tail held.
@@ -1746,14 +1785,17 @@ TEST_CASE("a twin rings on past the buffer, is held as a tail while it does, and
 	const auto margin = static_cast<size_t>((mur::kBufferSeconds + mur::kMaxLoopSeconds + 0.3) * kSampleRate);
 	std::vector<float> early(margin + 4800, 0.0f);
 	const Run tail = render(e, early, 256);
-	double late = 0.0;
-	for (size_t i = margin; i < early.size(); ++i) {
-		late = std::max(late, static_cast<double>(std::fabs(tail.left[i])));
+	// SINCE 1 s GRAINS (a 3.3 s buffer) the buffer's and the line's own margin outlasts the longest ring, so a twin can no
+	// longer outlive it here; the twin still marks its own sound (`twinned`), which is what holds it if that changes.
+	double ringing = 0.0;
+	for (size_t i = 0; i < early.size(); ++i) {
+		ringing = std::max(ringing, static_cast<double>(std::fabs(tail.left[i])));
 	}
-	CHECK(late > 0.0); // still singing
+	CHECK(ringing > 0.0);
 	CHECK(e.holdsTail());
-	// THEN EXACT SILENCE, and the device lets go.
-	std::vector<float> rest(static_cast<size_t>(8.0 * kSampleRate), 0.0f);
+	// THEN EXACT SILENCE, and the device lets go — at full Twin's 0.95 the lowest twins (~18 Hz) take some 16 s to fall
+	// to the floor, so the wait is long.
+	std::vector<float> rest(static_cast<size_t>(24.0 * kSampleRate), 0.0f);
 	const Run after = render(e, rest, 256);
 	CHECK(after.left.back() == 0.0f);
 	CHECK(after.right.back() == 0.0f);
@@ -2077,4 +2119,160 @@ TEST_CASE("HP Wet's bottom is no filter, to the bit — Sub Thru with it changes
 	const Run thru = play(true);
 	CHECK(off.left == thru.left);
 	CHECK(off.right == thru.right);
+}
+
+//--------------------------------------------------------------------------------------------------//
+// SWOOP AND RATCHET.                                                                                 //
+//--------------------------------------------------------------------------------------------------//
+
+TEST_CASE("Swoop's laws: the head's advance is the bent pitch's integral, the pitch stays within an octave, the read-ahead holds") {
+	CHECK(mur::grainSwoop(2, 9, 0.0f, 1.3) == 0.0);
+	CHECK(mur::grainAdvance(1.5, 0.0, 4800.0, 1000.0) == 1500.0);
+	for (const double ratio : { 0.5, 0.8, 1.0, 1.4, 2.0 }) {
+		std::vector<double> bends;
+		for (uint32_t n = 0; n < 64; ++n) {
+			CAPTURE(ratio);
+			CAPTURE(n);
+			const double bend = mur::grainSwoop(3, n, 1.0f, ratio);
+			bends.push_back(bend);
+			CHECK(std::fabs(bend) <= mur::kSwoopOctaves + 1e-12);
+			CHECK(ratio * std::exp2(bend) >= mur::kSwoopRatioMin - 1e-9);
+			CHECK(ratio * std::exp2(bend) <= mur::kSwoopRatioMax + 1e-9);
+			// THE INTEGRAL: one sample's advance is the bent pitch there (the midpoint rule, to a part in 10^6).
+			const double L = 4800.0;
+			for (const double q : { 0.0, 1000.0, 4799.0 }) {
+				const double step = mur::grainAdvance(ratio, bend, L, q + 1.0) - mur::grainAdvance(ratio, bend, L, q);
+				CHECK(step == doctest::Approx(ratio * std::exp2(bend * (q + 0.5) / L)).epsilon(1e-6));
+			}
+			// THE READ-AHEAD: over the whole life the head gains on the write head by no more than it.
+			const double ahead = mur::swoopReadAhead(ratio, bend, L);
+			for (double p = 0.0; p <= L; p += 37.0) {
+				CHECK(mur::grainAdvance(ratio, bend, L, p) - p <= ahead + 1e-6);
+			}
+		}
+		// EVERY GRAIN ITS OWN: across 64 grains some dive and some climb (where the octave clamp leaves room to).
+		if (ratio == 1.0) {
+			CHECK(*std::min_element(bends.begin(), bends.end()) < -0.8);
+			CHECK(*std::max_element(bends.begin(), bends.end()) > 0.8);
+		}
+	}
+}
+
+TEST_CASE("Ratchet's laws: the slice plays again and again, then the grain carries on from its end without a seam") {
+	CHECK(mur::grainRatchet(0, 0, 0.0f, 4800).repeats == 1);
+	int ratcheted = 0;
+	for (uint32_t n = 0; n < 200; ++n) {
+		const mur::GrainRatchet r = mur::grainRatchet(1, n, 0.5f, 4800);
+		if (r.repeats > 1) {
+			++ratcheted;
+			CHECK(r.repeats >= 2);
+			CHECK(r.repeats <= 4);
+			CHECK(r.slice == 4800 / (2 * r.repeats));
+		}
+		CHECK(mur::grainRatchet(1, n, 1.0f, 4800).repeats > 1); // at 1, every grain
+	}
+	CHECK(ratcheted > 80); // about half at 0.5
+	CHECK(ratcheted < 120);
+	const mur::GrainRatchet r { 3, 400 };
+	CHECK(mur::ratchetPhase(r, 0) == 0);
+	CHECK(mur::ratchetPhase(r, 399) == 399);
+	CHECK(mur::ratchetPhase(r, 400) == 0);   // again
+	CHECK(mur::ratchetPhase(r, 1199) == 399);
+	CHECK(mur::ratchetPhase(r, 1200) == 400); // and on, from the slice's end: no seam
+	CHECK(mur::ratchetPhase(r, 4000) == 3200);
+	// THE SEAMS fade to nothing; the first repeat's start and everything after the stutter are untouched.
+	CHECK(mur::ratchetFade(r, 0, 72) == 1.0);
+	CHECK(mur::ratchetFade(r, 399, 72) == 0.0);
+	CHECK(mur::ratchetFade(r, 400, 72) == 0.0);
+	CHECK(mur::ratchetFade(r, 600, 72) == 1.0);
+	CHECK(mur::ratchetFade(r, 1199, 72) == 1.0); // the last repeat runs straight on
+	CHECK(mur::ratchetFade(r, 2000, 72) == 1.0);
+}
+
+TEST_CASE("Swoop and Ratchet at 0 are the device as it was, to the bit; and Taps ignores them") {
+	std::vector<float> in = sine(static_cast<size_t>(0.6 * kSampleRate), 330.0, 0.4f, 0);
+	const auto play = [&](int mode, float swoop, float ratchet) {
+		mur::Settings s {};
+		s.mode = mode;
+		s.cohesion = 0.2f;
+		s.mix = 1.0f;
+		s.swoop = swoop;
+		s.ratchet = ratchet;
+		mur::Murmuration e;
+		e.prepare(kSampleRate);
+		e.setTarget(s);
+		return render(e, in, 256, &in).left;
+	};
+	const std::vector<float> plain = play(0, 0.0f, 0.0f);
+	CHECK(play(0, 0.0f, 0.0f) == plain);
+	CHECK(play(0, 1.0f, 0.0f) != plain);
+	CHECK(play(0, 0.0f, 1.0f) != plain);
+	CHECK(play(1, 1.0f, 1.0f) == play(1, 0.0f, 0.0f));
+}
+
+TEST_CASE("a swooped flock never reads ahead of the write head nor past the buffer, and its tone smears into chirps") {
+	// A GATHERED FLOCK at unity pitch: every swooped grain bends from 1 toward an octave either way. Its reads stay in
+	// the buffer's past at every sample, and a steady 1 kHz comes out spread across the bends (the tone's own bin down).
+	mur::Settings s = quiet();
+	s.cohesion = 1.0f;
+	s.mix = 1.0f;
+	s.swoop = 1.0f;
+	s.ratchet = 0.5f;
+	s.grainSize = static_cast<float>(mur::kGrainLog2Max); // the longest grains go furthest
+	mur::Murmuration e;
+	e.prepare(kSampleRate);
+	e.setTarget(s);
+	settle(e, 6.0);
+	const std::vector<float> in = sine(static_cast<size_t>(3.0 * kSampleRate), 1000.0, 0.3f);
+	Run out { in, in };
+	double nearest = 1e9;
+	double furthest = 0.0;
+	for (size_t i = 0; i < in.size(); i += 64) {
+		e.processStereo(out.left.data() + i, out.right.data() + i, 64);
+		for (int k = 0; k < e.birdCount(); ++k) {
+			nearest = std::min(nearest, e.grainLagForTest(k));
+			furthest = std::max(furthest, e.grainLagForTest(k));
+		}
+	}
+	CHECK(nearest >= 0.0);
+	CHECK(furthest < mur::kBufferSeconds * kSampleRate);
+	bool bent = false;
+	for (int k = 0; k < e.birdCount(); ++k) {
+		bent = bent || e.grainBendForTest(k) != 0.0;
+	}
+	CHECK(bent);
+	const size_t from = static_cast<size_t>(1.0 * kSampleRate);
+	CHECK(toneAt(out.left, from, in.size(), 1000.0) < 0.5 * 0.3);
+	for (const float v : out.left) {
+		REQUIRE(std::isfinite(v));
+	}
+}
+
+TEST_CASE("a ratcheting grain plays its first slice again: a gathered flock's output repeats what it read") {
+	// RATCHET 1 on a gathered flock of four birds: every grain stutters, so the output is no longer the input.
+	mur::Settings s = quiet();
+	s.flock = mur::kMinBirds;
+	s.cohesion = 1.0f;
+	s.mix = 1.0f;
+	s.ratchet = 1.0f;
+	mur::Murmuration e;
+	e.prepare(kSampleRate);
+	e.setTarget(s);
+	settle(e, 6.0);
+	for (int k = 0; k < e.birdCount(); ++k) {
+		CHECK(e.grainRatchetForTest(k).repeats > 1);
+	}
+	std::vector<float> in(static_cast<size_t>(0.5 * kSampleRate));
+	for (size_t i = 0; i < in.size(); ++i) {
+		in[i] = static_cast<float>(0.3 * std::sin(2.0 * kPi * 3.0 * static_cast<double>(i) / kSampleRate)); // a slow swell
+	}
+	const Run out = render(e, in, 256, &in);
+	double worst = 0.0;
+	for (size_t i = 0; i < in.size(); ++i) {
+		worst = std::max(worst, static_cast<double>(std::fabs(out.left[i] - in[i])));
+	}
+	CHECK(worst > 0.01);
+	for (const float v : out.left) {
+		REQUIRE(std::isfinite(v));
+	}
 }

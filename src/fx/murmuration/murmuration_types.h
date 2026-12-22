@@ -99,6 +99,8 @@ enum class Param : int {
 	Steps,    ///< how a bird's height becomes pitch: Free, Semitones, Fifths & Octaves; Grains only
 	Reverse,  ///< the share of grains played backwards, 0..1; Grains only
 	Harmonics, ///< 0..1: how hard each grain is driven into its own saturator — every grain a different heat; Grains only
+	Swoop,    ///< 0..1: how far each grain's pitch bends over its life, up or down, every grain its own; Grains only
+	Ratchet,  ///< 0..1: the share of grains that stutter their first slice before playing on; Grains only
 	Cohesion, ///< 0 = a loose, wandering cloud; 1 = the flock gathers exactly at the centre
 	Reaction,     ///< how hard a detected hit kicks the birds outward
 	Regroup,  ///< log2(seconds): how long the spring takes to bring them home; the bottom is instant
@@ -149,14 +151,14 @@ inline constexpr uint32_t kGrainsOnly = 1u << static_cast<unsigned>(Mode::Grains
 inline constexpr int kMinBirds = 4;
 inline constexpr int kMaxBirds = 32;
 
-/// THE GRAIN SIZE KNOB'S TRAVEL, in log2(seconds): 5 ms (a buzz) to 250 ms (each grain a phrase), default 60 ms —
+/// THE GRAIN SIZE KNOB'S TRAVEL, in log2(seconds): 5 ms (a buzz) to 1 s (each grain a phrase), default 60 ms —
 /// long enough that a pitched grain keeps its tone, short enough that a scatter reads as motion. THE BOTTOM IS A TIME,
 /// NOT "OFF": `kTextOps` prints it so, because grains of 5 ms are still grains (the LogSeconds convention would read
 /// "off", and there is no stage the device skips there — Taps is the Mode switch's, not this knob's).
 inline constexpr double kGrainLog2Min = -7.643856189774724;  // log2(0.005)
-inline constexpr double kGrainLog2Max = -2.0;                // log2(0.25)
+inline constexpr double kGrainLog2Max = 0.0;                 // log2(1): was 250 ms until 2026-12-22 (the values keep their meaning)
 inline constexpr double kGrainLog2Default = -4.058893689053568; // log2(0.06)
-inline constexpr double kMaxGrainSeconds = 0.25;
+inline constexpr double kMaxGrainSeconds = 1.0;
 
 /// IN TAPS, HOW FAST A BIRD'S READ HEAD AND PAN FOLLOW WHERE IT IS: a one-pole of this time per sample. The flock
 /// moves every kTickSamples; the glide turns those steps into a continuous slide, which is the Doppler bend.
@@ -167,8 +169,9 @@ inline constexpr double kMaxPitchSemitones = 12.0;
 inline constexpr double kMaxDepthSeconds = 0.250;
 
 /// THE BUFFER: long enough for the longest grain read BACKWARDS an octave up — it starts at its bird's depth and travels
-/// (1 + ratio) grain-lengths into the past, 250 + 3 x 250 ms — the longest of every grain's journeys, rounded up.
-inline constexpr double kBufferSeconds = 1.1;
+/// (1 + ratio) grain-lengths into the past, 250 + 3 x 1000 ms — the longest of every grain's journeys, rounded up. Swoop
+/// and Ratchet keep inside it: a swooped grain's pitch stays within an octave of unity, a ratcheted one reads less far.
+inline constexpr double kBufferSeconds = 3.3;
 
 /// THE FLOCK MOVES ON A FIXED GRID OF kTickSamples, counted from the last reset — never per host block — so the
 /// same samples in any partition give the same flock (the partition lesson, CLAUDE.md).
@@ -521,13 +524,27 @@ inline constexpr double kTwinHzLog2Max = 11.0;               // log2(2048)
 inline constexpr double kTwinHzLog2Default = 7.78135971352466; // log2(220)
 inline constexpr double kTwinSpreadOctaves = 1.0;
 inline constexpr double kTwinMaxFeedback = 0.85;
-/// THE LOWEST NOTE A TWIN CAN TAKE, which sizes its line: Pitch's bottom, a full Spread below it.
-inline constexpr double kTwinLowestHz = 20.0;
+/// THE TOP OF TWIN RINGS HARDER: the feedback climbs a further kTwinTopFeedback over the last of the knob (as Twin⁴),
+/// so the middle is what it was and full Twin rings at 0.95.
+inline constexpr double kTwinTopFeedback = 0.10;
+/// THE TWINS' STEREO AT THE EXTREMES: each bird's right twin is tuned off its left by up to kTwinStereoOctaves (3
+/// semitones), either way by its own golden fraction, times Spread and Twin² — nothing at Spread 0, little in the middle
+/// of Twin, a wide beating pair at full. The left is the bird's note, so the mono road is what it was.
+inline constexpr double kTwinStereoOctaves = 0.25;
+/// THE LOWEST NOTE A TWIN CAN TAKE, which sizes its line: Pitch's bottom, a full Spread below it, and a stereo detune.
+inline constexpr double kTwinLowestHz = 18.0;
 /// BIRD k's TWIN, in octaves from Pitch at full Spread: -1..1 over the golden sequence's fractions — never two birds
 /// alike, and any first few birds already spread across the range (not folded, as a triangle of it would be).
 [[nodiscard]] inline double twinOffset(int bird) noexcept {
 	const double x = static_cast<double>(bird + 1) * (kInvPhi * kInvPhi);
 	return 2.0 * (x - std::floor(x)) - 1.0;
+}
+/// BIRD k's RIGHT TWIN, in octaves off its left, at a Spread and Twin: ±kTwinStereoOctaves·Spread·Twin², its sign and
+/// size its own golden fraction (k/φ³).
+[[nodiscard]] inline double twinStereoOctaves(int bird, float spread, double twin) noexcept {
+	const double x = static_cast<double>(bird + 1) * (kInvPhi * kInvPhi * kInvPhi);
+	const double t = std::clamp(twin, 0.0, 1.0);
+	return kTwinStereoOctaves * static_cast<double>(std::clamp(spread, 0.0f, 1.0f)) * t * t * (2.0 * (x - std::floor(x)) - 1.0);
 }
 /// BIRD k's TWIN NOTE at a Pitch (log2 Hz) and Spread.
 [[nodiscard]] inline double twinHz(int bird, float pitchLog2, float spread) noexcept {
@@ -537,11 +554,12 @@ inline constexpr double kTwinLowestHz = 20.0;
 }
 /// THE COMB'S FEEDBACK AT A TWIN AMOUNT.
 [[nodiscard]] inline double twinFeedback(double twin) noexcept {
-	return kTwinMaxFeedback * std::clamp(twin, 0.0, 1.0);
+	const double t = std::clamp(twin, 0.0, 1.0);
+	return kTwinMaxFeedback * t + kTwinTopFeedback * t * t * t * t;
 }
 /// THE MAKE-UP that holds a broadband read's power through a comb of feedback g: y = x + g·y[n-D] passes white power
 /// 1/(1-g²), so √(1-g²) restores it. A note on the comb's own teeth still rings up — that is the point — by at most
-/// √((1+g)/(1-g)) (3.5× at kTwinMaxFeedback).
+/// √((1+g)/(1-g)) (6.2× at full Twin's 0.95).
 [[nodiscard]] inline double twinNorm(double feedback) noexcept {
 	return std::sqrt(1.0 - feedback * feedback);
 }
@@ -606,6 +624,99 @@ struct GrainHeat {
 // while the flock's own lows — its pitched-down rumble, Linger's low build-up — are cut. What is heard only: Linger's
 // loop takes the cloud before it. At the bottom there is no filter at all, to the bit. Latched on the tick.
 inline constexpr double kHpNyquistFraction = 0.45;
+
+//--------------------------------------------------------------------------------------------------//
+// SWOOP AND RATCHET — how a grain travels through what it reads.                                     //
+//--------------------------------------------------------------------------------------------------//
+// A grain's read head advances `ratio` samples a sample while the buffer moves on by one, so a grain at sample p of its
+// life reads `startLag + p - A(q)` behind the newest sample (reversed: `+ A(q)`), A the head's advance and q how far
+// into its material the grain is. Plain, q = p and A = ratio·q: the old law, and the render keeps the old expression
+// for it, to the bit.
+// SWOOP bends the pitch over the grain's life: ratio·2^(bend·q/L), bend in octaves, every grain its own from the
+// golden sequence over its bird's grain count, and held so the pitch stays within an octave of unity (what the buffer
+// is sized for). A is its integral, in closed form. A forward grain starts far enough back that it never overtakes the
+// write head (`swoopReadAhead`).
+// RATCHET: a share of grains repeat their first slice (half the grain shared among 2..4 repeats) before playing on —
+// q runs the slice again and again, then carries on from its end without a seam. Each repeat's edges are faded over
+// kRatchetFadeSeconds so the stutter does not click. AT 0 BOTH ARE NOTHING AT ALL, exactly.
+inline constexpr double kSwoopOctaves = 1.0;
+inline constexpr double kSwoopRatioMin = 0.5;
+inline constexpr double kSwoopRatioMax = 2.0;
+inline constexpr double kRatchetFadeSeconds = 0.0015;
+inline constexpr double kRoot2Less1 = 0.41421356237309515; // √2 - 1
+inline constexpr double kRoot5Less2 = 0.2360679774997898;  // √5 - 2
+[[nodiscard]] inline double grainDraw(int bird, uint32_t grain, double step) noexcept {
+	const double m = static_cast<double>(grain) * 32.0 + static_cast<double>(bird) + 1.0;
+	const double x = 0.5 + m * step;
+	return x - std::floor(x);
+}
+/// BIRD k's n-th GRAIN'S BEND, in octaves: up to ±Swoop·kSwoopOctaves, held so the pitch ends within an octave of unity.
+[[nodiscard]] inline double grainSwoop(int bird, uint32_t grain, float swoop, double ratio) noexcept {
+	const double s = static_cast<double>(std::clamp(swoop, 0.0f, 1.0f));
+	if (s <= 0.0) {
+		return 0.0;
+	}
+	const double bend = s * kSwoopOctaves * (2.0 * grainDraw(bird, grain, kInvPhi) - 1.0);
+	return std::clamp(bend, std::log2(kSwoopRatioMin / ratio), std::log2(kSwoopRatioMax / ratio));
+}
+/// THE HEAD'S ADVANCE after q samples of material, for a grain of length L at `ratio` bending by `bend` octaves.
+[[nodiscard]] inline double grainAdvance(double ratio, double bend, double length, double q) noexcept {
+	if (bend == 0.0) {
+		return ratio * q;
+	}
+	const double k = bend * 0.6931471805599453 / length; // ln 2 · bend / L
+	return ratio * std::expm1(k * q) / k;
+}
+/// HOW FAR BACK A SWOOPED FORWARD GRAIN MUST START (samples beyond its depth): the most its head gains on the write head,
+/// max over its life of A(p) - p — at its end, or where its pitch crosses unity on the way down.
+[[nodiscard]] inline double swoopReadAhead(double ratio, double bend, double length) noexcept {
+	double most = std::max(0.0, grainAdvance(ratio, bend, length, length) - length);
+	if (bend != 0.0) {
+		const double cross = length * std::log2(1.0 / ratio) / bend; // where ratio·2^(bend·p/L) = 1
+		if (cross > 0.0 && cross < length) {
+			most = std::max(most, grainAdvance(ratio, bend, length, cross) - cross);
+		}
+	}
+	return most;
+}
+/// ONE GRAIN'S RATCHET: how many times its first slice plays (1: no ratchet), and the slice's length in samples.
+struct GrainRatchet {
+	int repeats = 1;
+	int slice = 0;
+};
+[[nodiscard]] inline GrainRatchet grainRatchet(int bird, uint32_t grain, float ratchet, int length) noexcept {
+	GrainRatchet r;
+	if (!(ratchet > 0.0f) || grainDraw(bird, grain, kRoot2Less1) >= static_cast<double>(std::min(ratchet, 1.0f))) {
+		return r;
+	}
+	r.repeats = 2 + std::min(2, static_cast<int>(grainDraw(bird, grain, kRoot5Less2) * 3.0));
+	r.slice = std::max(8, length / (2 * r.repeats));
+	return r;
+}
+/// HOW FAR INTO ITS MATERIAL a grain is at sample p of its life: the slice over and over, then on from its end.
+[[nodiscard]] inline int ratchetPhase(const GrainRatchet& r, int p) noexcept {
+	if (r.repeats <= 1) {
+		return p;
+	}
+	const int stutter = r.repeats * r.slice;
+	return p < stutter ? p % r.slice : p - (r.repeats - 1) * r.slice;
+}
+/// THE STUTTER'S SEAMS: 1 everywhere but the edges between repeats, where it fades over `fade` samples.
+[[nodiscard]] inline double ratchetFade(const GrainRatchet& r, int p, int fade) noexcept {
+	if (r.repeats <= 1 || fade <= 0 || p >= r.repeats * r.slice) {
+		return 1.0;
+	}
+	const int k = p % r.slice;
+	const int which = p / r.slice;
+	double g = 1.0;
+	if (which > 0) {
+		g = std::min(g, static_cast<double>(k) / fade);
+	}
+	if (which < r.repeats - 1) {
+		g = std::min(g, static_cast<double>(r.slice - 1 - k) / fade);
+	}
+	return std::clamp(g, 0.0, 1.0);
+}
 
 /// THE GRAINS' NORMALISATION FLOOR: the reads are divided by the windows' sum, but never by less than this, so a
 /// moment where every window is near zero fades instead of dividing by nothing. With the starts spread it never bites.
@@ -876,6 +987,16 @@ inline constexpr fx::ParamDesc kParamDescs[] = {
 	 .tooltip = "Heat each grain into harmonics — every grain driven differently, some brighter, some buzzier, some "
 	            "hollow. 0 is clean",
 	 .gateControl = kModeControl, .gateMask = kGrainsOnly, .shortName = "Harmonics"},
+	{.key = "murm_swoop", .name = "Murmuration Swoop",
+	 .min = 0.0, .max = 1.0, .def = 0.0, .stepped = false, .unit = fx::ParamUnit::Percent, .names = {},
+	 .modulatable = true, .offsetsMayLeaveRange = false,
+	 .tooltip = "Bend each grain's pitch over its life — some dive, some climb, some barely move, like a flock of bird calls. "
+	            "0 is straight", .gateControl = kModeControl, .gateMask = kGrainsOnly, .shortName = "Swoop"},
+	{.key = "murm_ratchet", .name = "Murmuration Ratchet",
+	 .min = 0.0, .max = 1.0, .def = 0.0, .stepped = false, .unit = fx::ParamUnit::Percent, .names = {},
+	 .modulatable = true, .offsetsMayLeaveRange = false,
+	 .tooltip = "How many grains stutter: a ratcheting grain repeats its first slice two to four times before it plays on. "
+	            "0 is none", .gateControl = kModeControl, .gateMask = kGrainsOnly, .shortName = "Ratchet"},
 	{.key = "murm_cohesion", .name = "Murmuration Cohesion",
 	 .min = 0.0, .max = 1.0, .def = 0.6, .stepped = false, .unit = fx::ParamUnit::Percent, .names = {},
 	 .modulatable = true, .offsetsMayLeaveRange = false,
@@ -1094,6 +1215,8 @@ struct Settings {
 	int steps = static_cast<int>(Steps::Free);
 	float reverse = 0.0f;
 	float harmonics = 0.0f;
+	float swoop = 0.0f;
+	float ratchet = 0.0f;
 	float cohesion = 0.6f;
 	float reaction = 0.5f;
 	float regroup = static_cast<float>(kRegroupLog2Default);

@@ -162,6 +162,8 @@ public:
 	virtual bool setScenePerSound(DeviceInstanceId, size_t, bool) { return false; }
 	/// **THE SOUND AN EDIT OF THIS CONTROL GOES TO NOW**, or none when it writes the base (one live sound, no sound named, or the control is shared).
 	[[nodiscard]] virtual std::optional<uint32_t> editSoundOf(DeviceInstanceId, size_t) const { return std::nullopt; }
+	/// WHETHER AN EDIT OF THIS CONTROL CAN BE HEARD: false only when it goes to a sound the host judges inaudible. A face SHOWS A HINT from it and never gates a write.
+	[[nodiscard]] virtual bool editSoundAudible(DeviceInstanceId, size_t) const { return true; }
 	/// **A WRITE TO A NAMED DESTINATION, for an undo**: `sound` set writes that sound's offset (whichever sound is named now, and even with one live
 	/// sound); unset writes the base (even when a sound is named now). A host that edits no sound writes as `setField` does.
 	virtual void setFieldAs(DeviceInstanceId device, size_t control, float value, std::optional<uint32_t> /*sound*/) { setField(device, control, value); }

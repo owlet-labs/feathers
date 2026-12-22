@@ -948,6 +948,9 @@ void SoundStack::newSound() {
 	after.hue = lowestUnusedHue(bridge_.soundHues(), occupiedLane());
 	after.identity.zone = zone != nullptr ? std::round(roll() * zone->max) : 0.0;
 	after.identity.offset = roll();
+	// A NEW SOUND STARTS AS A COPY OF THE SELECTED ONE where per-sound editing is concerned: its column of per-sound offsets is the selected sound's (the
+	// identity and the place stay its own, rolled and farthest-point, so it is a new sound that sounds as the one being worked on does).
+	after.scenes = readSlotState(bridge_, selection_.slot()).scenes;
 	writeSlotState(bridge_, *target, after);
 
 	// AND A PLACE OF ITS OWN, in the emptiest part of the circle — the design's farthest-point spawn,

@@ -416,6 +416,9 @@ public:
 	[[nodiscard]] std::optional<uint32_t> editSoundOf(DeviceInstanceId device, size_t control) const override {
 		return editSoundFor(sceneSite(), record_.descriptorOf(device), device, control);
 	}
+	[[nodiscard]] bool editSoundAudible(DeviceInstanceId device, size_t control) const override {
+		return rack::editSoundAudible(sceneSite(), record_.descriptorOf(device), device, control);
+	}
 	/// SCENES: where an edit here goes and what a control shows (`rack/scene_edit.h`).
 	[[nodiscard]] SceneControl sceneControlOf(DeviceInstanceId device, size_t control) const override {
 		const SceneControlState s = sceneStateOf(sceneSite(), record_.descriptorOf(device), device, control);

@@ -116,7 +116,21 @@ public:
 	void setTooltipOverride(std::string text) { tooltipOverride_ = std::move(text); }
 	/// WHETHER THIS SURFACE LETS A STEREO DESTINATION TAKE TWO VALUES (default yes): a card whose place cannot (a lane that is not per note has one voice row) turns the capability off, so no ear dots or stereo glow are drawn for it.
 	void setStereoAllowed(bool allowed) noexcept { stereoAllowed_ = allowed; }
-	const char* tooltipOverride() const override { return tooltipOverride_.empty() ? nullptr : tooltipOverride_.c_str(); }
+	/// **THE INAUDIBLE HINT** (scenes): an edit of this control goes to a sound the host judges inaudible (off, or at no weight at the puck's place). It is
+	/// said where the control already speaks, its tooltip, and solo (the sound card's S) is one click away. It never gates or redirects the write.
+	[[nodiscard]] bool inaudibleHint() const { return editsSound() && !host_.editSoundAudible(device_, control_); }
+	const char* tooltipOverride() const override {
+		if (inaudibleHint()) {
+			hintText_ = "Inaudible: this sound has no weight where the puck is (or is off). Solo it with S to hear this edit.";
+			const char* declared = !tooltipOverride_.empty() ? tooltipOverride_.c_str() : desc().tooltip;
+			if (declared != nullptr && declared[0] != '\0') {
+				hintText_ += "\n";
+				hintText_ += declared;
+			}
+			return hintText_.c_str();
+		}
+		return tooltipOverride_.empty() ? nullptr : tooltipOverride_.c_str();
+	}
 	bool hidden() const override { return host_.perVoiceHidden() && backplane::isPolySwitch(*desc_, control_); }
 	/// THE HOST'S REASON FOR REFUSING THE ARMED SOURCE HERE, while one is armed.
 	const char* routeRefusal() const override {
@@ -226,6 +240,7 @@ private:
 	const device::Descriptor* desc_ = nullptr;
 	size_t control_ = 0;
 	std::string tooltipOverride_;
+	mutable std::string hintText_; // the hint's text, kept so the pointer `tooltipOverride` hands out stays valid
 	bool stereoAllowed_ = true;
 	ModState* mod_ = nullptr;
 	EditHistory* history_ = nullptr;

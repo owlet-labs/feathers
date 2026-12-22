@@ -1106,6 +1106,8 @@ public:
 
 	/// **THE SOUND A HAND'S EDIT GOES TO** (scenes): the editor names it (the sound card it is working on) and the bridge answers `soundEdit` with it and
 	/// how many sounds are live. Not named, or none live: an edit writes the base. Message thread.
+	/// A sound with a share of the blend at or under this is inaudible for the editor's hint.
+	static constexpr double kInaudibleWeight = 0.01;
 	void setSoundEditTarget(std::optional<size_t> sound) noexcept { soundEditTarget_ = sound.has_value() ? static_cast<int>(*sound) : -1; }
 	[[nodiscard]] std::optional<size_t> soundEditTarget() const noexcept {
 		return soundEditTarget_ >= 0 ? std::optional<size_t> { static_cast<size_t>(soundEditTarget_) } : std::nullopt;
@@ -1115,8 +1117,11 @@ public:
 		if (b->soundEditTarget_ < 0) {
 			return false;
 		}
+		const SoundWeights weights = b->soundWeights();
 		out->sound = static_cast<uint32_t>(b->soundEditTarget_);
-		out->liveCount = static_cast<uint32_t>(std::popcount(b->soundWeights().live));
+		out->liveCount = static_cast<uint32_t>(std::popcount(weights.live));
+		// AUDIBLE: switched on and carrying weight. The threshold is this host's business (the puck's weights are shares of one).
+		out->audible = weights.isLive(out->sound) && weights.at(out->sound) > kInaudibleWeight;
 		return true;
 	}
 	/// THE OWNER OF THE ENGINE LANE'S SCENES (the synth's), handed once by the plugin; null where there is none (a fixture): every edit writes the base.

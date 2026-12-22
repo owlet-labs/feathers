@@ -710,9 +710,8 @@ TEST_CASE("scenes reach, by sweep: in reach every destination takes an offset th
 	namespace fsrc = feathers::fx::fmsource;
 	SceneStand s;
 	s.block();
-	s.params.setBase(static_cast<clap_id>(ParamId::Path), 1.0);
-	s.blocks(60);
-	REQUIRE(s.synth.soundWeights().at(1) > 0.99);
+	REQUIRE(std::popcount(s.bridge.soundWeights().live) >= 2);
+	s.bridge.setSoundEditTarget(1); // sound B is the edit target throughout: a refused control must then write the base
 	const rack::RackEngine& rootEngine = s.synth.laneForTest().engineForTest();
 	rack::SceneOwner& owner = s.lane->sceneOwner();
 	size_t inReach = 0, destinations = 0, refusedNon = 0, outOfReach = 0, stripTried = 0;
@@ -728,7 +727,12 @@ TEST_CASE("scenes reach, by sweep: in reach every destination takes an offset th
 			continue;
 		}
 		++inReach;
-		std::vector<std::pair<size_t, double>> expected; // control, restated value
+		struct Placed {
+			size_t control;
+			double base;
+			float offset;
+		};
+		std::vector<Placed> expected;
 		for (size_t c = 0; c < d.params.size(); ++c) {
 			const device::ParamDesc& p = d.params[c];
 			if (p.key == nullptr) {
@@ -738,17 +742,29 @@ TEST_CASE("scenes reach, by sweep: in reach every destination takes an offset th
 			const bool byDefault = p.modulatable && p.unit != device::Unit::Choice && !exempt;
 			const float off = 0.1f;
 			const bool took = owner.setOffset(id, p.key, 1, off);
+			// A REFUSED CONTROL WRITES THE BASE even with a sound named and two live: no table entry, and what a hand reads is the base.
+			const auto writesBase = [&] {
+				if (d.container != nullptr) {
+					return; // a container's own controls are structural: not driven in a sweep
+				}
+				s.lane->setField(id, c, static_cast<float>(0.5 * (p.min + p.max)));
+				CHECK_FALSE(s.lane->sceneTable().has(id, p.key));
+				CHECK(s.lane->fieldAt(id, c) == s.lane->baseFieldAt(id, c));
+			};
 			if (exempt) {
 				CHECK_FALSE(took);
+				writesBase();
 				continue;
 			}
 			if (!p.modulatable) {
 				CHECK_FALSE(took); // a non-destination is refused
 				++refusedNon;
+				writesBase();
 				continue;
 			}
 			if (!byDefault) {
 				CHECK_FALSE(took); // a switch or Choice is shared until opted in
+				writesBase();
 				continue;
 			}
 			CAPTURE(std::string(d.traits.tag));
@@ -756,23 +772,33 @@ TEST_CASE("scenes reach, by sweep: in reach every destination takes an offset th
 			REQUIRE(took);
 			CHECK(s.lane->sceneTable().offsetOf(id, p.key, 1) == off); // reads back by value
 			++destinations;
-			const double base = s.lane->baseFieldAt(id, c);
-			double want = base + static_cast<double>(off) * device::routeSpanOf(p);
-			if (p.stepped) {
-				want = std::round(want);
-			}
-			if (!p.offsetsMayLeaveRange) {
-				want = std::clamp(want, p.min, p.max);
-			}
-			expected.emplace_back(c, want);
+			expected.push_back({ c, s.lane->baseFieldAt(id, c), off });
 		}
-		s.blocks(4);
-		for (const auto& [c, want] : expected) {
-			const device::ParamDesc& p = d.params[c];
-			CAPTURE(std::string(d.traits.tag));
-			CAPTURE(std::string(p.key));
-			const double tol = 1e-3 * std::max(1.0, device::routeSpanOf(p));
-			CHECK(static_cast<double>(s.lane->modulatedFieldAt(id, c)) == doctest::Approx(want).epsilon(1e-3).scale(tol));
+		// THE RESOLVED VALUE, BY VALUE, AT THREE PUCK POSITIONS: on B, on A, and between. Continuous: base + w_B * offset * span (the weight as the
+		// synth reads it), landed as declared. Stepped: the strongest sound's offset (B on B, A's none on A), so only the unambiguous ends are asked.
+		for (const double path : { 1.0, 0.0, 0.5 }) {
+			s.params.setBase(static_cast<clap_id>(ParamId::Path), path);
+			s.blocks(14);
+			const double wB = s.synth.soundWeights().at(1);
+			for (const Placed& e : expected) {
+				const device::ParamDesc& p = d.params[e.control];
+				CAPTURE(std::string(d.traits.tag));
+				CAPTURE(std::string(p.key));
+				CAPTURE(path);
+				if (p.stepped && path == 0.5) {
+					continue;
+				}
+				const double span = device::routeSpanOf(p);
+				double want = e.base + (p.stepped ? (path == 1.0 ? 1.0 : 0.0) : wB) * static_cast<double>(e.offset) * span;
+				if (p.stepped) {
+					want = std::round(want);
+				}
+				if (!p.offsetsMayLeaveRange) {
+					want = std::clamp(want, p.min, p.max);
+				}
+				const double tol = 1e-3 * std::max(1.0, span);
+				CHECK(static_cast<double>(s.lane->modulatedFieldAt(id, e.control)) == doctest::Approx(want).epsilon(1e-3).scale(tol));
+			}
 		}
 		// AND THE SAME DEVICE OUT OF REACH, in the post-fx lane and in the strip: every write refused.
 		const size_t fxPos = s.bridge.addFxDevice(d.traits.tag);
@@ -982,4 +1008,49 @@ TEST_CASE("scenes, a reported repro: B is selected, a hand turns FM oscillator A
 	s.blocks(40);
 	REQUIRE(s.synth.soundWeights().at(1) > 0.99);
 	CHECK(s.lane->modulatedFieldAt(s.source, level) == doctest::Approx(0.3).epsilon(1e-4));
+}
+
+TEST_CASE("scenes widgets: the inaudible hint shows on a root card and on a lane card alike while the edited sound is off or at no weight, and nowhere at one live sound; it never gates the write") {
+	namespace fsrc = feathers::fx::fmsource;
+	SceneStand s;
+	BridgeDeviceHost host { s.bridge };
+	const size_t master = static_cast<size_t>(fr::Param::Master);
+	ui::DeviceControl rootCard(host, s.root, fr::kDescriptor, master);
+	ui::DeviceControl laneCard(*s.lane, s.source, fsrc::kDescriptor, fmSourceKey("fmsrc_level"));
+	s.block();
+	REQUIRE(std::popcount(s.bridge.soundWeights().live) >= 2);
+	s.bridge.setSoundEditTarget(1);
+	// THE PUCK ON SOUND A: B is live and carries no weight. Both cards hint, and the tooltip says how to hear it.
+	s.params.setBase(static_cast<clap_id>(ParamId::Path), 0.0);
+	s.blocks(40);
+	REQUIRE(s.synth.soundWeights().at(1) <= feathers::ParamBridge::kInaudibleWeight);
+	CHECK(rootCard.inaudibleHint());
+	CHECK(laneCard.inaudibleHint());
+	REQUIRE(rootCard.tooltipOverride() != nullptr);
+	CHECK(std::string(rootCard.tooltipOverride()).find("Solo it with S") != std::string::npos);
+	// THE WRITE IS NOT GATED: the edit still lands as B's offset.
+	rootCard.beginGesture();
+	rootCard.setValue(0.4);
+	rootCard.endGesture();
+	CHECK(s.bridge.fxBodies().scenes().offsetOf(s.root, "fmrack_master", 1) != 0.0f);
+	// THE PUCK BETWEEN THE SOUNDS: B carries weight, no hint on either.
+	s.params.setBase(static_cast<clap_id>(ParamId::Path), 0.5);
+	s.blocks(40);
+	REQUIRE(s.synth.soundWeights().at(1) > 0.1);
+	CHECK_FALSE(rootCard.inaudibleHint());
+	CHECK_FALSE(laneCard.inaudibleHint());
+	CHECK(laneCard.tooltipOverride() == nullptr);
+	// THE EDITED SOUND IS A, WHICH WEIGHS 1 AT PATH 0: no hint.
+	s.params.setBase(static_cast<clap_id>(ParamId::Path), 0.0);
+	s.blocks(40);
+	s.bridge.setSoundEditTarget(0);
+	CHECK_FALSE(rootCard.inaudibleHint());
+	CHECK_FALSE(laneCard.inaudibleHint());
+	// ONE LIVE SOUND (B off): an edit writes the base, so there is nothing to hint about, whichever sound is named.
+	s.bridge.setSoundEditTarget(1);
+	s.params.setBase(static_cast<clap_id>(ParamId::BEnable), 0.0);
+	s.blocks(8);
+	REQUIRE(std::popcount(s.bridge.soundWeights().live) == 1);
+	CHECK_FALSE(rootCard.inaudibleHint());
+	CHECK_FALSE(laneCard.inaudibleHint());
 }

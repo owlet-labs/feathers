@@ -73,7 +73,7 @@ public:
 
 	/// WHY A WRITE FOR THIS CONTROL, RIGHT NOW, DOES OR DOES NOT GO TO A SOUND'S OFFSET (a log's reason, and a gesture's classification). Ok: it goes to
 	/// the named sound's offset. Anything else: it goes to the base, and this says why.
-	enum class Why : uint8_t { Ok, NoTarget, OneSound, OutOfReach, NotDestination, SharedFlag };
+	enum class Why : uint8_t { Ok, NoTarget, OneSound, OutOfReach, NotDestination, SharedFlag, Recording };
 	[[nodiscard]] Why whyNot(DeviceInstanceId device, std::string_view key, bool targetNamed, uint32_t liveCount) const {
 		if (!targetNamed) {
 			return Why::NoTarget;
@@ -120,6 +120,7 @@ public:
 		case Why::OutOfReach: return "out-of-reach";
 		case Why::NotDestination: return "not-destination";
 		case Why::SharedFlag: return "shared-flag";
+		case Why::Recording: return "recording";
 		}
 		return "?";
 	}
@@ -143,6 +144,7 @@ public:
 		Why why = Why::NoTarget;
 		uint32_t sound = 0;
 		uint32_t held = 0; ///< sounds held in the stack
+		bool recording = false; ///< the host's transport was recording at the gesture's begin
 		uint32_t writes = 0;
 		char seat[12] = "none"; ///< the control's host slot, for the log
 	};

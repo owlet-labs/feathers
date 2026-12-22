@@ -120,7 +120,7 @@ public:
 	/// said where the control already speaks, its tooltip, and solo (the sound card's S) is one click away. It never gates or redirects the write.
 	[[nodiscard]] bool inaudibleHint() const { return editsSound() && !host_.editSoundAudible(device_, control_); }
 	const char* tooltipOverride() const override {
-		// **A PER-SOUND CONTROL THE DAW COULD HOLD SAYS HOW TO RECORD IT**: its edits are offsets from the base and the DAW hears none of them.
+		// **A PER-SOUND CONTROL THE DAW COULD HOLD SAYS WHEN IT IS RECORDED**: a turn made while the DAW records is the DAW's, for every sound; any other turn is this sound's offset.
 		const bool perSoundHost = sceneState().perSound && host_.hostSlotOf(device_, control_).state != device::HostSlotStatus::State::Unavailable;
 		if (!inaudibleHint() && !perSoundHost) {
 			return tooltipOverride_.empty() ? nullptr : tooltipOverride_.c_str();
@@ -136,7 +136,7 @@ public:
 		}
 		if (perSoundHost) {
 			hintText_ += hintText_.empty() ? "" : "\n";
-			hintText_ += "Per sound: the DAW moves the base and each sound keeps its own offset from it. To record this knob into the DAW, make it Shared (right-click).";
+			hintText_ += "Per sound. A turn made while the DAW records is recorded for all sounds. To record every turn, make it Shared (right-click).";
 		}
 		return hintText_.c_str();
 	}

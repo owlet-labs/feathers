@@ -30,6 +30,7 @@
 // Message thread only.
 
 #include "device/registry.h"
+#include "rack/scene_log.h"
 #include "rack/scene_owner.h"
 
 #include <cstddef>
@@ -51,6 +52,10 @@ struct SceneEditSite {
 [[nodiscard]] inline std::optional<device::SoundEdit> editedSound(const SceneEditSite& site) {
 	device::SoundEdit edit;
 	if (site.soundEdit == nullptr || !site.soundEdit(site.soundHost, &edit) || edit.sound >= kSceneCount || edit.liveCount < 2) {
+		return std::nullopt;
+	}
+	// WHILE THE HOST RECORDS, A TURN IS RECORDED FOR EVERY SOUND: it writes the base (a gesture that began earlier keeps its own latch, see `beginSceneGesture`).
+	if (sceneRecording(site.soundHost)) {
 		return std::nullopt;
 	}
 	return edit;
@@ -138,6 +143,12 @@ struct SceneControlState {
 	latch.sound = named ? edit.sound : 0;
 	latch.held = named ? edit.liveCount : 0;
 	latch.why = site.owner->whyNot(device, key, named, latch.held);
+	// THE RECORDING FLAG IS READ HERE, ONCE: set, a turn is the DAW's to record (the base, with the host's Begin, values and End, as a Shared control sends) and
+	// moves every sound; clear, it is the selected sound's offset and the host is told nothing. Nothing is sticky: the next gesture reads it afresh.
+	latch.recording = sceneRecording(site.soundHost);
+	if (latch.why == SceneOwner::Why::Ok && latch.recording) {
+		latch.why = SceneOwner::Why::Recording;
+	}
 	std::snprintf(latch.seat, sizeof latch.seat, "%s", site.owner->seatName(device, key));
 	latch.mode = latch.why == SceneOwner::Why::Ok ? SceneOwner::Mode::Offset : SceneOwner::Mode::Base;
 	const std::optional<uint32_t> goesTo = latch.mode == SceneOwner::Mode::Offset ? std::optional<uint32_t> { latch.sound } : std::nullopt;
@@ -145,11 +156,11 @@ struct SceneControlState {
 	return goesTo;
 }
 
-/// **THE LOG LINE OF ONE FINISHED GESTURE** (pure): `scene-edit device=<name> control=<key> sound=<n> held=<n> to=<offset|base> why=<reason> seat=<state> writes=<n>`.
+/// **THE LOG LINE OF ONE FINISHED GESTURE** (pure): `scene-edit device=<name> control=<key> sound=<n> held=<n> to=<offset|base> why=<reason> rec=<0|1> seat=<state> writes=<n>`.
 [[nodiscard]] inline std::string sceneGestureLogLine(const SceneOwner::Latch& latch, std::string_view deviceName) {
 	const char* to = latch.mode == SceneOwner::Mode::Offset ? "offset" : "base";
 	return "scene-edit device=" + std::string(deviceName) + " control=" + latch.key + " sound=" + std::to_string(latch.sound + 1) + " held="
-	       + std::to_string(latch.held) + " to=" + to + " why=" + SceneOwner::whyName(latch.why) + " seat=" + latch.seat + " writes=" + std::to_string(latch.writes);
+	       + std::to_string(latch.held) + " to=" + to + " why=" + SceneOwner::whyName(latch.why) + " rec=" + (latch.recording ? "1" : "0") + " seat=" + latch.seat + " writes=" + std::to_string(latch.writes);
 }
 
 /// A GESTURE ENDS: close the latch and say what it did (main thread, one line per gesture that wrote).
@@ -165,12 +176,21 @@ inline void endSceneGesture(const SceneEditSite& site, const device::Descriptor*
 
 /// WHAT THE CONTROL SHOWS: the base, or the named sound's value (base + its offset, landed as the engine lands it) when an edit would go there.
 [[nodiscard]] inline float sceneShown(const SceneEditSite& site, const device::Descriptor* desc, DeviceInstanceId device, size_t control, float base) {
-	const std::optional<device::SoundEdit> sound = editedSound(site);
-	if (!sound.has_value() || !sceneStateOf(site, desc, device, control).perSound || site.owner->table() == nullptr) {
+	// A GESTURE IN PROGRESS SHOWS WHAT ITS LATCH WRITES: the sound's value (base + its offset) or the base, whatever the recording flag or the selection does meanwhile.
+	std::optional<uint32_t> shownSound;
+	if (const SceneOwner::Latch* latch = openLatch(site, desc, device, control)) {
+		if (latch->mode == SceneOwner::Mode::Offset) {
+			shownSound = latch->sound;
+		}
+	}
+	else if (const std::optional<device::SoundEdit> sound = editedSound(site); sound.has_value() && sceneStateOf(site, desc, device, control).perSound) {
+		shownSound = sound->sound;
+	}
+	if (!shownSound.has_value() || site.owner->table() == nullptr) {
 		return base;
 	}
 	const device::ParamDesc& p = desc->params[control];
-	const double offset = static_cast<double>(site.owner->table()->offsetOf(device, p.key, sound->sound));
+	const double offset = static_cast<double>(site.owner->table()->offsetOf(device, p.key, *shownSound));
 	if (offset == 0.0) {
 		return base;
 	}

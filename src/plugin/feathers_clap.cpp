@@ -159,6 +159,8 @@ public:
 		synth_.sceneOwner().setGestureSink([this](const std::string& line) { log_.say(line); });
 		// AND THE FM RACK'S OWN CARDS: their lane bridges find this log by the bridge pointer their gate carries (`rack/scene_log.h`).
 		rack::setSceneLog(&bridge_, [this](const std::string& line) { log_.say(line); });
+		// AND WHETHER THE HOST IS RECORDING, which they ask at a gesture's begin (a recorded turn is for every sound; see `rack/scene_edit.h`).
+		rack::setSceneRecording(&bridge_, [this]() { return bridge_.hostRecording(); });
 		// AND ITS CONTROLS TAKE THEIR HOST SLOTS FROM THIS PLUGIN'S POOL (host slots T11, design §7): the bridge
 		// owns it, and its address is fixed for the plugin's life.
 		synth_.setSlotLinkMaker(&ParamBridge::slotLinkOver, &bridge_);
@@ -322,6 +324,7 @@ public:
 	~FeathersPlugin() override {
 		log_.say("destroy");
 		rack::setSceneLog(&bridge_, {}); // before the bridge goes: a lane bridge looks it up by pointer
+		rack::setSceneRecording(&bridge_, {});
 		// **THE LANE LETS GO OF THE BRIDGE BEFORE THE BRIDGE GOES** (rack-teardown-uaf). `bridge_` is declared after
 		// `synth_`, so it is destroyed FIRST — and every chain in the lane holds an outer gate and a host-slot link
 		// pointing at it (`setOuterGateMaker`/`setSlotLinkMaker` in the constructor). The synth's teardown destroys

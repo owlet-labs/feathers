@@ -211,7 +211,11 @@ struct SceneStand {
 	DeviceInstanceId source = kNoInstance;
 	std::vector<float> l = std::vector<float>(256), r = std::vector<float>(256);
 
+	/// WHETHER THE HOST'S TRANSPORT IS RECORDING, as the plugin registers it under its bridge (`rack/scene_log.h`).
+	std::atomic<bool> recording { false };
+	~SceneStand() { rack::setSceneRecording(&bridge, {}); }
 	SceneStand() {
+		rack::setSceneRecording(&bridge, [this]() { return recording.load(); });
 		synth.activate(48000.0, 4096);
 		params.setBase(static_cast<clap_id>(ParamId::OscType), static_cast<double>(OscType::Fm));
 		params.setBase(static_cast<clap_id>(ParamId::Level), 1.0);
@@ -1084,6 +1088,122 @@ TEST_CASE("scenes drag: a press, drags and a release delivered to FM oscillator 
 	CHECK(s.lane->baseFieldAt(s.source, level) == base);
 	CHECK(s.lane->sceneTable().offsetOf(s.source, "fmsrc_level", 1) == doctest::Approx(static_cast<float>(std::clamp(shownAtPress - 0.6, 0.0, 1.0) - static_cast<double>(base))).epsilon(1e-4));
 	CHECK(s.lane->sceneTable().offsetOf(s.source, "fmsrc_level", 0) == -0.7f);
+}
+
+namespace {
+/// Every outbox event the plugin owes the host, as kinds.
+std::vector<feathers::hostslots::SlotEventKind> outboxKinds(SceneStand& s) {
+	std::vector<feathers::hostslots::SlotEventKind> kinds;
+	s.bridge.slotOutbox().drain([&kinds](feathers::hostslots::SlotEventKind k, uint16_t, float) noexcept {
+		kinds.push_back(k);
+		return true;
+	});
+	return kinds;
+}
+} // namespace
+
+TEST_CASE("scenes recording: a gesture that begins while the host records goes to the base and tells the host Begin, Value and End, and one that begins while it does not goes to the selected sound's offset and tells it nothing") {
+	namespace fsrc = feathers::fx::fmsource;
+	namespace hs = feathers::hostslots;
+	SceneStand s;
+	const size_t level = fmSourceKey("fmsrc_level");
+	std::vector<std::string> lines;
+	rack::setSceneLog(&s.bridge, [&](const std::string& line) { lines.push_back(line); });
+	struct Unset {
+		const void* host;
+		~Unset() { rack::setSceneLog(host, {}); }
+	} unset { &s.bridge };
+	ui::DeviceControl knob(*s.lane, s.source, fsrc::kDescriptor, level);
+	s.params.setBase(static_cast<clap_id>(ParamId::Path), 0.0);
+	s.blocks(40);
+	REQUIRE(std::popcount(s.bridge.soundWeights().held) >= 2);
+	s.bridge.setSoundEditTarget(1);
+	const float base = s.lane->baseFieldAt(s.source, level);
+	// NOT RECORDING: B's offset takes it and the host hears nothing, by count.
+	(void)outboxKinds(s);
+	knob.beginGesture();
+	knob.setValue(0.6);
+	knob.setValue(0.5);
+	knob.endGesture();
+	CHECK(outboxKinds(s).empty());
+	CHECK(s.lane->baseFieldAt(s.source, level) == base);
+	CHECK(s.lane->sceneTable().offsetOf(s.source, "fmsrc_level", 1) == doctest::Approx(static_cast<float>(0.5 - static_cast<double>(base))).epsilon(1e-5));
+	REQUIRE(lines.size() == 1);
+	CHECK(lines[0].find("to=offset why=ok rec=0") != std::string::npos);
+	// RECORDING: the base takes it, for every sound, and the host hears Begin, Value and End.
+	s.recording = true;
+	knob.beginGesture();
+	knob.setValue(0.7);
+	knob.setValue(0.65);
+	knob.endGesture();
+	const std::vector<hs::SlotEventKind> kinds = outboxKinds(s);
+	REQUIRE(kinds.size() >= 3);
+	CHECK(kinds.front() == hs::SlotEventKind::Begin);
+	CHECK(kinds.back() == hs::SlotEventKind::End);
+	CHECK(std::count(kinds.begin(), kinds.end(), hs::SlotEventKind::Value) >= 1);
+	CHECK(s.lane->baseFieldAt(s.source, level) == doctest::Approx(0.65f).epsilon(1e-5));
+	CHECK(s.lane->sceneTable().offsetOf(s.source, "fmsrc_level", 1) == doctest::Approx(static_cast<float>(0.5 - static_cast<double>(base))).epsilon(1e-5)); // kept
+	REQUIRE(lines.size() == 2);
+	CHECK(lines[1].find("to=base why=recording rec=1") != std::string::npos);
+}
+
+TEST_CASE("scenes recording: the flag is read at a gesture's begin and held to its end, whichever way recording moves meanwhile, and the next gesture reads it afresh") {
+	namespace fsrc = feathers::fx::fmsource;
+	SceneStand s;
+	const size_t level = fmSourceKey("fmsrc_level");
+	std::vector<std::string> lines;
+	rack::setSceneLog(&s.bridge, [&](const std::string& line) { lines.push_back(line); });
+	struct Unset {
+		const void* host;
+		~Unset() { rack::setSceneLog(host, {}); }
+	} unset { &s.bridge };
+	ui::DeviceControl knob(*s.lane, s.source, fsrc::kDescriptor, level);
+	s.params.setBase(static_cast<clap_id>(ParamId::Path), 0.0);
+	s.blocks(40);
+	REQUIRE(std::popcount(s.bridge.soundWeights().held) >= 2);
+	s.bridge.setSoundEditTarget(1);
+	const float base = s.lane->baseFieldAt(s.source, level);
+	// BEGINS NOT RECORDING, recording starts between two steps: every step is B's offset.
+	knob.beginGesture();
+	knob.setValue(0.8);
+	s.recording = true;
+	knob.setValue(0.6);
+	CHECK(knob.value() == doctest::Approx(0.6).epsilon(1e-5)); // what the gesture shows is what it writes
+	knob.endGesture();
+	CHECK(s.lane->baseFieldAt(s.source, level) == base);
+	CHECK(s.lane->sceneTable().offsetOf(s.source, "fmsrc_level", 1) == doctest::Approx(static_cast<float>(0.6 - static_cast<double>(base))).epsilon(1e-5));
+	// BEGINS RECORDING, recording stops between two steps: every step is the base.
+	knob.beginGesture();
+	knob.setValue(0.7);
+	s.recording = false;
+	knob.setValue(0.9);
+	knob.endGesture();
+	CHECK(s.lane->baseFieldAt(s.source, level) == doctest::Approx(0.9f).epsilon(1e-5));
+	CHECK(s.lane->sceneTable().offsetOf(s.source, "fmsrc_level", 1) == doctest::Approx(static_cast<float>(0.6 - static_cast<double>(base))).epsilon(1e-5)); // untouched
+	REQUIRE(lines.size() == 2);
+	CHECK(lines[0].find("to=offset why=ok rec=0") != std::string::npos);
+	CHECK(lines[1].find("to=base why=recording rec=1") != std::string::npos);
+}
+
+TEST_CASE("scenes recording: a write with no gesture (a wheel step, a typed value) reads the flag at the write: recording sends it to the base, otherwise to the selected sound's offset") {
+	namespace fsrc = feathers::fx::fmsource;
+	SceneStand s;
+	const size_t level = fmSourceKey("fmsrc_level");
+	ui::DeviceControl knob(*s.lane, s.source, fsrc::kDescriptor, level);
+	s.params.setBase(static_cast<clap_id>(ParamId::Path), 0.0);
+	s.blocks(40);
+	REQUIRE(std::popcount(s.bridge.soundWeights().held) >= 2);
+	s.bridge.setSoundEditTarget(1);
+	const float base = s.lane->baseFieldAt(s.source, level);
+	s.recording = true;
+	knob.setValue(0.5);
+	CHECK(s.lane->baseFieldAt(s.source, level) == doctest::Approx(0.5f).epsilon(1e-5));
+	CHECK(s.lane->sceneTable().offsetOf(s.source, "fmsrc_level", 1) == 0.0f);
+	s.recording = false;
+	knob.setValue(0.4);
+	CHECK(s.lane->baseFieldAt(s.source, level) == doctest::Approx(0.5f).epsilon(1e-5));
+	CHECK(s.lane->sceneTable().offsetOf(s.source, "fmsrc_level", 1) == doctest::Approx(static_cast<float>(0.4 - 0.5)).epsilon(1e-5));
+	(void)base;
 }
 
 TEST_CASE("scenes gesture: with one sound held a drag writes the base and its line says why; a solo of two held sounds does not; a one-shot write needs no gesture") {

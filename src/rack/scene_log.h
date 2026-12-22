@@ -43,6 +43,7 @@ namespace detail {
 struct SceneLogRegistry {
 	std::mutex lock; ///< several instances can live in one process, and a host may use more than one main thread
 	std::vector<std::pair<const void*, SceneLogSink>> table;
+	std::vector<std::pair<const void*, std::function<bool()>>> recording; ///< see `setSceneRecording`
 };
 inline SceneLogRegistry& sceneLogRegistry() {
 	static SceneLogRegistry registry;
@@ -59,6 +60,31 @@ inline void setSceneLog(const void* host, SceneLogSink sink) {
 	if (host != nullptr && sink) {
 		table.emplace_back(host, std::move(sink));
 	}
+}
+
+/// **WHETHER THE HOST'S TRANSPORT IS RECORDING, ASKED OF THE PLUGIN THAT OWNS THE LANE** (register, or with an empty probe remove, under the same `soundHost`
+/// pointer): a hand's gesture is latched to the base while it is set, so the DAW records it, and to the selected sound's offset when it is not. Looked up at
+/// each use, like the log, and for the same reason (an address is not an identity). The probe reads one atomic.
+inline void setSceneRecording(const void* host, std::function<bool()> probe) {
+	detail::SceneLogRegistry& registry = detail::sceneLogRegistry();
+	const std::lock_guard<std::mutex> guard(registry.lock);
+	auto& table = registry.recording;
+	table.erase(std::remove_if(table.begin(), table.end(), [&](const auto& e) { return e.first == host; }), table.end());
+	if (host != nullptr && probe) {
+		table.emplace_back(host, std::move(probe));
+	}
+}
+
+/// Whether the host registered under `host` says it is recording; false for none.
+[[nodiscard]] inline bool sceneRecording(const void* host) {
+	detail::SceneLogRegistry& registry = detail::sceneLogRegistry();
+	const std::lock_guard<std::mutex> guard(registry.lock);
+	for (const auto& e : registry.recording) {
+		if (e.first == host) {
+			return e.second();
+		}
+	}
+	return false;
 }
 
 /// Say `line` to the log registered for `host`; nothing when there is none.

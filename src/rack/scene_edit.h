@@ -34,6 +34,8 @@
 
 #include <cstddef>
 #include <optional>
+#include <string>
+#include <string_view>
 
 namespace feathers::rack {
 
@@ -88,24 +90,45 @@ struct SceneControlState {
 /// The offsets already held are kept and keep blending, so nothing steps when a slot is pinned, anchored or unpinned; while bound the control shows
 /// base + the edited sound's offset (what the engine plays for that sound), and a hand's value `v` writes the base `v - offset`. THE DAW'S OWN VALUE AND THE
 /// KNOB'S MAY THEREFORE DIFFER BY THAT OFFSET. Zero for any other control (per sound as usual, shared, or no sound named).
-[[nodiscard]] inline double boundOffsetUnits(const SceneEditSite& site, const device::Descriptor* desc, DeviceInstanceId device, size_t control) {
-	if (site.owner == nullptr || desc == nullptr || control >= desc->params.size() || desc->params[control].key == nullptr || site.soundEdit == nullptr) {
-		return 0.0;
-	}
-	device::SoundEdit edit;
-	if (!site.soundEdit(site.soundHost, &edit) || edit.sound >= kSceneCount || edit.liveCount < 2) {
+[[nodiscard]] inline double boundOffsetOf(const SceneEditSite& site, const device::Descriptor* desc, DeviceInstanceId device, size_t control, uint32_t sound) {
+	if (site.owner == nullptr || desc == nullptr || control >= desc->params.size() || desc->params[control].key == nullptr || sound >= kSceneCount) {
 		return 0.0;
 	}
 	const device::ParamDesc& p = desc->params[control];
 	if (!site.owner->heldWhileBound(device, p.key) || site.owner->table() == nullptr) {
 		return 0.0;
 	}
-	return static_cast<double>(site.owner->table()->offsetOf(device, p.key, edit.sound)) * device::routeSpanOf(p);
+	return static_cast<double>(site.owner->table()->offsetOf(device, p.key, sound)) * device::routeSpanOf(p);
+}
+
+[[nodiscard]] inline double boundOffsetUnits(const SceneEditSite& site, const device::Descriptor* desc, DeviceInstanceId device, size_t control) {
+	if (site.soundEdit == nullptr) {
+		return 0.0;
+	}
+	device::SoundEdit edit;
+	if (!site.soundEdit(site.soundHost, &edit) || edit.sound >= kSceneCount || edit.liveCount < 2) {
+		return 0.0;
+	}
+	return boundOffsetOf(site, desc, device, control, edit.sound);
+}
+
+/// THE OPEN GESTURE'S LATCH FOR THIS CONTROL, if one is open (null: a one-shot write decides for itself).
+[[nodiscard]] inline SceneOwner::Latch* openLatch(const SceneEditSite& site, const device::Descriptor* desc, DeviceInstanceId device, size_t control) {
+	if (site.owner == nullptr || desc == nullptr || control >= desc->params.size() || desc->params[control].key == nullptr) {
+		return nullptr;
+	}
+	return site.owner->latchFor(device, desc->params[control].key);
 }
 
 /// The base a hand's value writes for a control the DAW drives and that still holds offsets: the value less the edited sound's offset (identity otherwise).
 [[nodiscard]] inline float boundBaseWrite(const SceneEditSite& site, const device::Descriptor* desc, DeviceInstanceId device, size_t control, float value) {
-	const double offset = boundOffsetUnits(site, desc, device, control);
+	// A GESTURE HOLDS ITS DESTINATION: a bound control keeps subtracting the offset of the sound the gesture began on, a base one subtracts nothing.
+	SceneOwner::Latch* latch = openLatch(site, desc, device, control);
+	const double offset = latch != nullptr ? (latch->mode == SceneOwner::Mode::BoundBase ? boundOffsetOf(site, desc, device, control, latch->sound) : 0.0)
+	                                       : boundOffsetUnits(site, desc, device, control);
+	if (latch != nullptr) {
+		++latch->writes;
+	}
 	return offset == 0.0 ? value : static_cast<float>(static_cast<double>(value) - offset);
 }
 
@@ -128,12 +151,60 @@ struct SceneControlState {
 /// THE EDIT, ROUTED: true when `value` (the hand's, in the control's own units) was written as the named sound's offset from `base`.
 [[nodiscard]] inline bool routeSceneEdit(const SceneEditSite& site, const device::Descriptor* desc, DeviceInstanceId device, size_t control,
                                          float value, float base) {
+	if (SceneOwner::Latch* latch = openLatch(site, desc, device, control)) {
+		// THE DESTINATION WAS DECIDED AT THE GESTURE'S BEGIN and holds to its end, whatever the seat, the solo or the selection does meanwhile.
+		if (latch->mode != SceneOwner::Mode::Offset) {
+			return false;
+		}
+		++latch->writes;
+		return site.owner->setFromHand(device, desc->params[control].key, latch->sound, value, base, device::routeSpanOf(desc->params[control]));
+	}
 	const std::optional<device::SoundEdit> sound = editedSound(site);
 	if (!sound.has_value() || !sceneStateOf(site, desc, device, control).perSound) {
 		return false;
 	}
 	const double span = device::routeSpanOf(desc->params[control]);
 	return site.owner->setFromHand(device, desc->params[control].key, sound->sound, value, base, span);
+}
+
+/// **A GESTURE BEGINS: DECIDE WHERE ITS WRITES GO, ONCE.** Per sound (the named sound's offset), bound (the base, less the held offset of the sound named now),
+/// or the base. `Latch::why` says why a write is not per sound.
+inline void beginSceneGesture(const SceneEditSite& site, const device::Descriptor* desc, DeviceInstanceId device, size_t control) {
+	if (site.owner == nullptr || desc == nullptr || control >= desc->params.size() || desc->params[control].key == nullptr || !site.owner->bound()) {
+		return;
+	}
+	const char* key = desc->params[control].key;
+	device::SoundEdit edit;
+	const bool named = site.soundEdit != nullptr && site.soundEdit(site.soundHost, &edit) && edit.sound < kSceneCount;
+	SceneOwner::Latch latch;
+	latch.device = device;
+	latch.key = key;
+	latch.sound = named ? edit.sound : 0;
+	latch.live = named ? edit.liveCount : 0;
+	latch.why = site.owner->whyNot(device, key, named, latch.live);
+	latch.mode = latch.why == SceneOwner::Why::Ok ? SceneOwner::Mode::Offset : SceneOwner::Mode::Base;
+	if (latch.mode == SceneOwner::Mode::Base && named && latch.live >= 2 && boundOffsetOf(site, desc, device, control, edit.sound) != 0.0) {
+		latch.mode = SceneOwner::Mode::BoundBase;
+	}
+	site.owner->beginLatch(std::move(latch));
+}
+
+/// **THE LOG LINE OF ONE FINISHED GESTURE** (pure): `scene-edit device=<name> control=<key> sound=<n> live=<n> to=<base|offset|bound-base> why=<reason> writes=<n>`.
+[[nodiscard]] inline std::string sceneGestureLogLine(const SceneOwner::Latch& latch, std::string_view deviceName) {
+	const char* to = latch.mode == SceneOwner::Mode::Offset ? "offset" : latch.mode == SceneOwner::Mode::BoundBase ? "bound-base" : "base";
+	return "scene-edit device=" + std::string(deviceName) + " control=" + latch.key + " sound=" + std::to_string(latch.sound + 1) + " live="
+	       + std::to_string(latch.live) + " to=" + to + " why=" + SceneOwner::whyName(latch.why) + " writes=" + std::to_string(latch.writes);
+}
+
+/// A GESTURE ENDS: close the latch and say what it did (main thread, one line per gesture that wrote).
+inline void endSceneGesture(const SceneEditSite& site, const device::Descriptor* desc, DeviceInstanceId device, size_t control) {
+	if (openLatch(site, desc, device, control) == nullptr) {
+		return;
+	}
+	const SceneOwner::Latch latch = site.owner->endLatch();
+	if (latch.writes > 0) {
+		site.owner->sayGesture(sceneGestureLogLine(latch, desc->traits.tag != nullptr ? desc->traits.tag : "?"));
+	}
 }
 
 /// WHAT THE CONTROL SHOWS: the base, or the named sound's value (base + its offset, landed as the engine lands it) when an edit would go there.

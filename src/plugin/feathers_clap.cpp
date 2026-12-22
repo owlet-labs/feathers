@@ -150,6 +150,8 @@ public:
 		synth_.setOuterGateMaker(&ParamBridge::outerGateOver, &bridge_);
 		// THE ENGINE LANE'S SCENE WRITER, for the bridge's edits: a control it takes is edited per sound, the rest write the base.
 		bridge_.setSceneOwner(&synth_.sceneOwner());
+		// ONE LINE PER FINISHED SCENE GESTURE goes to the instance's event log: where the write went and why (main thread, as the owner's writer is).
+		synth_.sceneOwner().setGestureSink([this](const std::string& line) { log_.say(line); });
 		// AND ITS CONTROLS TAKE THEIR HOST SLOTS FROM THIS PLUGIN'S POOL (host slots T11, design §7): the bridge
 		// owns it, and its address is fixed for the plugin's life.
 		synth_.setSlotLinkMaker(&ParamBridge::slotLinkOver, &bridge_);

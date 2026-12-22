@@ -196,8 +196,10 @@ public:
 	/// THE HOST SLOTS' GESTURE ROAD (T6b) — the bridge owns the pool and the outbox.
 	void beginControlGesture(DeviceInstanceId device, size_t control) override {
 		bridge_.beginControlGesture(device, control);
+		rack::beginSceneGesture(bridge_.sceneSite(), bridge_.descriptorOf(device), device, control); // the destination, decided once for the whole gesture
 	}
 	void endControlGesture(DeviceInstanceId device, size_t control) override {
+		rack::endSceneGesture(bridge_.sceneSite(), bridge_.descriptorOf(device), device, control);
 		bridge_.endControlGesture(device, control);
 	}
 	/// THE RECENT RING (T9): a hand took the control.

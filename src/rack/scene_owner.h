@@ -33,6 +33,7 @@
 #include <atomic>
 #include <functional>
 #include <memory>
+#include <string>
 #include <string_view>
 #include <vector>
 
@@ -68,6 +69,81 @@ public:
 	[[nodiscard]] bool bound() const noexcept { return engine_ != nullptr && tableLive(); }
 	/// Whether a DAW (host) slot drives control `control` of `device`: such a control is always shared and takes no entry.
 	void setBoundProbe(std::function<bool(DeviceInstanceId, size_t)> probe) { bound_ = std::move(probe); }
+	/// The pool's status of a control's slot, asked at write time, for the log's reason (Pinned, Anchored) and nothing else.
+	void setStatusProbe(std::function<device::HostSlotStatus(DeviceInstanceId, size_t)> probe) { status_ = std::move(probe); }
+
+	/// WHY A WRITE FOR THIS CONTROL, RIGHT NOW, DOES OR DOES NOT GO TO A SOUND'S OFFSET (a log's reason, and a gesture's classification). Ok: it goes to
+	/// the named sound's offset. Anything else: it goes to the base, and this says why.
+	enum class Why : uint8_t { Ok, NoTarget, OneLive, OutOfReach, NotDestination, SharedFlag, Pinned, Anchored };
+	[[nodiscard]] Why whyNot(DeviceInstanceId device, std::string_view key, bool targetNamed, uint32_t liveCount) const {
+		if (!targetNamed) {
+			return Why::NoTarget;
+		}
+		if (liveCount < 2) {
+			return Why::OneLive;
+		}
+		if (!bound()) {
+			return Why::OutOfReach;
+		}
+		const size_t control = engine_->sceneControlOf(device, key);
+		if (control == SIZE_MAX) {
+			const size_t at = engine_->slotOf(device);
+			return at == RackEngine::kNoSlot || !engine_->sceneReaches(at) ? Why::OutOfReach : Why::NotDestination;
+		}
+		if (bound_ && bound_(device, control)) {
+			const device::HostSlotStatus st = status_ ? status_(device, control) : device::HostSlotStatus {};
+			return st.state == device::HostSlotStatus::State::Anchored ? Why::Anchored : Why::Pinned;
+		}
+		const SceneFlag flag = table_->flagOf(device, key);
+		return flag == SceneFlag::PerSound || (flag == SceneFlag::Default && engine_->sceneDefaultPerSound(device, control)) ? Why::Ok : Why::SharedFlag;
+	}
+	static constexpr const char* whyName(Why w) noexcept {
+		switch (w) {
+		case Why::Ok: return "ok";
+		case Why::NoTarget: return "no-target";
+		case Why::OneLive: return "one-live";
+		case Why::OutOfReach: return "out-of-reach";
+		case Why::NotDestination: return "not-destination";
+		case Why::SharedFlag: return "shared-flag";
+		case Why::Pinned: return "pinned";
+		case Why::Anchored: return "anchored";
+		}
+		return "?";
+	}
+
+	/// **THE GESTURE'S LATCH**: where a hand's writes for one control go, decided at the gesture's BEGIN and held to its END, so a drag that crosses a seat
+	/// change (Default, Recent, Anchored), a solo or a selection move writes every step to the same place. A one-shot write (a wheel step, a typed value) has
+	/// no gesture and decides once, itself. Message thread.
+	enum class Mode : uint8_t { Base, Offset, BoundBase };
+	/// Where one finished gesture's log line goes (the plugin's event log), set by whoever owns the instance's log. Main thread.
+	void setGestureSink(std::function<void(const std::string&)> sink) { sink_ = std::move(sink); }
+	void sayGesture(const std::string& line) const {
+		if (sink_) {
+			sink_(line);
+		}
+	}
+	struct Latch {
+		bool on = false;
+		DeviceInstanceId device = kNoInstance;
+		std::string key;
+		Mode mode = Mode::Base;
+		Why why = Why::NoTarget;
+		uint32_t sound = 0;
+		uint32_t live = 0;
+		uint32_t writes = 0;
+	};
+	void beginLatch(Latch latch) {
+		latch.on = true;
+		latch_ = std::move(latch);
+	}
+	[[nodiscard]] Latch* latchFor(DeviceInstanceId device, std::string_view key) noexcept {
+		return latch_.on && latch_.device == device && latch_.key == key ? &latch_ : nullptr;
+	}
+	[[nodiscard]] Latch endLatch() {
+		Latch out = std::move(latch_);
+		latch_ = Latch {};
+		return out;
+	}
 
 	/// THE WRITES, each refused for a control the engine would not take, each republishing at once. Message thread.
 	/// WHAT THE WRITER WOULD DO, asked without writing (the UI's affordances use these): `capable` is a control a flag may be set on (a modulation
@@ -170,6 +246,9 @@ private:
 	bool tracksLife_ = false;
 	std::atomic<const SceneSnapshot*> published_ { nullptr };
 	std::function<bool(DeviceInstanceId, size_t)> bound_;
+	std::function<device::HostSlotStatus(DeviceInstanceId, size_t)> status_;
+	Latch latch_;
+	std::function<void(const std::string&)> sink_;
 	std::unique_ptr<SceneSnapshot> current_;
 	std::vector<std::unique_ptr<SceneSnapshot>> retired_;
 	uint64_t publishedRevision_ = ~uint64_t { 0 };

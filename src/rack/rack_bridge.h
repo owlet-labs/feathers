@@ -587,6 +587,7 @@ public:
 	/// A NESTED RACK (T11) sends its gestures UP, by path, to the pool that owns the slot (`NestedSlots`).
 	/// A FIRST GRAB IS SERVICED HERE, for `ParamBridge::beginControlGesture`'s reason (`setFirstGrabService`).
 	void beginControlGesture(DeviceInstanceId device, size_t control) override {
+		beginSceneGesture(sceneSite(), record_.descriptorOf(device), device, control); // the destination, decided once for the whole gesture
 		if (slots_ != nullptr) {
 			slots_->beginGesture(device, control);
 			if (std::exchange(firstGrab_, false) && firstGrabService_) {
@@ -598,6 +599,7 @@ public:
 		}
 	}
 	void endControlGesture(DeviceInstanceId device, size_t control) override {
+		endSceneGesture(sceneSite(), record_.descriptorOf(device), device, control);
 		if (slots_ != nullptr) {
 			slots_->endGesture(device, control);
 		}

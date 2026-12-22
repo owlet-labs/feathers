@@ -1131,6 +1131,7 @@ public:
 		sceneOwner_ = owner;
 		if (owner != nullptr) {
 			owner->setBoundProbe([this](DeviceInstanceId device, size_t control) { return rack::slotDrivesControl(hostSlotStatusOf(device, control)); });
+			owner->setStatusProbe([this](DeviceInstanceId device, size_t control) { return hostSlotStatusOf(device, control); });
 		}
 	}
 	[[nodiscard]] rack::SceneEditSite sceneSite() const noexcept {

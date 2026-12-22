@@ -893,6 +893,60 @@ TEST_CASE("scenes reach: a control a DAW slot drives, bound through the plugin's
 	CHECK(s.synth.sceneOwner().setOffset(s.root, "fmrack_width", 1, 0.1f));
 }
 
+TEST_CASE("scenes gesture: a drag's writes all go where its first step decided, however the selection or the live count moves meanwhile, and the finished gesture says where they went in one log line") {
+	namespace fsrc = feathers::fx::fmsource;
+	SceneStand s;
+	const size_t level = fmSourceKey("fmsrc_level");
+	std::vector<std::string> lines;
+	s.lane->sceneOwner().setGestureSink([&](const std::string& line) { lines.push_back(line); });
+	ui::DeviceControl knob(*s.lane, s.source, fsrc::kDescriptor, level);
+	s.params.setBase(static_cast<clap_id>(ParamId::Path), 0.0);
+	s.blocks(40);
+	REQUIRE(std::popcount(s.bridge.soundWeights().live) >= 2);
+	const float base = s.lane->baseFieldAt(s.source, level);
+	s.bridge.setSoundEditTarget(1);
+
+	knob.beginGesture();
+	knob.setValue(0.5);
+	s.bridge.setSoundEditTarget(0); // the selection moves mid drag
+	knob.setValue(0.4);
+	s.bridge.setPreview(0); // and a solo takes the live count to one
+	s.blocks(40);
+	knob.setValue(0.3);
+	knob.endGesture();
+
+	// EVERY STEP WENT TO B'S OFFSET: A has none, and the base is unchanged.
+	CHECK(s.lane->baseFieldAt(s.source, level) == base);
+	CHECK(s.lane->sceneTable().offsetOf(s.source, "fmsrc_level", 1) == doctest::Approx(static_cast<float>(0.3 - static_cast<double>(base))).epsilon(1e-5));
+	CHECK(s.lane->sceneTable().offsetOf(s.source, "fmsrc_level", 0) == 0.0f);
+	REQUIRE(lines.size() == 1);
+	CHECK(lines[0].find("control=fmsrc_level") != std::string::npos);
+	CHECK(lines[0].find("sound=2 ") != std::string::npos);
+	CHECK(lines[0].find("to=offset why=ok writes=3") != std::string::npos);
+}
+
+TEST_CASE("scenes gesture: with one sound live a drag writes the base and its line says why; a one-shot write needs no gesture") {
+	namespace fsrc = feathers::fx::fmsource;
+	SceneStand s;
+	const size_t level = fmSourceKey("fmsrc_level");
+	std::vector<std::string> lines;
+	s.lane->sceneOwner().setGestureSink([&](const std::string& line) { lines.push_back(line); });
+	ui::DeviceControl knob(*s.lane, s.source, fsrc::kDescriptor, level);
+	s.params.setBase(static_cast<clap_id>(ParamId::Path), 0.0);
+	s.blocks(40);
+	s.bridge.setSoundEditTarget(1);
+	s.bridge.setPreview(0); // solo A: one live
+	s.blocks(40);
+	knob.beginGesture();
+	knob.setValue(0.4);
+	knob.endGesture();
+	CHECK(s.lane->baseFieldAt(s.source, level) == doctest::Approx(0.4).epsilon(1e-5));
+	REQUIRE(lines.size() == 1);
+	CHECK(lines[0].find("to=base why=one-live") != std::string::npos);
+	knob.setValue(0.6); // no gesture: no line
+	CHECK(lines.size() == 1);
+}
+
 TEST_CASE("scenes reach: becoming DAW-bound changes only where an edit goes: held offsets are kept and keep blending with no step, the host moves the base, a card edit writes the base less the offset, and unpinning restores per-sound editing with the offsets intact") {
 	SceneStand s;
 	BridgeDeviceHost host { s.bridge };

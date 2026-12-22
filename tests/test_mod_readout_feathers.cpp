@@ -249,6 +249,17 @@ struct SceneStand {
 	}
 };
 
+/// A LEFT-BUTTON MOUSE EVENT AT (x, y) in a widget's own coordinates, as the widget suites deliver one.
+visage::MouseEvent at(float x, float y) {
+	visage::MouseEvent event;
+	event.relative_position = { 3.0f, -2.0f };
+	event.position = { x, y };
+	event.button_id = visage::kMouseButtonLeft;
+	event.button_state = visage::kMouseButtonLeft;
+	event.is_down = true;
+	return event;
+}
+
 size_t fmSourceKey(const char* key) {
 	namespace fsrc = feathers::fx::fmsource;
 	for (size_t i = 0; i < fsrc::kDescriptor.params.size(); ++i) {
@@ -1044,14 +1055,15 @@ TEST_CASE("scenes drag: a press, drags and a release delivered to FM oscillator 
 	};
 	const float cx = 40.0f, cy = ui::Knob::kDiameter * 0.5f;
 	const double shownAtPress = s.lane->fieldAt(s.source, level);
+	REQUIRE(shownAtPress > 0.95); // at the top: the drag below has room to go down and none to go up
 	knob.processMouseDown(at(cx, cy));
 	step("press");
-	// THE FIRST HALF: up by a fifth of the travel, one step at a time.
+	// THE FIRST HALF: DOWN (the level sits at the top, where a drag up would clamp and prove nothing), a tenth of the travel, one step at a time.
 	for (int i = 1; i <= 3; ++i) {
-		knob.processMouseDrag(at(cx, cy - ui::Knob::kDragRange * 0.1f * static_cast<float>(i)));
+		knob.processMouseDrag(at(cx, cy + ui::Knob::kDragRange * 0.1f * static_cast<float>(i)));
 		step("drag");
 		CHECK(s.lane->baseFieldAt(s.source, level) == base);
-		CHECK(s.lane->fieldAt(s.source, level) == doctest::Approx(std::clamp(shownAtPress + 0.1 * i, 0.0, 1.0)).epsilon(1e-4));
+		CHECK(s.lane->fieldAt(s.source, level) == doctest::Approx(std::clamp(shownAtPress - 0.1 * i, 0.0, 1.0)).epsilon(1e-4));
 	}
 	// MID DRAG: the host writes the control, the selection moves to A and the stack drops a sound. None of it moves the gesture's destination.
 	s.bridge.slotBus().onHostValue(slot, base);
@@ -1061,16 +1073,16 @@ TEST_CASE("scenes drag: a press, drags and a release delivered to FM oscillator 
 	s.blocks(30);
 	step("host+sel");
 	for (int i = 4; i <= 6; ++i) {
-		knob.processMouseDrag(at(cx, cy - ui::Knob::kDragRange * 0.1f * static_cast<float>(i)));
+		knob.processMouseDrag(at(cx, cy + ui::Knob::kDragRange * 0.1f * static_cast<float>(i)));
 		step("drag");
 		CHECK(s.lane->baseFieldAt(s.source, level) == base);
 		CHECK(s.lane->sceneTable().offsetOf(s.source, "fmsrc_level", 0) == -0.7f);
 	}
-	knob.processMouseUp(at(cx, cy - ui::Knob::kDragRange * 0.6f));
+	knob.processMouseUp(at(cx, cy + ui::Knob::kDragRange * 0.6f));
 	step("release");
 	MESSAGE(trace);
 	CHECK(s.lane->baseFieldAt(s.source, level) == base);
-	CHECK(s.lane->sceneTable().offsetOf(s.source, "fmsrc_level", 1) == doctest::Approx(static_cast<float>(std::clamp(shownAtPress + 0.6, 0.0, 1.0) - static_cast<double>(base))).epsilon(1e-4));
+	CHECK(s.lane->sceneTable().offsetOf(s.source, "fmsrc_level", 1) == doctest::Approx(static_cast<float>(std::clamp(shownAtPress - 0.6, 0.0, 1.0) - static_cast<double>(base))).epsilon(1e-4));
 	CHECK(s.lane->sceneTable().offsetOf(s.source, "fmsrc_level", 0) == -0.7f);
 }
 

@@ -3151,14 +3151,16 @@ std::vector<std::string> honestyExpected() {
 	// drop. Asserted by value in `test_fx_murmuration.cpp`'s "Linger's feedback follows how unsettled the flock is" and "Linger keeps a
 	// scattered cloud alive past the buffer, and lets it die as the flock settles".
 	expected.push_back("Murmuration :: Murmuration Linger");
-	// ARP, SYNC AND RATE ACT ON THE SAME LOOP, one pass at a time, and the shortest pass is 20 ms (`murmuration::kRateLog2Min`):
+	// ARP (THE FAMILY AND EACH FAMILY'S VALUE), SYNC AND RATE ACT ON THE SAME LOOP, one pass at a time, and the shortest pass is
+	// 20 ms (Rate at `murmuration::kRateLog2Max`, 50 Hz):
 	// nothing they do can come out within this 5 ms probe either. Asserted by value in `test_fx_murmuration.cpp`'s "the arp's
 	// laws", "the loop's step follows Rate in Free and the host's tempo when synced", "Shimmer up climbs..." and "an Octaves arp
 	// takes a hit's lingering cloud up an octave and back on its first steps".
 	// REGEN, TONE AND STARTLE act on what the same loop feeds back, so the same holds for them (Regen's first echo is a whole
 	// step after the sound, and Startle only decides whether that echo reaches the predator). Startle by value: "with Startle
 	// on, Regen's echoes startle the flock again; off, they enter after the predator".
-	for (const char* control : { "Arp", "Sync", "Rate", "Regen", "Tone", "Startle" }) {
+	for (const char* control :
+	     { "Arp", "Shimmer", "Octaves", "Fifths", "Major", "Minor", "Sync", "Rate", "Regen", "Tone", "Startle" }) {
 		expected.push_back(std::string("Murmuration :: Murmuration ") + control);
 	}
 	// **SIDECHAIN INJECT'S GAIN (backlog NW) SCALES THE SIDECHAIN, WHICH THIS SWEEP NEVER HANDS IT**: the fixture runs devices

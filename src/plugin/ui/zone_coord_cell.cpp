@@ -54,7 +54,7 @@ namespace {
 
 ZoneCoordCell::ZoneCoordCell(device::Modulatable& coordinate, std::string label,
                              std::vector<ZoneName> names, double perLap)
-    : label_(std::move(label)), perLap_(perLap), zones_(std::max<size_t>(1, names.size())) {
+    : label_(std::move(label)) {
 	box_ = std::make_unique<ValueBox>(coordinate, "");
 	box_->setCompact(true);
 	// **ACCELERATED (backlog QB)** — the grabbed digit's rate when slow, up to `drag_accel::kMaxGain` times it on
@@ -303,12 +303,6 @@ ControlFace::ModLook ZoneCoordCell::modLookFor(const device::Modulatable& c) con
 	const ModLook box = box_ != nullptr ? box_->modLookFor(c) : ModLook {};
 	const ModLook zone = select_ != nullptr && select_->isVisible() ? select_->modLookFor(c) : ModLook {};
 	return { box.drawn || zone.drawn, box.armedGlow || zone.armedGlow, box.routedMark || zone.routedMark };
-}
-
-void ZoneCoordCell::setFencedZones(bool on) {
-	const double width = on ? perLap_ / static_cast<double>(zones_) : 0.0;
-	box_->setDragFence(width);
-	box_->setDragSpan(width); // one full drag is one zone, 0 to 1 (0: back to the digit's own rate)
 }
 
 } // namespace feathers::ui

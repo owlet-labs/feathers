@@ -170,7 +170,7 @@ private:
 	};
 	std::array<MotionState, kMaxBirds> motion_ {};
 	bool motionOn_ = false;
-	MotionZone motionZone_ = MotionZone::Tremolo;
+	MotionKind motionZone_ = MotionKind::Tremolo;
 	/// ONE BIRD'S MOTION AT THIS SAMPLE, glided across the tick: its level, its read head's extra lag, its pan's offset,
 	/// and (Glint) its distance filter's step and gain — or the bird's own when Glint is not the motion.
 	struct MotionNow {
@@ -183,6 +183,10 @@ private:
 	};
 	[[nodiscard]] MotionNow motionNow(int bird) const noexcept;
 	void advanceMotion() noexcept;
+	/// THE CHOSEN ARP FAMILY'S OWN VALUE.
+	[[nodiscard]] float arpValueNow() const noexcept {
+		return target_.arpValue[static_cast<size_t>(std::clamp(target_.arpKind, 0, static_cast<int>(kArpKinds) - 1))];
+	}
 	int birdCount_ = 16;
 	bool tapsMode_ = false;
 	bool respacePending_ = true; ///< lay the grains or taps out at the next processed sample (see processFrames)

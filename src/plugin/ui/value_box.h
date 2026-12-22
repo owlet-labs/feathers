@@ -346,15 +346,6 @@ public:
 	/// had, where crossing a boundary is a gesture rather than a whole sweep.
 	void setDragSpan(double span) noexcept { dragSpan_ = span; }
 
-	/// **A DRAG FENCED TO ITS ZONE** (opt-in; 0, the default, is no fence). With a width, a drag stays inside the zone it
-	/// started in — [floor(start / width) · width, the next zone's start) — so a zoned coordinate's drag runs its zone
-	/// from 0 to 1 and stops at the boundary, and crossing to the next zone is the dropdown's job. Typing, the dropdown
-	/// and modulation are not fenced: only the hand's drag is.
-	void setDragFence(double width) noexcept { fenceWidth_ = width; }
-	[[nodiscard]] double dragFenceForTest() const noexcept { return fenceWidth_; }
-	/// THE FENCE'S LAW, out where a case can restate it: `proposed` held inside the zone `anchor` sits in.
-	[[nodiscard]] static double fenced(double anchor, double proposed, double width) noexcept;
-
 	/// WHAT A FULL DRAG IS WORTH, so a case can assert it. **A span is not recoverable from anything
 	/// else the widget exposes** — it changes how far a gesture travels, and a gesture is not
 	/// observable headlessly — so a caller that forgot to set one and a caller that set the right one
@@ -551,7 +542,6 @@ private:
 	bool formatterIsSameNumber_ = false;
 	bool compact_ = false;
 	double dragSpan_ = 0.0;
-	double fenceWidth_ = 0.0;
 	/// THE PLACE THE CURRENT DRAG GRABBED, latched at press. Zero when the press was not on a digit.
 	double pressPlace_ = 0.0;
 	std::function<void()> valueChanged_;

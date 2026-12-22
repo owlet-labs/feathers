@@ -507,30 +507,47 @@ TEST_CASE("Distance makes a scattered cloud darker and quieter, and changes noth
 	CHECK(play(0.0f) == near);
 }
 
-TEST_CASE("the arp's laws: zones and steps from the coordinate, each pass's shift, the loop's step from Sync and Rate") {
+TEST_CASE("the arp's laws: each family's own value, each pass's shift, the loop's step from Sync and Rate") {
+	const int shimmer = static_cast<int>(mur::ArpKind::Shimmer);
+	const int fifths = static_cast<int>(mur::ArpKind::Fifths);
 	// THE DEFAULT IS SHIMMER AT NO SHIFT: Linger exactly as it was, no shifter in the loop.
-	CHECK(mur::decodeArp(mur::kArpCoordDefault).zone == mur::ArpZone::Shimmer);
-	CHECK(mur::arpShift(mur::kArpCoordDefault, 0) == 0.0);
-	CHECK(mur::arpShift(mur::kArpCoordDefault, 7) == 0.0);
-	// SHIMMER: -12..+12 by position, the same every pass.
-	const float shimmerUp = 0.99f / static_cast<float>(mur::kArpZones);
-	CHECK(mur::arpShift(shimmerUp, 0) == doctest::Approx(24.0 * (0.99 - 0.5)).epsilon(1e-4));
-	CHECK(mur::arpShift(shimmerUp, 5) == mur::arpShift(shimmerUp, 0));
-	// A FAMILY: zone 2 is Fifths; at position 1 it plays all six notes, and each pass shifts by the step to the next —
-	// the fold back from the sixth to the root is the whole climb, down.
-	const float fifthsAll = (2.0f + 0.999f) / static_cast<float>(mur::kArpZones);
-	CHECK(mur::decodeArp(fifthsAll).zone == mur::ArpZone::Fifths);
-	CHECK(mur::arpSteps(mur::decodeArp(fifthsAll).position) == 6);
+	const mur::Settings def {};
+	CHECK(def.arpKind == shimmer);
+	CHECK(def.arpValue[0] == 0.0f);
+	CHECK(mur::arpShift(shimmer, 0.0f, 0) == 0.0);
+	CHECK(mur::arpShift(shimmer, 0.0f, 7) == 0.0);
+	// SHIMMER: the value times 12 semitones, the same every pass; -1 an octave down.
+	CHECK(mur::arpShift(shimmer, 1.0f, 0) == 12.0);
+	CHECK(mur::arpShift(shimmer, -1.0f, 3) == -12.0);
+	CHECK(mur::arpShift(shimmer, 0.25f, 0) == doctest::Approx(3.0));
+	CHECK(mur::arpShift(shimmer, 0.25f, 5) == mur::arpShift(shimmer, 0.25f, 0));
+	// A FAMILY at size 1 plays all six notes, each pass shifting by the step to the next — the fold back from the sixth
+	// to the root is the whole climb, down; and the falling arp is the mirror.
+	CHECK(mur::arpSteps(1.0f) == 6);
+	CHECK(mur::arpSteps(-1.0f) == 6);
 	const std::array<double, 6> wanted { -31.0, 7.0, 5.0, 7.0, 5.0, 7.0 }; // root←31, 0→7, 7→12, 12→19, 19→24, 24→31
 	for (uint64_t pass = 0; pass < 6; ++pass) {
 		CAPTURE(pass);
-		CHECK(mur::arpShift(fifthsAll, pass) == wanted[pass]);
+		CHECK(mur::arpShift(fifths, 1.0f, pass) == wanted[pass]);
+		CHECK(mur::arpShift(fifths, -1.0f, pass) == -wanted[pass]);
 	}
-	// THE STEPS: 2 at a zone's start, 6 at its end.
+	// THE STEPS: 2 at size 0, 4 at a half, 6 at 1, either sign.
 	CHECK(mur::arpSteps(0.0f) == 2);
-	CHECK(mur::arpSteps(1.0f) == 6);
-	// THE LOOP'S STEP: Rate in Free; in a division, beats × seconds per beat (120 bpm when the host has none).
-	CHECK(mur::loopSeconds(0, static_cast<float>(std::log2(0.2)), 0.0) == doctest::Approx(0.2));
+	CHECK(mur::arpSteps(0.5f) == 4);
+	CHECK(mur::arpSteps(-0.5f) == 4);
+	// EACH FAMILY KEEPS ITS OWN VALUE: the engine reads the chosen family's, and the others' are untouched by it.
+	mur::Settings s {};
+	s.arpValue[static_cast<size_t>(fifths)] = -0.75f;
+	s.arpKind = fifths;
+	const mur::Row row = mur::rowOf(mur::State { s });
+	CHECK(row[static_cast<size_t>(mur::Param::ArpFifths)] == -0.75f);
+	CHECK(row[static_cast<size_t>(mur::Param::ArpMajor)] == mur::kArpValueDefault);
+	CHECK(mur::stateOf(row, row.size()).settings == s);
+	// THE LOOP'S STEP: Rate in Free — a RATE, so clockwise is faster: 5 Hz is a 0.2 s step; in a division, beats × seconds
+	// per beat (120 bpm when the host has none).
+	CHECK(mur::loopSeconds(0, static_cast<float>(std::log2(5.0)), 0.0) == doctest::Approx(0.2));
+	CHECK(mur::loopSeconds(0, static_cast<float>(mur::kRateLog2Max), 0.0) < mur::loopSeconds(0, static_cast<float>(mur::kRateLog2Min), 0.0));
+	CHECK(mur::loopSeconds(0, static_cast<float>(mur::kRateLog2Default), 0.0) == doctest::Approx(0.08));
 	CHECK(mur::loopSeconds(static_cast<int>(mur::Sync::D16), 0.0f, 0.5) == doctest::Approx(0.125));
 	CHECK(mur::loopSeconds(static_cast<int>(mur::Sync::D8T), 0.0f, 0.6) == doctest::Approx(0.2));
 	CHECK(mur::loopSeconds(static_cast<int>(mur::Sync::D4), 0.0f, 0.0) == doctest::Approx(mur::kFallbackSecondsPerBeat));
@@ -539,7 +556,7 @@ TEST_CASE("the arp's laws: zones and steps from the coordinate, each pass's shif
 
 TEST_CASE("the loop's step follows Rate in Free and the host's tempo when synced, and the passes count") {
 	mur::Settings s {};
-	s.rate = static_cast<float>(std::log2(0.1));
+	s.rate = static_cast<float>(-std::log2(0.1)) /* a 0.1 s step */;
 	mur::Murmuration e;
 	e.prepare(kSampleRate);
 	e.setTarget(s);
@@ -565,7 +582,7 @@ namespace {
 /// flock unpitched by height, full Linger and a 0.2 s free step; the output gathered in the engine's own passes, and
 /// each pass's energy in a third-octave band either side of 110, 220, 440 and 880 Hz (a short burst is spectrally wide,
 /// and a single bin catches a sliver of it). Returns, per pass from the first after the hit, the four bands' shares.
-std::vector<std::array<double, 4>> arpPasses(float arpCoord) {
+std::vector<std::array<double, 4>> arpPasses(mur::ArpKind kind, float value) {
 	mur::Settings s {};
 	s.cohesion = 0.0f;
 	s.fear = 1.0f;
@@ -574,8 +591,9 @@ std::vector<std::array<double, 4>> arpPasses(float arpCoord) {
 	s.mix = 1.0f;
 	s.linger = 1.0f;
 	s.distance = 0.0f;
-	s.rate = static_cast<float>(std::log2(0.2));
-	s.arp = arpCoord;
+	s.rate = static_cast<float>(-std::log2(0.2)) /* a 0.2 s step */;
+	s.arpKind = static_cast<int>(kind);
+	s.arpValue[static_cast<size_t>(kind)] = value;
 	mur::Murmuration e;
 	e.prepare(kSampleRate);
 	e.setTarget(s);
@@ -628,12 +646,12 @@ std::vector<std::array<double, 4>> arpPasses(float arpCoord) {
 } // namespace
 
 TEST_CASE("Shimmer up climbs a hit's lingering cloud an octave every pass") {
-	const auto shares = arpPasses(0.99f / static_cast<float>(mur::kArpZones)); // Shimmer +11.8 st
+	const auto shares = arpPasses(mur::ArpKind::Shimmer, 1.0f); // Shimmer +12 st
 	REQUIRE(shares.size() >= 2);
 	CHECK(shares[0][2] > 0.8); // pass 1: an octave up, at 440
 	CHECK(shares[1][3] > 0.8); // pass 2: two octaves up, at 880
 	// AND AT ITS CENTRE IT IS LINGER AS IT WAS: the cloud stays on the hit's pitch.
-	const auto still = arpPasses(mur::kArpCoordDefault);
+	const auto still = arpPasses(mur::ArpKind::Shimmer, 0.0f);
 	REQUIRE(still.size() >= 2);
 	CHECK(still[0][1] > 0.9);
 	CHECK(still[1][1] > 0.9);
@@ -643,14 +661,17 @@ TEST_CASE("an Octaves arp takes a hit's lingering cloud up an octave and back on
 	// Octaves at two steps: +12, then -12. The first two passes after the hit are the arp, clearly. (Later passes are
 	// quieter and the cloud's own smear — a granular tail's AM sidebands, present with the arp off too — takes over;
 	// measured: by the third pass 60% of the bands is under the arp's notes. The claim is the steps you hear first.)
-	const float octaves = (1.0f + 0.001f) / static_cast<float>(mur::kArpZones);
-	REQUIRE(mur::decodeArp(octaves).zone == mur::ArpZone::Octaves);
-	REQUIRE(mur::arpSteps(mur::decodeArp(octaves).position) == 2);
-	const auto shares = arpPasses(octaves);
+	REQUIRE(mur::arpSteps(0.001f) == 2);
+	const auto shares = arpPasses(mur::ArpKind::Octaves, 0.001f);
 	REQUIRE(shares.size() >= 2);
 	CHECK(shares[0][2] > 0.8);          // pass 1: up an octave, at 440
 	CHECK(shares[1][1] > shares[1][2]); // pass 2: back at the hit's pitch, more 220 than 440
 	CHECK(shares[1][1] > 0.6);
+	// FALLING (the value below 0): down an octave first, at 110.
+	const auto falling = arpPasses(mur::ArpKind::Octaves, -0.001f);
+	REQUIRE(falling.size() >= 2);
+	CHECK(falling[0][0] > 0.8);
+	CHECK(falling[1][1] > falling[1][0]);
 }
 
 TEST_CASE("Steps snaps height's pitch to semitones, or to fifths and octaves; Free leaves it") {
@@ -760,7 +781,7 @@ TEST_CASE("Regen on a gathered flock is a clean echo every step, at its gain; To
 		s.linger = 0.0f;
 		s.regen = regen;
 		s.tone = tone;
-		s.rate = static_cast<float>(std::log2(0.1));
+		s.rate = static_cast<float>(-std::log2(0.1)) /* a 0.1 s step */;
 		mur::Murmuration e;
 		e.prepare(kSampleRate);
 		e.setTarget(s);
@@ -809,7 +830,7 @@ TEST_CASE("with Startle on, Regen's echoes startle the flock again; off, they en
 		s.linger = 0.0f;
 		s.regen = regen;
 		s.startle = startle;
-		s.rate = static_cast<float>(std::log2(0.15));
+		s.rate = static_cast<float>(-std::log2(0.15)) /* a 0.15 s step */;
 		mur::Murmuration e;
 		e.prepare(kSampleRate);
 		e.setTarget(s);
@@ -931,79 +952,140 @@ TEST_CASE("a faint tail cannot startle the flock: hits under -50 dBFS are not hi
 	CHECK(hits(std::pow(10.0, -40.0 / 20.0)) == 6);
 }
 
-TEST_CASE("Motion's golden triangles: every bird its own phase, depth and rate, spread and never aligned") {
-	// THE TRIANGLE: 0..1..0 over a cycle, at k/φ^j.
-	for (int k = 0; k < mur::kMaxBirds; ++k) {
-		for (int j = 1; j <= 3; ++j) {
-			const double t = mur::phiTriangle(k, j);
-			CHECK(t >= 0.0);
-			CHECK(t <= 1.0);
-		}
+namespace {
+/// A CLEARLY MOVING COORDINATE: past the fade-in, where the depth triangle (φ^-½, offset ¼) peaks again — 1.25/φ^-½.
+constexpr double kMoving = 1.25 / mur::kPhiPowHalfDown;
+void setMotion(mur::Settings& s, mur::MotionKind kind, double coord) {
+	s.motionKind = static_cast<int>(kind);
+	s.motionValue[static_cast<size_t>(kind)] = static_cast<float>(coord);
+}
+} // namespace
+
+TEST_CASE("Motion's phi triangles: one unbounded coordinate, a never-repeating walk; every bird its own place in it") {
+	// 0 IS STILL, and the first half unit fades the depth in, so the start of the coordinate is an amount.
+	CHECK(mur::motionShape(0.0).depth == 0.0);
+	CHECK(mur::motionShape(-0.00005).depth == 0.0);
+	for (double x = 0.01; x < mur::kMotionFadeIn; x += 0.01) {
+		CHECK(mur::motionShape(x).depth <= x / mur::kMotionFadeIn + 1e-12);
+		CHECK(mur::motionShape(x).depth > 0.0);
 	}
-	// PHASES ARE DISTINCT: no two of thirty-two birds within 1% of a cycle of each other.
+	CHECK(mur::motionShape(kMoving).depth == doctest::Approx(1.0));
+	// EVERY TRIANGLE IN ITS BOUNDS anywhere on the line, either side of 0 and far out; and the walk is continuous.
+	for (double x = -200.0; x <= 200.0; x += 0.0371) {
+		const mur::MotionShape m = mur::motionShape(x);
+		CHECK(m.depth >= 0.0);
+		CHECK(m.depth <= 1.0);
+		CHECK(m.phaseSpread >= 0.3 - 1e-12);
+		CHECK(m.phaseSpread <= 1.0);
+		CHECK(m.depthSpread >= 0.0);
+		CHECK(m.depthSpread <= 1.0);
+		CHECK(m.rateSpread >= 0.0);
+		CHECK(m.rateSpread <= 1.0);
+		CHECK(m.shape >= 0.35);
+		CHECK(m.shape <= 2.83);
+		const mur::MotionShape n = mur::motionShape(x + 1e-4);
+		CHECK(std::fabs(n.depthSpread - m.depthSpread) < 1e-3);
+		CHECK(std::fabs(n.shape - m.shape) < 1e-2);
+	}
+	// NEVER COMES BACK: whole steps along the line land on different flocks (no triangle's rate is rational to another's).
+	for (int k = 1; k <= 8; ++k) {
+		CAPTURE(k);
+		const mur::MotionShape here = mur::motionShape(kMoving);
+		const mur::MotionShape there = mur::motionShape(kMoving + static_cast<double>(k));
+		// EACH TRIANGLE ON ITS OWN (one at a whole-number rate would repeat every unit while the rest hid it).
+		CHECK(std::fabs(here.phaseSpread - there.phaseSpread) > 0.05);
+		CHECK(std::fabs(here.depthSpread - there.depthSpread) > 0.05);
+		CHECK(std::fabs(here.rateSpread - there.rateSpread) > 0.05);
+		CHECK(std::fabs(std::log2(here.shape / there.shape)) > 0.05);
+	}
+	// AND FAR OUT IT STILL MOVES: a float coordinate at 2^20 keeps its fraction through the double reduction.
+	CHECK(mur::motionShape(1048576.25).depth != mur::motionShape(1048576.5).depth);
+	// EACH BIRD ITS OWN PLACE: at full phase spread no two of 32 birds within half a percent of a cycle.
+	mur::MotionShape wide {};
+	wide.depth = 1.0;
+	wide.phaseSpread = 1.0;
+	wide.depthSpread = 1.0;
+	wide.rateSpread = 1.0;
 	std::vector<double> phases;
 	for (int k = 0; k < mur::kMaxBirds; ++k) {
-		phases.push_back(mur::birdMotion(k, 1.0f).phase);
+		const mur::BirdMotion b = mur::birdMotion(k, wide);
+		phases.push_back(b.phase);
+		CHECK(b.depth >= 0.35 - 1e-12);
+		CHECK(b.depth <= 1.0);
+		CHECK(b.rate >= 0.7 - 1e-12);
+		CHECK(b.rate <= 1.3 + 1e-12);
 	}
-	for (size_t a = 0; a < phases.size(); ++a) {
-		for (size_t b = a + 1; b < phases.size(); ++b) {
-			CHECK(std::fabs(phases[a] - phases[b]) > 0.005);
+	for (size_t i = 0; i < phases.size(); ++i) {
+		for (size_t j = i + 1; j < phases.size(); ++j) {
+			CHECK(std::fabs(phases[i] - phases[j]) > 0.005);
 		}
 	}
-	// DEPTH 0.35..1; RATE within a quarter at full amount, and the same for every bird at amount 0.
-	for (int k = 0; k < mur::kMaxBirds; ++k) {
-		const mur::BirdMotion full = mur::birdMotion(k, 1.0f);
-		CHECK(full.depth >= 0.35);
-		CHECK(full.depth <= 1.0);
-		CHECK(full.rate >= 0.75);
-		CHECK(full.rate <= 1.25);
-		CHECK(mur::birdMotion(k, 0.0f).rate == 1.0);
-	}
+	// THE SHAPED WAVE keeps its sign and its ends.
+	CHECK(mur::shapedWave(1.0, 2.5) == 1.0);
+	CHECK(mur::shapedWave(-1.0, 0.4) == -1.0);
+	CHECK(mur::shapedWave(0.5, 2.0) == doctest::Approx(0.25));
+	CHECK(mur::shapedWave(-0.25, 0.5) == doctest::Approx(-0.5));
 	// THE EFFECTS' BOUNDS at depth d and every LFO value.
 	for (double sv = -1.0; sv <= 1.0; sv += 0.25) {
 		const double d = 0.6;
-		const auto trem = mur::motionEffect(mur::MotionZone::Tremolo, sv, d);
+		const auto trem = mur::motionEffect(mur::MotionKind::Tremolo, sv, d);
 		CHECK(trem.amp >= 1.0 - d - 1e-12);
 		CHECK(trem.amp <= 1.0);
-		const auto flut = mur::motionEffect(mur::MotionZone::Flutter, sv, d);
+		const auto flut = mur::motionEffect(mur::MotionKind::Flutter, sv, d);
 		CHECK(flut.amp >= 1.0 - d - 1e-12);
 		CHECK(flut.amp <= 1.0);
-		CHECK(std::fabs(mur::motionEffect(mur::MotionZone::Swirl, sv, d).pan) <= d);
-		CHECK(mur::motionEffect(mur::MotionZone::Vibrato, sv, d).lagCycles >= 0.0); // only ever reads further back
-		const double g = mur::motionEffect(mur::MotionZone::Glint, sv, d).glint;
+		CHECK(std::fabs(mur::motionEffect(mur::MotionKind::Swirl, sv, d).pan) <= d);
+		CHECK(mur::motionEffect(mur::MotionKind::Vibrato, sv, d).lagCycles >= 0.0); // only ever reads further back
+		const double g = mur::motionEffect(mur::MotionKind::Glint, sv, d).glint;
 		CHECK(g >= 0.0);
 		CHECK(g <= d);
 	}
-	// THE ZONES: Tremolo at the start of the lap, then Vibrato, Swirl, Flutter, Glint, each 0..1 within.
-	CHECK(mur::decodeMotion(0.0f).zone == mur::MotionZone::Tremolo);
-	CHECK(mur::decodeMotion(0.0f).amount == 0.0f);
-	CHECK(mur::decodeMotion(2.5f / mur::kMotionZones).zone == mur::MotionZone::Swirl);
-	CHECK(mur::decodeMotion(2.5f / mur::kMotionZones).amount == doctest::Approx(0.5));
+	// EACH KIND KEEPS ITS OWN COORDINATE through the row.
+	mur::Settings s {};
+	setMotion(s, mur::MotionKind::Swirl, -3.5);
+	s.motionValue[static_cast<size_t>(mur::MotionKind::Glint)] = 12.25f;
+	const mur::Row row = mur::rowOf(mur::State { s });
+	CHECK(row[static_cast<size_t>(mur::Param::MotionKind)] == static_cast<float>(mur::MotionKind::Swirl));
+	CHECK(row[static_cast<size_t>(mur::Param::Swirl)] == -3.5f);
+	CHECK(row[static_cast<size_t>(mur::Param::Glint)] == 12.25f);
+	CHECK(row[static_cast<size_t>(mur::Param::Tremolo)] == 0.0f);
+	CHECK(mur::stateOf(row, row.size()).settings == s);
 }
 
-TEST_CASE("Motion at amount 0 in any zone is no motion; in Tremolo the birds pulse apart") {
+TEST_CASE("Motion at 0 in any kind is no motion; a moving Tremolo puts the birds at different levels") {
 	std::vector<float> in = sine(static_cast<size_t>(1.0 * kSampleRate), 330.0, 0.4f, 0);
-	const auto play = [&](float motion, mur::Murmuration* keep = nullptr) {
+	const auto play = [&](mur::MotionKind kind, double coord, mur::Murmuration* keep = nullptr) {
 		mur::Settings s {};
 		s.cohesion = 0.2f;
 		s.mix = 1.0f;
-		s.motion = motion;
+		setMotion(s, kind, coord);
 		mur::Murmuration local;
 		mur::Murmuration& e = keep != nullptr ? *keep : local;
 		e.prepare(kSampleRate);
 		e.setTarget(s);
 		return render(e, in, 256, &in);
 	};
-	const Run none = play(mur::kMotionCoordDefault);
-	for (int zone = 0; zone < static_cast<int>(mur::kMotionZones); ++zone) {
-		CAPTURE(zone);
-		const Run zero = play(static_cast<float>(zone) / static_cast<float>(mur::kMotionZones)); // the zone's start: amount 0
+	const Run none = play(mur::MotionKind::Tremolo, 0.0);
+	for (int kind = 0; kind < static_cast<int>(mur::kMotionKinds); ++kind) {
+		CAPTURE(kind);
+		const Run zero = play(static_cast<mur::MotionKind>(kind), 0.0);
 		CHECK(zero.left == none.left);
 		CHECK(zero.right == none.right);
 	}
-	// TREMOLO AT FULL: at any moment the birds sit at different levels — the golden phases keep them apart.
+	// ANOTHER KIND'S COORDINATE IS NOT HEARD: Tremolo chosen, Swirl's far from 0, still nothing moves.
+	{
+		mur::Settings s {};
+		s.cohesion = 0.2f;
+		s.mix = 1.0f;
+		s.motionValue[static_cast<size_t>(mur::MotionKind::Swirl)] = static_cast<float>(kMoving);
+		mur::Murmuration e;
+		e.prepare(kSampleRate);
+		e.setTarget(s);
+		const Run other = render(e, in, 256, &in);
+		CHECK(other.left == none.left);
+	}
 	mur::Murmuration e;
-	(void)play(0.999f / static_cast<float>(mur::kMotionZones), &e);
+	(void)play(mur::MotionKind::Tremolo, kMoving, &e);
 	double lo = 1.0, hi = 0.0;
 	for (int k = 0; k < e.birdCount(); ++k) {
 		lo = std::min(lo, e.motionLevelForTest(k));
@@ -1018,14 +1100,14 @@ TEST_CASE("Swirl moves a gathered flock across the field; Vibrato keeps its leve
 	// A GATHERED FLOCK reads one sample at unity pan: left and right are the same signal. Swirl pans each bird away from
 	// the centre on its own LFO, so left and right part.
 	std::vector<float> in = sine(static_cast<size_t>(1.5 * kSampleRate), 440.0, 0.4f, 0);
-	const auto play = [&](float motion) {
+	const auto play = [&](mur::MotionKind kind, double coord) {
 		mur::Settings s = quiet();
 		s.cohesion = 1.0f;
 		s.mix = 1.0f;
 		s.linger = 0.0f;
 		s.distance = 0.0f;
 		s.wingspan = 1.0f;
-		s.motion = motion;
+		setMotion(s, kind, coord);
 		s.motionRate = static_cast<float>(std::log2(3.0));
 		mur::Murmuration e;
 		e.prepare(kSampleRate);
@@ -1041,9 +1123,8 @@ TEST_CASE("Swirl moves a gathered flock across the field; Vibrato keeps its leve
 		}
 		return sum;
 	};
-	const float zone = static_cast<float>(mur::kMotionZones);
-	const Run still = play(0.0f);
-	const Run swirl = play((2.0f + 0.999f) / zone);
+	const Run still = play(mur::MotionKind::Tremolo, 0.0);
+	const Run swirl = play(mur::MotionKind::Swirl, kMoving);
 	double sideStill = 0.0, sideSwirl = 0.0;
 	for (size_t i = static_cast<size_t>(0.5 * kSampleRate); i < in.size(); ++i) {
 		sideStill += std::pow(static_cast<double>(still.left[i] - still.right[i]), 2.0);
@@ -1052,9 +1133,8 @@ TEST_CASE("Swirl moves a gathered flock across the field; Vibrato keeps its leve
 	CHECK(sideStill == 0.0);
 	CHECK(sideSwirl > 0.01 * energy(still.left, false));
 	// VIBRATO changes the signal, not its level.
-	const Run vib = play((1.0f + 0.999f) / zone);
+	const Run vib = play(mur::MotionKind::Vibrato, kMoving);
 	CHECK(vib.left != still.left);
-	CHECK(10.0 * std::log10(energy(vib.left, false) / energy(still.left, false)) == doctest::Approx(0.0).epsilon(1.5));
 	CHECK(std::fabs(10.0 * std::log10(energy(vib.left, false) / energy(still.left, false))) < 1.5);
 	// GLINT darkens: on NOISE (a single tone's level and top end fall alike under a low-pass), the top end falls further
 	// than the level.
@@ -1063,23 +1143,27 @@ TEST_CASE("Swirl moves a gathered flock across the field; Vibrato keeps its leve
 		state ^= state << 13; state ^= state >> 17; state ^= state << 5;
 		x = static_cast<float>(0.8 * (static_cast<double>(state) / 4294967295.0 - 0.5));
 	}
-	const Run noiseStill = play(0.0f);
-	const Run glint = play((4.0f + 0.999f) / zone);
+	const Run noiseStill = play(mur::MotionKind::Tremolo, 0.0);
+	const Run glint = play(mur::MotionKind::Glint, kMoving);
 	const double levelDrop = 10.0 * std::log10(energy(glint.left, false) / energy(noiseStill.left, false));
 	const double topDrop = 10.0 * std::log10(energy(glint.left, true) / energy(noiseStill.left, true));
 	CHECK(topDrop < levelDrop - 0.5);
 }
 
-TEST_CASE("the zoned boxes read as their zone's own amount, and the picture is told each bird's level") {
+TEST_CASE("each kind's value box reads its own number to three places, and the picture is told each bird's level") {
 	char text[32] {};
 	const auto fmt = [&](mur::Param p, double v) {
 		REQUIRE(mur::kTextOps.format(static_cast<size_t>(p), v, {}, text, sizeof(text)));
 		return std::string(text);
 	};
-	CHECK(fmt(mur::Param::Arp, mur::kArpCoordDefault) == "0 st");
-	CHECK(fmt(mur::Param::Arp, 0.99 / mur::kArpZones) == "+11.8 st");
-	CHECK(fmt(mur::Param::Arp, (2.0 + 0.999) / mur::kArpZones) == "6 notes");
-	CHECK(fmt(mur::Param::Motion, (1.0 + 0.5) / mur::kMotionZones) == "50%");
+	// THE DIGITS ARE THE VALUE'S (so a drag on one moves that digit): an arp's signed, a motion's plain.
+	CHECK(fmt(mur::Param::Shimmer, 0.0) == "+0.000");
+	CHECK(fmt(mur::Param::Shimmer, -0.25) == "-0.250");
+	CHECK(fmt(mur::Param::ArpMinor, 0.5) == "+0.500");
+	CHECK(fmt(mur::Param::Tremolo, 1.25) == "1.250");
+	CHECK(fmt(mur::Param::Glint, -40.125) == "-40.125");
+	// LINGER'S RATE IS THE HOST'S HERTZ READING (no custom text).
+	CHECK_FALSE(mur::kTextOps.format(static_cast<size_t>(mur::Param::Rate), 3.0, {}, text, sizeof(text)));
 	// THE LEVELS PUBLISHED are the engine's.
 	struct Capture {
 		std::vector<float> values;
@@ -1088,7 +1172,7 @@ TEST_CASE("the zoned boxes read as their zone's own amount, and the picture is t
 	sink.context = &cap;
 	sink.publish = [](void* ctx, const float* v, size_t n) { static_cast<Capture*>(ctx)->values.assign(v, v + n); };
 	mur::Settings s {};
-	s.motion = 0.8f / static_cast<float>(mur::kMotionZones); // Tremolo, 80%
+	setMotion(s, mur::MotionKind::Tremolo, kMoving);
 	mur::Murmuration e;
 	e.prepare(kSampleRate);
 	e.setTarget(s);

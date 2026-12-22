@@ -130,9 +130,6 @@ public:
 	/// GREYED WITH ITS CARD, forwarded to both children — a cell that dimmed its own chrome while its
 	/// box stayed live would be a control that looks off and is not.
 	void setEnabled(bool on);
-	/// **FENCED ZONES** (opt-in): a drag stays inside the zone it started in and one full drag covers that zone, 0 to 1
-	/// (`ValueBox::setDragFence`); moving between zones is the dropdown's. Off, the cell drags as every cell always has.
-	void setFencedZones(bool on);
 	[[nodiscard]] bool enabled() const noexcept { return enabled_; }
 
 	/// **NO `setModulation` HERE, DELIBERATELY** — `ZoneCoordBox` carried that note and the reason is
@@ -186,8 +183,6 @@ private:
 	[[nodiscard]] visage::Bounds plateBounds() const;
 
 	std::string label_;
-	double perLap_ = 1.0;
-	size_t zones_ = 1;
 	std::unique_ptr<ValueBox> box_;
 	std::unique_ptr<ZoneSelect> select_;
 	/// **A FREE-ONLY CONTROL'S SIGIL (backlog IW)** — made when no zone has a name, in place of the selector: its

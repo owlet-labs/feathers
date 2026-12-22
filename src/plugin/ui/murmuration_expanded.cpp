@@ -26,6 +26,7 @@
 #include "plugin/ui/theme.h"
 
 #include <algorithm>
+#include <span>
 #include <cmath>
 
 namespace feathers::ui {
@@ -60,16 +61,30 @@ MurmurationExpanded::MurmurationExpanded(backplane::DeviceHost& host, WidgetRegi
 	motionRate_ = knob(mur::Param::MotionRate, "Rate");
 	roost_ = std::make_unique<SwitchChip>(control(mur::Param::Roost), "Roost");
 	linger_ = knob(mur::Param::Linger, "Linger");
-	arp_ = std::make_unique<ZoneCoordCell>(control(mur::Param::Arp), "Arp",
-	                                       GenericCard::zoneNamesFor(mur::kParamDescs[static_cast<size_t>(mur::Param::Arp)]),
-	                                       ZoneSelect::kCoordinatePerLap);
-	arp_->setFaceDiameter(kKnobDiameter);
-	arp_->setFencedZones(true);
-	motion_ = std::make_unique<ZoneCoordCell>(control(mur::Param::Motion), "Motion",
-	                                          GenericCard::zoneNamesFor(mur::kParamDescs[static_cast<size_t>(mur::Param::Motion)]),
-	                                          ZoneSelect::kCoordinatePerLap);
-	motion_->setFaceDiameter(kKnobDiameter);
-	motion_->setFencedZones(true);
+	// ARP AND MOTION: A KIND, AND EACH KIND ITS OWN VALUE — mode cells (Shaper's Colour), the dropdown printing the short
+	// names on the face (the Eroder's Type menu) and the full ones in the menu and tooltip.
+	const auto modeCell = [&](mur::Param mode, const char* caption, std::span<const char* const> names,
+	                          std::span<const char* const> faces, std::span<const mur::Param> followers) {
+		std::vector<ZoneSelect::ZoneName> zones;
+		for (size_t i = 0; i < names.size(); ++i) {
+			zones.push_back({ names[i], {}, faces[i] });
+		}
+		auto cell = std::make_unique<ModeValueCell>(control(mode), caption, std::move(zones),
+		                                            [this](size_t param) { return isLive(static_cast<mur::Param>(param)); });
+		for (const mur::Param p : followers) {
+			auto box = std::make_unique<ValueBox>(control(p), "");
+			box->setCompact(true);
+			box->setAccelerated(true);
+			box->setNearestDigitPress(true);
+			cell->addFollower(static_cast<size_t>(p), std::move(box));
+		}
+		cell->setFaceDiameter(kKnobDiameter);
+		(void)cell->refresh();
+		return cell;
+	};
+	arp_ = modeCell(mur::Param::ArpKind, "Arp", mur::kArpKindNames, mur::kArpKindFaceNames, mur::kArpValueParams);
+	motion_ = modeCell(mur::Param::MotionKind, "Motion", mur::kMotionKindNames, mur::kMotionKindFaceNames,
+	                   mur::kMotionValueParams);
 	sync_ = std::make_unique<ValueBox>(control(mur::Param::Sync), "Sync");
 	rate_ = knob(mur::Param::Rate, "Rate");
 	mix_ = knob(mur::Param::Mix, "Mix");
@@ -198,7 +213,13 @@ bool MurmurationExpanded::updateContent() {
 	if (!isVisible()) {
 		return false;
 	}
-	const bool changed = view_->refresh();
+	// THE MODE CELLS SHOW THE CHOSEN KIND'S OWN BOX.
+	const bool arpShown = arp_->refresh();
+	const bool kinds = motion_->refresh() || arpShown; // both refreshed, every time
+	if (kinds) {
+		redraw();
+	}
+	const bool changed = view_->refresh() || kinds;
 	if (changed) {
 		view_->redraw();
 		redraw();
@@ -244,11 +265,21 @@ visage::Frame* MurmurationExpanded::widgetForTest(mur::Param p) const {
 	case mur::Param::Regen: return regen_.get();
 	case mur::Param::Tone: return tone_.get();
 	case mur::Param::Startle: return startle_.get();
-	case mur::Param::Motion: return motion_.get();
+	case mur::Param::MotionKind:
+	case mur::Param::Tremolo:
+	case mur::Param::Vibrato:
+	case mur::Param::Swirl:
+	case mur::Param::Flutter:
+	case mur::Param::Glint: return motion_.get();
 	case mur::Param::MotionRate: return motionRate_.get();
 	case mur::Param::Roost: return roost_.get();
 	case mur::Param::Linger: return linger_.get();
-	case mur::Param::Arp: return arp_.get();
+	case mur::Param::ArpKind:
+	case mur::Param::Shimmer:
+	case mur::Param::ArpOctaves:
+	case mur::Param::ArpFifths:
+	case mur::Param::ArpMajor:
+	case mur::Param::ArpMinor: return arp_.get();
 	case mur::Param::Sync: return sync_.get();
 	case mur::Param::Rate: return rate_.get();
 	case mur::Param::Mix: return mix_.get();

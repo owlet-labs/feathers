@@ -300,7 +300,7 @@ void Murmuration::scatter() noexcept {
 	// THE ARP STARTS AGAIN AT ITS ROOT on every hit, so each hit's lingering cloud climbs from where it was played. The
 	// passes' timing runs on (a synced step stays on its grid).
 	pass_ = 0;
-	passRatio_ = std::exp2(arpShift(target_.arp, 0) / 12.0);
+	passRatio_ = std::exp2(arpShift(target_.arpKind, arpValueNow(), 0) / 12.0);
 	for (int k = 0; k < birdCount_; ++k) {
 		Bird& b = birds_[static_cast<size_t>(k)];
 		std::array<float, 3> dir {};
@@ -424,9 +424,12 @@ void Murmuration::tick() noexcept {
 void Murmuration::advanceMotion() noexcept {
 	// ONE TICK OF EVERY BIRD'S MOTION: each LFO moves on at its own rate, and what it does at the tick's end is worked out
 	// once — the samples between glide to it. At amount 0 nothing is done at all.
-	const MotionAt at = decodeMotion(target_.motion);
-	motionOn_ = at.amount > 0.0f;
-	motionZone_ = at.zone;
+	const int kind = std::clamp(target_.motionKind, 0, static_cast<int>(kMotionKinds) - 1);
+	const MotionShape shape = motionShape(static_cast<double>(target_.motionValue[static_cast<size_t>(kind)]));
+	motionOn_ = shape.depth > 0.0;
+	motionZone_ = static_cast<MotionKind>(kind);
+	// VIBRATO KEEPS THE PLAIN SINE: a squared wave's steep crossing would be a pitch jump, not a waver.
+	const double waveShape = motionZone_ == MotionKind::Vibrato ? 1.0 : shape.shape;
 	if (!motionOn_) {
 		return;
 	}
@@ -434,13 +437,13 @@ void Murmuration::advanceMotion() noexcept {
 	const double tickSeconds = static_cast<double>(kTickSamples) / sampleRate_;
 	for (int k = 0; k < birdCount_; ++k) {
 		MotionState& m = motion_[static_cast<size_t>(k)];
-		const BirdMotion bm = birdMotion(k, at.amount);
+		const BirdMotion bm = birdMotion(k, shape);
 		const double f = hz * bm.rate;
 		m.phase += f * tickSeconds;
 		m.phase -= std::floor(m.phase);
-		const double sv = std::sin(6.283185307179586 * (m.phase + bm.phase));
+		const double sv = shapedWave(std::sin(6.283185307179586 * (m.phase + bm.phase)), waveShape);
 		m.from = m.to;
-		m.to = motionEffect(at.zone, sv, static_cast<double>(at.amount) * bm.depth);
+		m.to = motionEffect(motionZone_, sv, shape.depth * bm.depth);
 		// VIBRATO'S SWING: a head rocking by A samples at f Hz moves at up to 2πfA samples a second, a pitch of
 		// 1 ± 2πfA/sr — so ±kVibratoSemitones asks A = (2^(V/12) - 1)·sr / (2πf).
 		m.lagScale = (std::exp2(kVibratoSemitones / 12.0) - 1.0) * sampleRate_ / (6.283185307179586 * std::max(f, 0.01));
@@ -465,7 +468,7 @@ Murmuration::MotionNow Murmuration::motionNow(int bird) const noexcept {
 	now.amp = glide(m.from.amp, m.to.amp);
 	now.lag = glide(m.from.lagCycles, m.to.lagCycles) * m.lagScale;
 	now.pan = glide(m.from.pan, m.to.pan);
-	if (motionZone_ == MotionZone::Glint) {
+	if (motionZone_ == MotionKind::Glint) {
 		now.glint = true;
 		now.distStep = glide(m.distFrom, m.distTo);
 		now.distGain = glide(m.gainFrom, m.gainTo);
@@ -499,7 +502,7 @@ void Murmuration::processFrames(float* left, float* right, int frames, bool mono
 	loopLength_ = std::clamp(static_cast<size_t>(std::lround(stepSeconds * sampleRate_)), size_t { 2 },
 	                         loopLineL_.size() - static_cast<size_t>(std::ceil(2.0 * shifterWindow_)) - 2u);
 	if (pass_ == 0 && loopSince_ == 0) {
-		passRatio_ = std::exp2(arpShift(target_.arp, 0) / 12.0);
+		passRatio_ = std::exp2(arpShift(target_.arpKind, arpValueNow(), 0) / 12.0);
 	}
 	for (int i = 0; i < frames; ++i) {
 		float xl = left[i];
@@ -783,7 +786,7 @@ void Murmuration::processFrames(float* left, float* right, int frames, bool mono
 		if (++loopSince_ >= loopLength_) {
 			loopSince_ = 0;
 			++pass_;
-			passRatio_ = std::exp2(arpShift(target_.arp, pass_) / 12.0);
+			passRatio_ = std::exp2(arpShift(target_.arpKind, arpValueNow(), pass_) / 12.0);
 		}
 		const float m = mix_.next();
 		left[i] = static_cast<float>((1.0 - m) * xl + m * wetL);
@@ -879,24 +882,21 @@ bool formatText(size_t control, double value, const device::TextView&, char* out
 	if (out == nullptr || size == 0) {
 		return false;
 	}
-	// THE ZONED BOXES READ AS THEIR ZONE'S OWN AMOUNT, 0..1 within it (the dropdown names the zone): Shimmer's interval,
-	// an arp's notes, the Motion's depth.
-	if (static_cast<Param>(control) == Param::Arp) {
-		const ArpZoneAt at = decodeArp(static_cast<float>(value));
-		if (at.zone == ArpZone::Shimmer) {
-			const double semis = arpShift(static_cast<float>(value), 0);
-			std::snprintf(out, size, semis == 0.0 ? "0 st" : "%+.1f st", semis);
+	// EACH KIND'S OWN VALUE, TO THREE PLACES, its digits the value's own — so a drag on a digit moves that digit (the
+	// box's digit road declines a readout that is a translation, and these are the boxes that asked for resolution).
+	for (const Param p : kArpValueParams) {
+		if (static_cast<Param>(control) == p) {
+			std::snprintf(out, size, "%+.3f", value == 0.0 ? 0.0 : value);
+			return true;
 		}
-		else {
-			std::snprintf(out, size, "%d notes", arpSteps(at.position));
+	}
+	for (const Param p : kMotionValueParams) {
+		if (static_cast<Param>(control) == p) {
+			std::snprintf(out, size, "%.3f", value == 0.0 ? 0.0 : value);
+			return true;
 		}
-		return true;
 	}
-	if (static_cast<Param>(control) == Param::Motion) {
-		std::snprintf(out, size, "%.0f%%", 100.0 * static_cast<double>(decodeMotion(static_cast<float>(value)).amount));
-		return true;
-	}
-	if (static_cast<Param>(control) == Param::GrainSize || static_cast<Param>(control) == Param::Rate) {
+	if (static_cast<Param>(control) == Param::GrainSize) {
 		// A TIME ALL THE WAY DOWN: the LogSeconds convention would print the bottom "off", and a 5 ms grain is a grain.
 		// NO HEAP: the longest reading ("250ms") sits inside the string's small buffer.
 		const std::string text = device::printSeconds(std::exp2(value));

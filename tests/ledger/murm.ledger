@@ -16,14 +16,27 @@ param murm murm_wingspan unit=percent min=0 max=1 stepped=0
 param murm murm_depth unit=percent min=0 max=1 stepped=0
 param murm murm_distance unit=percent min=0 max=1 stepped=0
 param murm murm_linger unit=percent min=0 max=1 stepped=0
-param murm murm_arp unit=number min=-8388608 max=8388608 stepped=0 zones=5
+param murm murm_arp_kind unit=choice choice=Shimmer|Octaves|Fifths|Major|Minor
+param murm murm_arp_shimmer unit=number min=-1 max=1 stepped=0
+param murm murm_arp_octaves unit=number min=-1 max=1 stepped=0
+param murm murm_arp_fifths unit=number min=-1 max=1 stepped=0
+param murm murm_arp_major unit=number min=-1 max=1 stepped=0
+param murm murm_arp_minor unit=number min=-1 max=1 stepped=0
 param murm murm_sync unit=choice choice=Free|1/32|1/16T|1/16|1/8T|1/8|1/4
-param murm murm_rate unit=log_seconds min=-5.643856189774724 max=0 stepped=0
+param murm murm_rate_hz unit=log_hertz min=0 max=5.643856189774724 stepped=0
 param murm murm_regen unit=percent min=0 max=1 stepped=0
 param murm murm_tone unit=percent min=0 max=1 stepped=0
 param murm murm_startle unit=choice choice=Off|On
-param murm murm_motion unit=number min=-8388608 max=8388608 stepped=0 zones=5
+param murm murm_motion_kind unit=choice choice=Tremolo|Vibrato|Swirl|Flutter|Glint
+param murm murm_motion_tremolo unit=number min=-8388608 max=8388608 stepped=0
+param murm murm_motion_vibrato unit=number min=-8388608 max=8388608 stepped=0
+param murm murm_motion_swirl unit=number min=-8388608 max=8388608 stepped=0
+param murm murm_motion_flutter unit=number min=-8388608 max=8388608 stepped=0
+param murm murm_motion_glint unit=number min=-8388608 max=8388608 stepped=0
 param murm murm_motion_rate unit=log_hertz min=-4.321928094887363 max=4 stepped=0
 param murm murm_roost unit=choice choice=Off|On
 param murm murm_mix unit=percent min=0 max=1 stepped=0
 param murm murm_seed unit=number min=0 max=9999 stepped=1
+retired murm murm_arp 2026-12-22 split into a family (murm_arp_kind) and a value of each family's own
+retired murm murm_rate 2026-12-22 a time (log2 s) became a rate (log2 Hz, murm_rate_hz) so clockwise is faster
+retired murm murm_motion 2026-12-22 split into a kind (murm_motion_kind) and an unbounded coordinate of each kind's own

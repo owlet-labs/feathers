@@ -658,10 +658,7 @@ void ValueBox::dragTo(const visage::MouseEvent& e) {
 		extraTravel_ += dy * (gain - 1.0);
 	}
 	lastY_ = e.position.y;
-	double raw = anchorValue_ + (static_cast<double>(travel) + extraTravel_) * scale;
-	if (fenceWidth_ > 0.0) {
-		raw = fenced(anchorValue_, raw, fenceWidth_); // a fenced drag stays in the zone it started in
-	}
+	const double raw = anchorValue_ + (static_cast<double>(travel) + extraTravel_) * scale;
 	// **NO WRAPPING AND NO CARRY ANY MORE — backlog BJ, piece 4.** A drag off the top used to come
 	// back at the bottom and report a lap for a second control to absorb, which is how "just keep
 	// turning past the eighth zone" was expressed while every zoned coordinate was bounded 0..1.
@@ -681,16 +678,6 @@ void ValueBox::dragTo(const visage::MouseEvent& e) {
 		return;
 	}
 	commit(raw);
-}
-
-double ValueBox::fenced(double anchor, double proposed, double width) noexcept {
-	if (!(width > 0.0)) {
-		return proposed;
-	}
-	const double lo = std::floor(anchor / width) * width;
-	// THE TOP STOPS JUST SHORT OF THE NEXT ZONE'S START, so the zone keeps its name at the end of its travel.
-	const double hi = lo + width * (1.0 - 1.0e-6);
-	return std::clamp(proposed, lo, hi);
 }
 
 void ValueBox::endDrag() {

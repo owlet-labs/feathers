@@ -28,10 +28,10 @@
 #include "plugin/ui/expanded_overlay.h"
 #include "plugin/ui/flock_view.h"
 #include "plugin/ui/knob.h"
+#include "plugin/ui/mode_value_cell.h"
 #include "plugin/ui/switch_chip.h"
 #include "plugin/ui/value_box.h"
 #include "plugin/ui/widget_registry.h"
-#include "plugin/ui/zone_coord_cell.h"
 
 #include <memory>
 #include <string>
@@ -48,7 +48,8 @@
 //   [Flock] (◯)Cohesion [Regroup] [Seed]   (◯)Depth (◯)Distance   [Grain] (◯)Envelope [Steps ▾] (◯)Reverse
 //   LINGER                                  REGEN                        MOTION
 //   (◯)Linger [Arp ▾] [Sync ▾] (◯)Rate      (◯)Regen (◯)Tone [Startle]   [Motion ▾] (◯)Rate
-//   (Linger's Rate in Free only. The zoned boxes are fenced: a drag runs its zone 0..1; the dropdown changes zone.)
+//   (Linger's Rate in Free only. Arp and Motion are mode cells: the dropdown is the kind, and each kind keeps a value of
+//   its own — an arp's -1..1, a motion's unbounded coordinate.)
 //   ─────────────────────────────────────────────────────────────────
 //   [Roost]                                                    (◯)Mix
 //
@@ -119,12 +120,12 @@ private:
 	std::unique_ptr<Knob> regen_;
 	std::unique_ptr<Knob> tone_;
 	std::unique_ptr<SwitchChip> startle_;
-	std::unique_ptr<ZoneCoordCell> motion_;
+	std::unique_ptr<ModeValueCell> motion_;
 	std::unique_ptr<Knob> motionRate_;
 	float motionX_ = 0.0f; ///< where the Motion group starts
 	std::unique_ptr<SwitchChip> roost_;
 	std::unique_ptr<Knob> linger_;
-	std::unique_ptr<ZoneCoordCell> arp_;
+	std::unique_ptr<ModeValueCell> arp_;
 	std::unique_ptr<ValueBox> sync_;
 	std::unique_ptr<Knob> rate_;
 	std::unique_ptr<Knob> mix_;

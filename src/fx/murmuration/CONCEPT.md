@@ -15,11 +15,13 @@ pitch, distance in depth is delay. A gathered flock is the dry sound; a scattere
   free, in semitones, or in fifths and octaves) and Reverse (how many grains play backwards).
 - **What only shapes the result**: Linger (how long the cloud lives on while the flock is in the air — it feeds
   itself until the birds settle) and what each pass round that loop does to the pitch: Arp (a Shimmer interval, or a
-  little arpeggio climbing from each hit) at Sync's division of the beat or Rate's free time; Regen (a constant echo
+  little arpeggio climbing or falling from each hit — each family keeping its own value) at Sync's division of the
+  beat or Rate's free speed; Regen (a constant echo
   round the same loop — clean when the flock is gathered; at its top the loop sustains) with its Tone, and Startle
   (whether loud echoes startle the flock again); Motion (each bird's own movement — Tremolo, Vibrato, Swirl,
-  Flutter or Glint — one amount, with every bird at its own golden-ratio phase, depth and rate, so no two birds sound
-  alike) and its Rate; Mix, Flock
+  Flutter or Glint — each kind with its own unbounded coordinate: 0 is still, and turning it walks a bank of phi
+  triangles through how much the birds move, how far out of step, how unlike each other, and the wave's shape; every
+  bird at its own golden-ratio place in that, so no two sound alike) and its Rate; Mix, Flock
   (how many birds), Seed (which flock).
 
 The flock itself, drawn live from the engine, is the card's hero: what the player watches is what they hear.
@@ -40,5 +42,5 @@ The flock itself, drawn live from the engine, is the card's hero: what the playe
 7. For echoes, raise **Regen**: gathered, a clean synced delay; scattered, an echoing cloud — and with **Startle**
    on, one that keeps startling itself. Regen at the top sustains like a delay past 100%. **Tone** darkens or brightens each echo. For harmonised spray, set **Steps** to fifths and octaves; for
    reverse swells, raise **Reverse**.
-8. To tell the birds apart, pick a **Motion** and turn it up: a flock that tremolos, wavers, swirls, flutters or glints,
-   every bird out of step with the rest.
+8. To tell the birds apart, pick a **Motion** and turn its value up from 0: a flock that tremolos, wavers, swirls,
+   flutters or glints, every bird out of step with the rest — and keep turning to find other flocks of it.

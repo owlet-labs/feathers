@@ -105,13 +105,23 @@ enum class Param : int {
 	Depth,    ///< how far depth maps to delay, 0..1 of kMaxDepthSeconds
 	Distance, ///< how much further back also sounds further away (quieter, darker), 0..1
 	Linger,   ///< how much the cloud feeds itself while the flock is unsettled, 0..1
-	Arp,      ///< a zoned coordinate: what each pass round Linger's loop does to the pitch (`decodeArp`)
+	ArpKind,  ///< the arp's family (a mode cell): Shimmer, Octaves, Fifths, Major, Minor (`ArpKind`)
+	Shimmer,  ///< Shimmer's interval, -1..1 of ±12 semitones: down below 0, up above
+	ArpOctaves, ///< each family's own value, -1..1: how many notes (2..6 by size), climbing above 0, falling below
+	ArpFifths,
+	ArpMajor,
+	ArpMinor,
 	Sync,     ///< the loop's step: Free, or a division of the host's beat (`kSyncNames`)
 	Rate,     ///< log2(seconds): the loop's step in Free
 	Regen,    ///< a constant feedback round the same loop, ungated by the flock, 0..1
 	Tone,     ///< Regen's tilt, 0..1 centred: darker below, brighter above
 	Startle,  ///< whether Regen's echoes reach the predator (Off/On): Off, they enter after it
-	Motion,   ///< a zoned coordinate: each bird's own modulation — Tremolo, Vibrato, Swirl, Flutter, Glint (`decodeMotion`)
+	MotionKind, ///< the kind of each bird's own movement (a mode cell): Tremolo, Vibrato, Swirl, Flutter, Glint
+	Tremolo,  ///< each kind's own coordinate, unbounded: the phi triangles behind it set how the birds move (`motionShape`)
+	Vibrato,
+	Swirl,
+	Flutter,
+	Glint,
 	MotionRate, ///< log2(Hz): the Motion's base rate; each bird runs a little off it
 	Roost,    ///< freeze the buffer (Off/On)
 	Mix,      ///< dry to flock, 0..1
@@ -220,49 +230,32 @@ inline constexpr double kLoopLimiterReleaseSeconds = 0.050;
 // THE ARP — what each pass round Linger's loop does to the pitch.                                    //
 //--------------------------------------------------------------------------------------------------//
 //
-// **ONE UNBOUNDED COORDINATE, the house zone cell** (Delay's Tap Pattern is the model): the fraction of a lap times the
-// zone count is the ZONE, and where the coordinate sits inside it is the POSITION, 0..1.
-//   - SHIMMER (zone 0): every pass is shifted by the same interval, -12..+12 semitones by position, 0 at the centre —
-//     so the default, the centre of zone 0, is Linger exactly as it was (no shifter in the loop at all).
-//   - OCTAVES, FIFTHS, MAJOR, MINOR: pass k is the pattern's note k (the loop climbs it), folding back to the root
-//     after STEPS notes; the position sets the steps, 2..6. Each pass shifts by the step from the last note to this
-//     one, so what has gone round k times sits on note k.
+// **A FAMILY, AND EACH FAMILY ITS OWN VALUE** (a mode cell, as Shaper's Colour): the dropdown is the family, and each
+// family keeps a value of its own, -1..1, so switching family neither moves nor partitions another's.
+//   - SHIMMER: every pass is shifted by the same interval, the value times 12 semitones — down below 0, up above, and
+//     at 0 (the default) Linger exactly as it was (no shifter in the loop at all).
+//   - OCTAVES, FIFTHS, MAJOR, MINOR: pass k is the pattern's note k, folding back to the root after STEPS notes; the
+//     value's size sets the steps, 2..6, and its sign the direction — climbing above 0, falling below. Each pass
+//     shifts by the step from the last note to this one, so what has gone round k times sits on note k.
 // A pass is one trip round the loop: Rate in Free, or a division of the beat (`kSyncNames`), so an arp lands on the
 // grid.
 
-enum class ArpZone : int { Shimmer, Octaves, Fifths, Major, Minor, kCount };
-inline constexpr device::ZoneName kArpZoneNames[] = {
-	{ "Shimmer", "Every pass round the loop shifted by the same interval, from an octave down to an octave up; none "
-	             "at the centre" },
-	{ "Octaves", "The lingering cloud climbs in octaves, a few steps, then folds back to where it started" },
-	{ "Fifths", "Root, fifth, octave and on, then back to the root" },
-	{ "Major", "A major arpeggio, climbing as the cloud lingers" },
-	{ "Minor", "A minor arpeggio, climbing as the cloud lingers" },
-};
-inline constexpr uint32_t kArpZones = static_cast<uint32_t>(ArpZone::kCount);
-static_assert(std::size(kArpZoneNames) == kArpZones);
-inline constexpr double kArpOneZone = 1.0 / static_cast<double>(kArpZones);
-/// The centre of zone 0 — Shimmer at no shift — the default.
-inline constexpr float kArpCoordDefault = 0.5f / static_cast<float>(kArpZones);
-inline constexpr double kArpCoordMax = 8388608.0;
-/// SHIMMER'S DEAD CENTRE: a position within this of 0.5 is no shift at all, so a coordinate that took a float round
-/// trip lands on "off" rather than on a shift of a hundredth of a semitone that would put the shifter in the loop.
-inline constexpr float kShimmerDeadZone = 0.02f;
-
-struct ArpZoneAt {
-	ArpZone zone = ArpZone::Shimmer;
-	float position = 0.5f;
-};
-[[nodiscard]] inline ArpZoneAt decodeArp(float coord) noexcept {
-	if (!std::isfinite(coord)) {
-		return {};
-	}
-	const double c = static_cast<double>(coord);
-	const double lap = c - std::floor(c);
-	const double scaled = lap * static_cast<double>(kArpZones);
-	const int zone = std::clamp(static_cast<int>(std::floor(scaled)), 0, static_cast<int>(kArpZones) - 1);
-	return { static_cast<ArpZone>(zone), static_cast<float>(scaled - static_cast<double>(zone)) };
-}
+enum class ArpKind : int { Shimmer, Octaves, Fifths, Major, Minor, kCount };
+inline constexpr const char* kArpKindNames[] = { "Shimmer", "Octaves", "Fifths", "Major", "Minor" };
+/// THE FACE'S SHORT NAMES (the Eroder's Type menu's idiom): the menu and the tooltip keep the full name.
+inline constexpr const char* kArpKindFaceNames[] = { "Shim", "Oct", "5ths", "Maj", "Min" };
+inline constexpr uint32_t kArpKinds = static_cast<uint32_t>(ArpKind::kCount);
+static_assert(std::size(kArpKindNames) == kArpKinds);
+static_assert(std::size(kArpKindFaceNames) == kArpKinds);
+/// EACH FAMILY'S VALUE CONTROL, in kind order (each gated on its own kind).
+inline constexpr std::array<Param, kArpKinds> kArpValueParams { Param::Shimmer, Param::ArpOctaves, Param::ArpFifths,
+	                                                             Param::ArpMajor, Param::ArpMinor };
+inline constexpr int16_t kArpKindControl = static_cast<int16_t>(Param::ArpKind);
+/// THE DEFAULT ARP VALUE: four notes, climbing — the first pick of a family is an arp you can hear.
+inline constexpr float kArpValueDefault = 0.5f;
+/// SHIMMER'S DEAD CENTRE: a value within this of 0 is no shift at all, so a modulated value crossing 0 passes through
+/// "off" rather than a shift of a thousandth of a semitone that would put the shifter in the loop.
+inline constexpr float kShimmerDeadZone = 0.001f;
 
 /// THE NOTES OF EACH ARP FAMILY, in semitones over the root — the first `arpSteps` of them are played.
 inline constexpr std::array<std::array<int, 6>, 4> kArpNotes { {
@@ -273,23 +266,30 @@ inline constexpr std::array<std::array<int, 6>, 4> kArpNotes { {
 } };
 inline constexpr int kMinArpSteps = 2;
 inline constexpr int kMaxArpSteps = 6;
-[[nodiscard]] inline int arpSteps(float position) noexcept {
-	return kMinArpSteps + static_cast<int>(std::lround(std::clamp(position, 0.0f, 1.0f) * (kMaxArpSteps - kMinArpSteps)));
+/// HOW MANY NOTES a family's value plays: its size, 0..1, as 2..6.
+[[nodiscard]] inline int arpSteps(float value) noexcept {
+	const float size = std::isfinite(value) ? std::min(std::fabs(value), 1.0f) : 0.0f;
+	return kMinArpSteps + static_cast<int>(std::lround(size * (kMaxArpSteps - kMinArpSteps)));
 }
 
 /// THE SHIFT, IN SEMITONES, OF THE PASS NUMBERED `pass` (0 the first after the cloud enters the loop): Shimmer's fixed
-/// interval, or the step from the last note to this one — negative at the fold back to the root.
-[[nodiscard]] inline double arpShift(float coord, uint64_t pass) noexcept {
-	const ArpZoneAt at = decodeArp(coord);
-	if (at.zone == ArpZone::Shimmer) {
-		const float off = at.position - 0.5f;
-		return std::fabs(off) <= kShimmerDeadZone ? 0.0 : 24.0 * static_cast<double>(off);
+/// interval, or the step from the last note to this one — negative at a climbing arp's fold back to the root, and
+/// mirrored for a falling one.
+[[nodiscard]] inline double arpShift(int kind, float value, uint64_t pass) noexcept {
+	if (!std::isfinite(value)) {
+		return 0.0;
 	}
-	const auto& notes = kArpNotes[static_cast<size_t>(at.zone) - 1];
-	const auto n = static_cast<uint64_t>(arpSteps(at.position));
+	const int k = std::clamp(kind, 0, static_cast<int>(kArpKinds) - 1);
+	if (static_cast<ArpKind>(k) == ArpKind::Shimmer) {
+		const float v = std::clamp(value, -1.0f, 1.0f);
+		return std::fabs(v) <= kShimmerDeadZone ? 0.0 : 12.0 * static_cast<double>(v);
+	}
+	const auto& notes = kArpNotes[static_cast<size_t>(k) - 1];
+	const auto n = static_cast<uint64_t>(arpSteps(value));
 	const int now = notes[static_cast<size_t>(pass % n)];
 	const int before = notes[static_cast<size_t>((pass + n - 1) % n)];
-	return static_cast<double>(now - before);
+	const double step = static_cast<double>(now - before);
+	return value < 0.0f ? -step : step;
 }
 
 //--------------------------------------------------------------------------------------------------//
@@ -307,11 +307,12 @@ inline constexpr uint32_t kFreeOnly = 1u << static_cast<unsigned>(Sync::Free);
 /// THE TEMPO WHEN THE HOST HAS NONE TO GIVE: a synced step still has a length.
 inline constexpr double kFallbackSecondsPerBeat = 0.5;
 
-/// THE RATE KNOB'S TRAVEL, in log2(seconds): 20 ms..1 s, default 80 ms (Linger's step before it had a knob). THE
-/// BOTTOM IS A TIME, NOT "OFF" — `kTextOps` prints it so; there is no stage the loop skips there.
-inline constexpr double kRateLog2Min = -5.643856189774724; // log2(0.02)
-inline constexpr double kRateLog2Max = 0.0;                // log2(1)
-inline constexpr double kRateLog2Default = -3.643856189774725; // log2(0.08)
+/// THE RATE KNOB'S TRAVEL, in log2(Hz) — passes a second, so clockwise is FASTER, as Motion's Rate (heard: as a time it
+/// read backwards, a higher value a longer step): 1..50 Hz, a step of 1 s down to 20 ms, default 12.5 Hz (80 ms,
+/// Linger's step before it had a knob).
+inline constexpr double kRateLog2Min = 0.0;                   // log2(1): a 1 s step
+inline constexpr double kRateLog2Max = 5.643856189774724;     // log2(50): a 20 ms step
+inline constexpr double kRateLog2Default = 3.643856189774725; // log2(12.5): an 80 ms step
 /// THE LONGEST STEP: 1 s free, or a quarter note at 30 bpm; the recirculation line is this long and the step clamped
 /// to it.
 inline constexpr double kMaxLoopSeconds = 2.0;
@@ -320,7 +321,7 @@ inline constexpr double kMaxLoopSeconds = 2.0;
 [[nodiscard]] inline double loopSeconds(int sync, float rateLog2, double secondsPerBeat) noexcept {
 	const int s = std::clamp(sync, 0, static_cast<int>(Sync::kCount) - 1);
 	if (s == static_cast<int>(Sync::Free)) {
-		return std::exp2(std::clamp(static_cast<double>(rateLog2), kRateLog2Min, kRateLog2Max));
+		return std::exp2(-std::clamp(static_cast<double>(rateLog2), kRateLog2Min, kRateLog2Max)); // a period: 1 / Hz
 	}
 	const double beat = secondsPerBeat > 0.0 ? secondsPerBeat : kFallbackSecondsPerBeat;
 	return std::min(kMaxLoopSeconds, kSyncBeats[static_cast<size_t>(s)] * beat);
@@ -384,92 +385,115 @@ struct LoopGains {
 // MOTION — each bird's own modulation, so no two sound alike.                                        //
 //--------------------------------------------------------------------------------------------------//
 //
-// **ONE ZONED COORDINATE**: the zone is the kind of motion, the position 0..1 within it the ONE amount — and behind that
-// one number, three golden-ratio triangles give every bird its own phase, depth and rate (`birdMotion`): bird k reads a
-// triangle wave at k/φ, k/φ² and k/φ³, points that never line up and never repeat, so the flock never pulses together.
-// The amount scales the depth AND the spread of rates, so turning it up makes the birds both move more and diverge more.
+// **A KIND, AND EACH KIND ITS OWN UNBOUNDED COORDINATE** (a mode cell): the dropdown is the kind of movement, and each
+// kind keeps its own coordinate, never partitioned and never ending. Behind the ONE number, a bank of phi triangles
+// (`motionShape`) — triangles at golden-ratio rates, so their peaks never line up and the walk never repeats — sets
+// how much the birds move, how far apart their phases sit, how much their depths and rates differ, and the shape of
+// their wave. Turning the coordinate is a walk through flocks that move differently; 0 is still.
 //   - TREMOLO: each bird's level pulses.      - VIBRATO: each bird's pitch wavers (its read head rocks back and forth).
 //   - SWIRL: each bird drifts across the field. - FLUTTER: each bird is chopped by a soft gate.
 //   - GLINT: each bird brightens and darkens (its Distance filter swept).
-// ZONE 0 AT POSITION 0 — the default — IS NO MOTION AT ALL, exactly: nothing is computed into the render.
+// Every bird k then takes its own place in that from three golden sequences (k/φ, k/φ², k/φ³: `birdMotion`).
+// AT 0 THERE IS NO MOTION AT ALL, exactly: nothing is computed into the render.
 
-enum class MotionZone : int { Tremolo, Vibrato, Swirl, Flutter, Glint, kCount };
-inline constexpr device::ZoneName kMotionZoneNames[] = {
-	{ "Tremolo", "Each bird's level pulses, every bird at its own phase and rate" },
-	{ "Vibrato", "Each bird's pitch wavers, its read head rocking back and forth" },
-	{ "Swirl", "Each bird drifts back and forth across the stereo field" },
-	{ "Flutter", "Each bird is chopped by its own soft gate — a shimmering stutter" },
-	{ "Glint", "Each bird brightens and darkens, its Distance filter swept" },
-};
-inline constexpr uint32_t kMotionZones = static_cast<uint32_t>(MotionZone::kCount);
-static_assert(std::size(kMotionZoneNames) == kMotionZones);
-inline constexpr double kMotionOneZone = 1.0 / static_cast<double>(kMotionZones);
-inline constexpr float kMotionCoordDefault = 0.0f; ///< Tremolo at amount 0: no motion
-/// MOTION'S DEAD START: an amount under this is none at all, so a zone's start reached through a float round trip (2/5 is
-/// not exact) is "off" rather than a motion of a ten-millionth that would put the motion in the render.
-inline constexpr float kMotionDeadZone = 0.005f;
+enum class MotionKind : int { Tremolo, Vibrato, Swirl, Flutter, Glint, kCount };
+inline constexpr const char* kMotionKindNames[] = { "Tremolo", "Vibrato", "Swirl", "Flutter", "Glint" };
+inline constexpr const char* kMotionKindFaceNames[] = { "Trem", "Vib", "Swrl", "Flut", "Glnt" };
+inline constexpr uint32_t kMotionKinds = static_cast<uint32_t>(MotionKind::kCount);
+static_assert(std::size(kMotionKindNames) == kMotionKinds);
+static_assert(std::size(kMotionKindFaceNames) == kMotionKinds);
+inline constexpr std::array<Param, kMotionKinds> kMotionValueParams { Param::Tremolo, Param::Vibrato, Param::Swirl,
+	                                                                   Param::Flutter, Param::Glint };
+inline constexpr int16_t kMotionKindControl = static_cast<int16_t>(Param::MotionKind);
 inline constexpr double kMotionCoordMax = 8388608.0;
-
-struct MotionAt {
-	MotionZone zone = MotionZone::Tremolo;
-	float amount = 0.0f;
-};
-[[nodiscard]] inline MotionAt decodeMotion(float coord) noexcept {
-	if (!std::isfinite(coord)) {
-		return {};
-	}
-	const double c = static_cast<double>(coord);
-	const double lap = c - std::floor(c);
-	const double scaled = lap * static_cast<double>(kMotionZones);
-	const int zone = std::clamp(static_cast<int>(std::floor(scaled)), 0, static_cast<int>(kMotionZones) - 1);
-	const float amount = static_cast<float>(scaled - static_cast<double>(zone));
-	return { static_cast<MotionZone>(zone), amount < kMotionDeadZone ? 0.0f : amount };
-}
+/// MOTION'S STILL POINT: a coordinate within this of 0 is no motion, so a modulated one crossing 0 passes through it.
+inline constexpr double kMotionDeadZone = 1.0e-4;
+/// HOW FAR FROM 0 THE MOVEMENT HAS FADED FULLY IN — 0 is still and the first half unit a fade, so the start of the
+/// coordinate behaves as an amount; past it the triangles wander.
+inline constexpr double kMotionFadeIn = 0.5;
 
 /// THE MOTION RATE KNOB, in log2(Hz): 0.05..16 Hz, default 1.5 Hz.
 inline constexpr double kMotionRateLog2Min = -4.321928094887363; // log2(0.05)
 inline constexpr double kMotionRateLog2Max = 4.0;                // log2(16)
 inline constexpr double kMotionRateLog2Default = 0.584962500721156; // log2(1.5)
 
-/// THE GOLDEN TRIANGLE: a triangle wave 0..1..0 over one cycle, read at a point. Bird k reads it at k/φ^j.
+/// A TRIANGLE, 0..1..0 over one unit — the phi bank's wave (`character/phi_triangle.hpp`'s, restated in double so an
+/// unbounded coordinate keeps its fraction out to 2^23).
+[[nodiscard]] inline double unitTriangle(double x) noexcept {
+	const double f = x - std::floor(x);
+	return 1.0 - std::fabs(2.0 * f - 1.0);
+}
+
+/// WHAT THE PHI TRIANGLES SAY AT A COORDINATE: five triangles at φ^-½, φ^½, φ, φ^1.5 and φ² of the coordinate, each
+/// with its own offset, so turning it walks through every combination and never comes back to one.
+struct MotionShape {
+	double depth = 0.0;       ///< how much the birds move, 0..1 (0 at the coordinate's 0, faded in over kMotionFadeIn)
+	double phaseSpread = 0.0; ///< how far apart their phases sit, 0.3..1 of a cycle
+	double depthSpread = 0.0; ///< how much their depths differ, 0..1
+	double rateSpread = 0.0;  ///< how much their rates differ, 0..1 (±30% at 1)
+	double shape = 1.0;       ///< the wave's exponent, 0.35..2.8: under 1 squarer, over 1 peakier
+};
+inline constexpr double kPhiPowHalfDown = 0.7861513777574233; // φ^-0.5
+inline constexpr double kPhiPowHalf = 1.272019649514069;      // φ^0.5
+inline constexpr double kPhi = 1.618033988749895;
+inline constexpr double kPhiPowThreeHalves = 2.058171027271492; // φ^1.5
+inline constexpr double kPhiSquared = 2.618033988749895;
+[[nodiscard]] inline MotionShape motionShape(double coord) noexcept {
+	MotionShape m;
+	if (!std::isfinite(coord) || std::fabs(coord) < kMotionDeadZone) {
+		return m;
+	}
+	const double fade = std::min(1.0, std::fabs(coord) / kMotionFadeIn);
+	m.depth = fade * (0.4 + 0.6 * unitTriangle(coord * kPhiPowHalfDown + 0.25));
+	m.phaseSpread = 0.3 + 0.7 * unitTriangle(coord * kPhiPowHalf + 0.6);
+	m.depthSpread = unitTriangle(coord * kPhi + 0.15);
+	m.rateSpread = unitTriangle(coord * kPhiPowThreeHalves + 0.4);
+	m.shape = std::exp2(1.5 * (2.0 * unitTriangle(coord * kPhiSquared + 0.8) - 1.0));
+	return m;
+}
+
+/// THE GOLDEN SEQUENCE'S TRIANGLE: bird k's own point, at (k+1)/φ^power — never two birds alike.
 inline constexpr double kInvPhi = 0.6180339887498949;
 [[nodiscard]] inline double phiTriangle(int bird, int power) noexcept {
 	double x = static_cast<double>(bird + 1);
 	for (int j = 0; j < power; ++j) {
 		x *= kInvPhi;
 	}
-	const double f = x - std::floor(x);
-	return 1.0 - std::fabs(2.0 * f - 1.0);
+	return unitTriangle(x);
 }
 
-/// ONE BIRD'S PLACE IN THE MOTION: its phase offset (0..1), its depth (0.35..1 of the amount), and its rate factor (the
-/// base rate times 1 ± a quarter at full amount) — all from the golden triangles, so they are fixed per bird and spread.
+/// ONE BIRD'S PLACE IN THE MOTION: its phase offset (cycles), its depth (of the shape's), and its rate factor.
 struct BirdMotion {
 	double phase = 0.0;
 	double depth = 1.0;
 	double rate = 1.0;
 };
-[[nodiscard]] inline BirdMotion birdMotion(int bird, float amount) noexcept {
-	const double a = static_cast<double>(std::clamp(amount, 0.0f, 1.0f));
-	return { phiTriangle(bird, 1), 0.35 + 0.65 * phiTriangle(bird, 2), 1.0 + 0.5 * a * (phiTriangle(bird, 3) - 0.5) };
+[[nodiscard]] inline BirdMotion birdMotion(int bird, const MotionShape& m) noexcept {
+	return { m.phaseSpread * phiTriangle(bird, 1), 1.0 - 0.65 * m.depthSpread * (1.0 - phiTriangle(bird, 2)),
+		     1.0 + 0.6 * m.rateSpread * (phiTriangle(bird, 3) - 0.5) };
+}
+
+/// THE WAVE AT A SINE VALUE s, shaped: sign(s)·|s|^shape — squarer under 1, peakier over.
+[[nodiscard]] inline double shapedWave(double s, double shape) noexcept {
+	return std::copysign(std::pow(std::fabs(s), shape), s);
 }
 
 /// WHAT ONE BIRD'S MOTION DOES at an LFO value s (-1..1) and a depth d (0..1), as the render applies it.
 struct MotionEffect {
-	double amp = 1.0;      ///< its level
+	double amp = 1.0;       ///< its level
 	double lagCycles = 0.0; ///< Vibrato: its read head, in cycles of a ±kVibratoSemitones swing (scaled by the render)
-	double pan = 0.0;      ///< Swirl: added to its across
-	double glint = 0.0;    ///< Glint: added to its distance amount
+	double pan = 0.0;       ///< Swirl: added to its across
+	double glint = 0.0;     ///< Glint: added to its distance amount
 };
 inline constexpr double kVibratoSemitones = 0.7;
-[[nodiscard]] inline MotionEffect motionEffect(MotionZone zone, double s, double d) noexcept {
+[[nodiscard]] inline MotionEffect motionEffect(MotionKind kind, double s, double d) noexcept {
 	MotionEffect e;
-	switch (zone) {
-	case MotionZone::Tremolo: e.amp = 1.0 - d * (0.5 + 0.5 * s); break;
-	case MotionZone::Vibrato: e.lagCycles = d * (1.0 + s); break; // 0..2d: the head only ever reads further back
-	case MotionZone::Swirl: e.pan = d * s; break;
-	case MotionZone::Flutter: e.amp = 1.0 - d * (0.5 - 0.5 * std::tanh(6.0 * s)); break;
-	case MotionZone::Glint: e.glint = d * (0.5 + 0.5 * s); break;
+	switch (kind) {
+	case MotionKind::Tremolo: e.amp = 1.0 - d * (0.5 + 0.5 * s); break;
+	case MotionKind::Vibrato: e.lagCycles = d * (1.0 + s); break; // 0..2d: the head only ever reads further back
+	case MotionKind::Swirl: e.pan = d * s; break;
+	case MotionKind::Flutter: e.amp = 1.0 - d * (0.5 - 0.5 * std::tanh(6.0 * s)); break;
+	case MotionKind::Glint: e.glint = d * (0.5 + 0.5 * s); break;
 	default: break;
 	}
 	return e;
@@ -666,6 +690,14 @@ inline constexpr double kDistanceOpenHz = 20000.0;
 
 inline constexpr const char* kTags[] = { "granular", "texture", "stereo", "fx" };
 
+/// THE ZONED BOXES' KEYS (they never left this branch, but a build of it was installed and played): each became a
+/// kind and a value of its own per kind, so the number no longer means what it did.
+inline constexpr device::RetiredKey kRetiredKeys[] = {
+	{ "murm_arp", "2026-12-22", "split into a family (murm_arp_kind) and a value of each family's own" },
+	{ "murm_rate", "2026-12-22", "a time (log2 s) became a rate (log2 Hz, murm_rate_hz) so clockwise is faster" },
+	{ "murm_motion", "2026-12-22", "split into a kind (murm_motion_kind) and an unbounded coordinate of each kind's own" },
+};
+
 inline constexpr device::Traits kTraits {
 	.tag = "murm",
 	.name = "Murmuration",
@@ -677,7 +709,7 @@ inline constexpr device::Traits kTraits {
 	.amountControl = -1,
 	.faceControls = 0, // all of them
 	.tags = kTags,
-	.retiredKeys = {},
+	.retiredKeys = kRetiredKeys,
 };
 
 /// EVERY ROW BY FIELD NAME. The keys are new with the device; a key is never reused.
@@ -755,24 +787,57 @@ inline constexpr fx::ParamDesc kParamDescs[] = {
 	 .min = 0.0, .max = 1.0, .def = 0.35, .stepped = false, .unit = fx::ParamUnit::Percent, .names = {},
 	 .modulatable = true, .offsetsMayLeaveRange = false,
 	 .tooltip = "How long the cloud lives on while the flock is scattered — it feeds itself until the birds settle"},
-	{.key = "murm_arp", .name = "Murmuration Arp",
-	 .min = -kArpCoordMax, .max = kArpCoordMax, .def = static_cast<double>(kArpCoordDefault), .stepped = false,
+	{.key = "murm_arp_kind", .name = "Murmuration Arp",
+	 .min = 0.0, .max = static_cast<double>(kArpKinds - 1), .def = 0.0, .stepped = true,
+	 .unit = fx::ParamUnit::Choice, .names = kArpKindNames,
+	 .modulatable = true, .offsetsMayLeaveRange = false,
+	 .tooltip = "What each pass round Linger's loop does to the pitch: a Shimmer interval, or a little arpeggio. Each "
+	            "keeps its own value",
+	 .shortName = "Arp", .modeCell = true},
+	{.key = "murm_arp_shimmer", .name = "Murmuration Shimmer",
+	 .min = -1.0, .max = 1.0, .def = 0.0, .stepped = false,
 	 .unit = fx::ParamUnit::Number, .names = {},
 	 .modulatable = true, .offsetsMayLeaveRange = false,
-	 .tooltip = "What each pass round Linger's loop does to the pitch. Its zone is the family — Shimmer, Octaves, Fifths, "
-	            "Major, Minor — and turning within it shapes that family: Shimmer's interval, or how many notes the arp "
-	            "climbs before it folds back",
-	 .zones = kArpZones, .modSpan = kArpOneZone, .zoneNames = kArpZoneNames, .shortName = "Arp"},
+	 .tooltip = "Shimmer's interval: every pass round the loop shifted by it — 1 is an octave up, -1 an octave down, 0 none",
+	 .gateControl = kArpKindControl, .gateMask = 1u << static_cast<unsigned>(ArpKind::Shimmer), .shortName = "Shimmer"},
+	{.key = "murm_arp_octaves", .name = "Murmuration Octaves",
+	 .min = -1.0, .max = 1.0, .def = static_cast<double>(kArpValueDefault), .stepped = false,
+	 .unit = fx::ParamUnit::Number, .names = {},
+	 .modulatable = true, .offsetsMayLeaveRange = false,
+	 .tooltip = "The octaves arp: its size is how many notes it plays (2 to 6), its sign the way it goes — climbing "
+	            "above 0, falling below",
+	 .gateControl = kArpKindControl, .gateMask = 1u << static_cast<unsigned>(ArpKind::Octaves), .shortName = "Octaves"},
+	{.key = "murm_arp_fifths", .name = "Murmuration Fifths",
+	 .min = -1.0, .max = 1.0, .def = static_cast<double>(kArpValueDefault), .stepped = false,
+	 .unit = fx::ParamUnit::Number, .names = {},
+	 .modulatable = true, .offsetsMayLeaveRange = false,
+	 .tooltip = "The fifths arp: its size is how many notes it plays (2 to 6), its sign the way it goes — climbing "
+	            "above 0, falling below",
+	 .gateControl = kArpKindControl, .gateMask = 1u << static_cast<unsigned>(ArpKind::Fifths), .shortName = "Fifths"},
+	{.key = "murm_arp_major", .name = "Murmuration Major",
+	 .min = -1.0, .max = 1.0, .def = static_cast<double>(kArpValueDefault), .stepped = false,
+	 .unit = fx::ParamUnit::Number, .names = {},
+	 .modulatable = true, .offsetsMayLeaveRange = false,
+	 .tooltip = "The major arp: its size is how many notes it plays (2 to 6), its sign the way it goes — climbing "
+	            "above 0, falling below",
+	 .gateControl = kArpKindControl, .gateMask = 1u << static_cast<unsigned>(ArpKind::Major), .shortName = "Major"},
+	{.key = "murm_arp_minor", .name = "Murmuration Minor",
+	 .min = -1.0, .max = 1.0, .def = static_cast<double>(kArpValueDefault), .stepped = false,
+	 .unit = fx::ParamUnit::Number, .names = {},
+	 .modulatable = true, .offsetsMayLeaveRange = false,
+	 .tooltip = "The minor arp: its size is how many notes it plays (2 to 6), its sign the way it goes — climbing "
+	            "above 0, falling below",
+	 .gateControl = kArpKindControl, .gateMask = 1u << static_cast<unsigned>(ArpKind::Minor), .shortName = "Minor"},
 	{.key = "murm_sync", .name = "Murmuration Sync",
 	 .min = 0.0, .max = static_cast<double>(static_cast<int>(Sync::kCount) - 1), .def = 0.0, .stepped = true,
 	 .unit = fx::ParamUnit::Choice, .names = kSyncNames,
 	 .modulatable = false, .offsetsMayLeaveRange = false,
 	 .tooltip = "The loop's step: Free, set by Rate, or a division of the song's beat so the arp lands on the grid"},
-	{.key = "murm_rate", .name = "Murmuration Rate",
+	{.key = "murm_rate_hz", .name = "Murmuration Rate",
 	 .min = kRateLog2Min, .max = kRateLog2Max, .def = kRateLog2Default, .stepped = false,
-	 .unit = fx::ParamUnit::LogSeconds, .names = {},
+	 .unit = fx::ParamUnit::LogHertz, .names = {},
 	 .modulatable = true, .offsetsMayLeaveRange = false,
-	 .tooltip = "How long one pass round the loop takes, in Free — the arp's step",
+	 .tooltip = "How many passes round the loop a second, in Free — the arp's step: faster clockwise",
 	 .gateControl = kSyncControl, .gateMask = kFreeOnly},
 	{.key = "murm_regen", .name = "Murmuration Regen",
 	 .min = 0.0, .max = 1.0, .def = 0.0, .stepped = false, .unit = fx::ParamUnit::Percent, .names = {},
@@ -788,13 +853,58 @@ inline constexpr fx::ParamDesc kParamDescs[] = {
 	 .min = 0.0, .max = 1.0, .def = 0.0, .stepped = true, .unit = fx::ParamUnit::Choice, .names = kOffOnNames,
 	 .modulatable = true, .offsetsMayLeaveRange = false,
 	 .tooltip = "Whether Regen's echoes startle the flock again — on, a loud echo scatters the birds like a new hit"},
-	{.key = "murm_motion", .name = "Murmuration Motion",
-	 .min = -kMotionCoordMax, .max = kMotionCoordMax, .def = static_cast<double>(kMotionCoordDefault), .stepped = false,
+	{.key = "murm_motion_kind", .name = "Murmuration Motion",
+	 .min = 0.0, .max = static_cast<double>(kMotionKinds - 1), .def = 0.0, .stepped = true,
+	 .unit = fx::ParamUnit::Choice, .names = kMotionKindNames,
+	 .modulatable = true, .offsetsMayLeaveRange = false,
+	 .tooltip = "Each bird's own movement, so no two sound alike: Tremolo, Vibrato, Swirl, Flutter or Glint. Each keeps "
+	            "its own value",
+	 .shortName = "Motion", .modeCell = true},
+	{.key = "murm_motion_tremolo", .name = "Murmuration Tremolo",
+	 .min = -kMotionCoordMax, .max = kMotionCoordMax, .def = 0.0, .stepped = false,
 	 .unit = fx::ParamUnit::Number, .names = {},
 	 .modulatable = true, .offsetsMayLeaveRange = false,
-	 .tooltip = "Each bird's own movement, so no two sound alike. Its zone is the kind — Tremolo, Vibrato, Swirl, Flutter, "
-	            "Glint — and turning within it is how much, the birds diverging further as it rises",
-	 .zones = kMotionZones, .modSpan = kMotionOneZone, .zoneNames = kMotionZoneNames, .shortName = "Motion"},
+	 .tooltip = "Tremolo: each bird's level pulses. 0 is still; turning it walks through flocks that move differently — how much, how far "
+	            "out of step, how unlike each other — and never comes back to one",
+	 // A ROUTE'S SPAN IS ONE UNIT, as Shaper Colour's (the range is a drag window, not a domain).
+	 .zones = 0, .modSpan = 1.0, .gateControl = kMotionKindControl,
+	 .gateMask = 1u << static_cast<unsigned>(MotionKind::Tremolo), .shortName = "Tremolo"},
+	{.key = "murm_motion_vibrato", .name = "Murmuration Vibrato",
+	 .min = -kMotionCoordMax, .max = kMotionCoordMax, .def = 0.0, .stepped = false,
+	 .unit = fx::ParamUnit::Number, .names = {},
+	 .modulatable = true, .offsetsMayLeaveRange = false,
+	 .tooltip = "Vibrato: each bird's pitch wavers. 0 is still; turning it walks through flocks that move differently — how much, how far "
+	            "out of step, how unlike each other — and never comes back to one",
+	 // A ROUTE'S SPAN IS ONE UNIT, as Shaper Colour's (the range is a drag window, not a domain).
+	 .zones = 0, .modSpan = 1.0, .gateControl = kMotionKindControl,
+	 .gateMask = 1u << static_cast<unsigned>(MotionKind::Vibrato), .shortName = "Vibrato"},
+	{.key = "murm_motion_swirl", .name = "Murmuration Swirl",
+	 .min = -kMotionCoordMax, .max = kMotionCoordMax, .def = 0.0, .stepped = false,
+	 .unit = fx::ParamUnit::Number, .names = {},
+	 .modulatable = true, .offsetsMayLeaveRange = false,
+	 .tooltip = "Swirl: each bird drifts across the field. 0 is still; turning it walks through flocks that move differently — how much, how far "
+	            "out of step, how unlike each other — and never comes back to one",
+	 // A ROUTE'S SPAN IS ONE UNIT, as Shaper Colour's (the range is a drag window, not a domain).
+	 .zones = 0, .modSpan = 1.0, .gateControl = kMotionKindControl,
+	 .gateMask = 1u << static_cast<unsigned>(MotionKind::Swirl), .shortName = "Swirl"},
+	{.key = "murm_motion_flutter", .name = "Murmuration Flutter",
+	 .min = -kMotionCoordMax, .max = kMotionCoordMax, .def = 0.0, .stepped = false,
+	 .unit = fx::ParamUnit::Number, .names = {},
+	 .modulatable = true, .offsetsMayLeaveRange = false,
+	 .tooltip = "Flutter: each bird is chopped by its own soft gate. 0 is still; turning it walks through flocks that move differently — how much, how far "
+	            "out of step, how unlike each other — and never comes back to one",
+	 // A ROUTE'S SPAN IS ONE UNIT, as Shaper Colour's (the range is a drag window, not a domain).
+	 .zones = 0, .modSpan = 1.0, .gateControl = kMotionKindControl,
+	 .gateMask = 1u << static_cast<unsigned>(MotionKind::Flutter), .shortName = "Flutter"},
+	{.key = "murm_motion_glint", .name = "Murmuration Glint",
+	 .min = -kMotionCoordMax, .max = kMotionCoordMax, .def = 0.0, .stepped = false,
+	 .unit = fx::ParamUnit::Number, .names = {},
+	 .modulatable = true, .offsetsMayLeaveRange = false,
+	 .tooltip = "Glint: each bird brightens and darkens. 0 is still; turning it walks through flocks that move differently — how much, how far "
+	            "out of step, how unlike each other — and never comes back to one",
+	 // A ROUTE'S SPAN IS ONE UNIT, as Shaper Colour's (the range is a drag window, not a domain).
+	 .zones = 0, .modSpan = 1.0, .gateControl = kMotionKindControl,
+	 .gateMask = 1u << static_cast<unsigned>(MotionKind::Glint), .shortName = "Glint"},
 	{.key = "murm_motion_rate", .name = "Murmuration Motion Rate",
 	 .min = kMotionRateLog2Min, .max = kMotionRateLog2Max, .def = kMotionRateLog2Default, .stepped = false,
 	 .unit = fx::ParamUnit::LogHertz, .names = {},
@@ -836,13 +946,15 @@ struct Settings {
 	float depth = 0.3f;
 	float distance = 0.4f;
 	float linger = 0.35f;
-	float arp = kArpCoordDefault;
+	int arpKind = static_cast<int>(ArpKind::Shimmer);
+	std::array<float, kArpKinds> arpValue { 0.0f, kArpValueDefault, kArpValueDefault, kArpValueDefault, kArpValueDefault };
 	int sync = static_cast<int>(Sync::Free);
 	float rate = static_cast<float>(kRateLog2Default);
 	float regen = 0.0f;
 	float tone = 0.5f;
 	bool startle = false;
-	float motion = kMotionCoordDefault;
+	int motionKind = static_cast<int>(MotionKind::Tremolo);
+	std::array<float, kMotionKinds> motionValue {};
 	float motionRate = static_cast<float>(kMotionRateLog2Default);
 	bool roost = false;
 	float mix = 0.5f;

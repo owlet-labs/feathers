@@ -64,13 +64,19 @@ Row rowOf(const State& state) {
 	row[static_cast<size_t>(Param::Depth)] = s.depth;
 	row[static_cast<size_t>(Param::Distance)] = s.distance;
 	row[static_cast<size_t>(Param::Linger)] = s.linger;
-	row[static_cast<size_t>(Param::Arp)] = s.arp;
+	row[static_cast<size_t>(Param::ArpKind)] = static_cast<float>(s.arpKind);
+	for (size_t k = 0; k < kArpKinds; ++k) {
+		row[static_cast<size_t>(kArpValueParams[k])] = s.arpValue[k];
+	}
 	row[static_cast<size_t>(Param::Sync)] = static_cast<float>(s.sync);
 	row[static_cast<size_t>(Param::Rate)] = s.rate;
 	row[static_cast<size_t>(Param::Regen)] = s.regen;
 	row[static_cast<size_t>(Param::Tone)] = s.tone;
 	row[static_cast<size_t>(Param::Startle)] = s.startle ? 1.0f : 0.0f;
-	row[static_cast<size_t>(Param::Motion)] = s.motion;
+	row[static_cast<size_t>(Param::MotionKind)] = static_cast<float>(s.motionKind);
+	for (size_t k = 0; k < kMotionKinds; ++k) {
+		row[static_cast<size_t>(kMotionValueParams[k])] = s.motionValue[k];
+	}
 	row[static_cast<size_t>(Param::MotionRate)] = s.motionRate;
 	row[static_cast<size_t>(Param::Roost)] = s.roost ? 1.0f : 0.0f;
 	row[static_cast<size_t>(Param::Mix)] = s.mix;
@@ -104,13 +110,19 @@ State stateOf(const Row& row, size_t fieldsPresent) {
 	s.depth = read(Param::Depth);
 	s.distance = read(Param::Distance);
 	s.linger = read(Param::Linger);
-	s.arp = read(Param::Arp);
+	s.arpKind = std::clamp(static_cast<int>(std::lround(read(Param::ArpKind))), 0, static_cast<int>(kArpKinds) - 1);
+	for (size_t k = 0; k < kArpKinds; ++k) {
+		s.arpValue[k] = read(kArpValueParams[k]);
+	}
 	s.sync = static_cast<int>(std::lround(read(Param::Sync)));
 	s.rate = read(Param::Rate);
 	s.regen = read(Param::Regen);
 	s.tone = read(Param::Tone);
 	s.startle = read(Param::Startle) >= 0.5f;
-	s.motion = read(Param::Motion);
+	s.motionKind = std::clamp(static_cast<int>(std::lround(read(Param::MotionKind))), 0, static_cast<int>(kMotionKinds) - 1);
+	for (size_t k = 0; k < kMotionKinds; ++k) {
+		s.motionValue[k] = read(kMotionValueParams[k]);
+	}
 	s.motionRate = read(Param::MotionRate);
 	s.roost = read(Param::Roost) >= 0.5f;
 	s.mix = read(Param::Mix);

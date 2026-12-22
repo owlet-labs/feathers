@@ -8137,31 +8137,58 @@ TEST_CASE("Murmuration's window hides Rate while the loop is synced, and lays ou
 		window.resized();
 		CHECK(geometryFindings(window, size.x, size.y) == 0);
 		CHECK(window.widgetForTest(mur::Param::Rate)->isVisible() == (sync == static_cast<int>(mur::Sync::Free)));
-		CHECK(window.widgetForTest(mur::Param::Arp)->isVisible());
-		CHECK(window.widgetForTest(mur::Param::Motion)->isVisible());
+		CHECK(window.widgetForTest(mur::Param::ArpKind)->isVisible());
+		CHECK(window.widgetForTest(mur::Param::MotionKind)->isVisible());
 	}
 }
 
-TEST_CASE("Murmuration's zoned boxes are fenced: a drag runs one zone 0 to 1 and stops at its edge") {
+TEST_CASE("Murmuration's Arp and Motion are mode cells: short names on the face, and the chosen kind's own box") {
 	namespace mur = fx::murmuration;
-	// THE FENCE'S LAW: held inside the zone the drag started in, short of the next zone's start.
-	const double w = 1.0 / 5.0;
-	CHECK(ui::ValueBox::fenced(0.43, 0.7, w) == doctest::Approx(0.6 - w * 1.0e-6)); // past the top: held at it
-	CHECK(ui::ValueBox::fenced(0.43, 0.3, w) == doctest::Approx(0.4));              // below the bottom: held at it
-	CHECK(ui::ValueBox::fenced(0.43, 0.47, w) == 0.47);                             // inside: untouched
-	CHECK(ui::ValueBox::fenced(0.43, 9.0, 0.0) == 9.0);                             // no fence: untouched
-	// AND THE WINDOW'S ARP AND MOTION BOXES ARE FENCED, one zone per full drag.
 	Fixture f;
 	const DeviceInstanceId id = f.add(mur::kTraits.tag);
 	REQUIRE(id != kNoInstance);
+	f.bridge.setField(id, static_cast<size_t>(mur::Param::MotionKind), static_cast<float>(mur::MotionKind::Flutter));
+	f.bridge.setField(id, static_cast<size_t>(mur::Param::ArpKind), static_cast<float>(mur::ArpKind::Minor));
+	f.bridge.drain();
 	ui::WidgetRegistry registry;
 	ui::MurmurationExpanded window(f.bridge, registry, id);
-	for (const mur::Param p : { mur::Param::Arp, mur::Param::Motion }) {
-		CAPTURE(static_cast<int>(p));
-		auto* cell = dynamic_cast<ui::ZoneCoordCell*>(window.widgetForTest(p));
+	window.setBounds(0, 0, window.minimumSize().x, window.minimumSize().y);
+	(void)window.updateContent();
+	struct Expect {
+		mur::Param mode;
+		mur::Param shown;
+		std::span<const char* const> names;
+		std::span<const char* const> faces;
+		std::span<const mur::Param> followers;
+	};
+	for (const Expect& x : { Expect { mur::Param::ArpKind, mur::Param::ArpMinor, mur::kArpKindNames, mur::kArpKindFaceNames,
+	                                  mur::kArpValueParams },
+	                         Expect { mur::Param::MotionKind, mur::Param::Flutter, mur::kMotionKindNames,
+	                                  mur::kMotionKindFaceNames, mur::kMotionValueParams } }) {
+		CAPTURE(static_cast<int>(x.mode));
+		auto* cell = dynamic_cast<ui::ModeValueCell*>(window.widgetForTest(x.mode));
 		REQUIRE(cell != nullptr);
-		const double zones = static_cast<double>(p == mur::Param::Arp ? mur::kArpZones : mur::kMotionZones);
-		CHECK(cell->box().dragFenceForTest() == doctest::Approx(1.0 / zones));
-		CHECK(cell->box().dragSpanForTest() == doctest::Approx(1.0 / zones));
+		// THE FACE PRINTS THE SHORT NAME; THE MENU KEEPS THE FULL ONE (the Eroder's Type menu).
+		for (size_t i = 0; i < x.names.size(); ++i) {
+			CHECK(cell->select().faceOf(i) == x.faces[i]);
+			CHECK(cell->select().captionOf(i) == x.names[i]);
+		}
+		// EVERY KIND HAS ITS OWN BOX, AND ONLY THE CHOSEN KIND'S IS SHOWN.
+		CHECK(cell->followerParams().size() == x.followers.size());
+		CHECK(cell->activeParam() == static_cast<long>(x.shown));
+		for (const mur::Param p : x.followers) {
+			ui::ValueBox* box = cell->boxFor(static_cast<size_t>(p));
+			REQUIRE(box != nullptr);
+			CHECK(box->isVisible() == (p == x.shown));
+		}
 	}
+	// SWITCHING KIND SHOWS THAT KIND'S BOX, its value its own.
+	f.bridge.setField(id, static_cast<size_t>(mur::Param::Glint), 7.5f);
+	f.bridge.setField(id, static_cast<size_t>(mur::Param::MotionKind), static_cast<float>(mur::MotionKind::Glint));
+	f.bridge.drain();
+	(void)window.updateContent();
+	auto* motion = dynamic_cast<ui::ModeValueCell*>(window.widgetForTest(mur::Param::MotionKind));
+	REQUIRE(motion != nullptr);
+	CHECK(motion->activeParam() == static_cast<long>(mur::Param::Glint));
+	CHECK(motion->boxFor(static_cast<size_t>(mur::Param::Glint))->control().value() == doctest::Approx(7.5));
 }

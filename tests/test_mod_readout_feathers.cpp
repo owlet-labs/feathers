@@ -659,3 +659,155 @@ TEST_CASE("scenes undo: a strip-style row edit (an LFO shape, an MSEG, a bend) i
 	(void)fine;
 	(void)history;
 }
+
+// ---------------------------------------------------------------------------------------------
+// SCENES, REACH BY SWEEP AND THE STRIP REFUSAL.
+// ---------------------------------------------------------------------------------------------
+
+#include "mod/lfo/lfo_types.h"
+#include "plugin/device_registry.h"
+
+TEST_CASE("scenes reach: the strip refuses every write, an LFO in it included, and an edit there writes the base even with two sounds live") {
+	SceneStand s;
+	BridgeDeviceHost host { s.bridge };
+	s.block();
+	REQUIRE(std::popcount(s.bridge.soundWeights().live) >= 2);
+	s.bridge.setSoundEditTarget(1);
+	const size_t slot = s.bridge.addRackDevice(mod::lfo::kTraits.tag);
+	REQUIRE(slot != kNoPosition);
+	const DeviceInstanceId lfo = s.bridge.rackDeviceAt(slot);
+	REQUIRE(lfo != kNoInstance);
+	s.sync();
+	s.blocks(3);
+	const rack::RackEngine& engine = s.synth.laneForTest().engineForTest();
+	REQUIRE(engine.slotOf(lfo) != rack::RackEngine::kNoSlot);
+	CHECK_FALSE(engine.sceneReaches(engine.slotOf(lfo)));
+	size_t control = 0;
+	size_t modulatable = 0;
+	for (const device::ParamDesc& p : mod::lfo::kDescriptor.params) {
+		if (p.modulatable && !p.stepped) {
+			modulatable++;
+			CHECK_FALSE(s.synth.sceneOwner().setOffset(lfo, p.key, 1, 0.1f));
+			CHECK_FALSE(s.synth.sceneOwner().setFlag(lfo, p.key, rack::SceneFlag::PerSound));
+			CHECK_FALSE(host.sceneControlOf(lfo, control).capable);
+			const float before = host.baseFieldAt(lfo, control);
+			const double mid = 0.5 * (p.min + p.max);
+			host.setField(lfo, control, static_cast<float>(mid));
+			CHECK(host.baseFieldAt(lfo, control) == static_cast<float>(mid)); // the BASE took it
+			CHECK(host.fieldAt(lfo, control) == static_cast<float>(mid));
+			CHECK_FALSE(s.bridge.fxBodies().scenes().has(lfo, p.key));
+			(void)before;
+		}
+		++control;
+	}
+	CHECK(modulatable > 3); // the sweep saw the device's destinations
+}
+
+TEST_CASE("scenes reach, by sweep: in reach every destination takes an offset that reads back and moves the engine's value by the restated amount, every non-destination is refused; out of reach every write is refused, for every registered device") {
+	namespace fsrc = feathers::fx::fmsource;
+	SceneStand s;
+	s.block();
+	s.params.setBase(static_cast<clap_id>(ParamId::Path), 1.0);
+	s.blocks(60);
+	REQUIRE(s.synth.soundWeights().at(1) > 0.99);
+	const rack::RackEngine& rootEngine = s.synth.laneForTest().engineForTest();
+	rack::SceneOwner& owner = s.lane->sceneOwner();
+	size_t inReach = 0, destinations = 0, refusedNon = 0, outOfReach = 0, stripTried = 0;
+	for (const device::Descriptor& d : feathers::kDevices) {
+		// IN REACH: inside the FM Rack's lane (where the lane takes the device).
+		const DeviceInstanceId id = s.lane->addDevice(d.traits.tag);
+		if (id == kNoInstance) {
+			continue;
+		}
+		s.lane->drain();
+		s.blocks(2);
+		if (s.lane->descriptorOf(id) == nullptr) {
+			continue;
+		}
+		++inReach;
+		std::vector<std::pair<size_t, double>> expected; // control, restated value
+		for (size_t c = 0; c < d.params.size(); ++c) {
+			const device::ParamDesc& p = d.params[c];
+			if (p.key == nullptr) {
+				continue;
+			}
+			const bool exempt = device::sameTag(d.traits.tag, "plugin"); // the hosted Plugin's rows are never per sound
+			const bool byDefault = p.modulatable && p.unit != device::Unit::Choice && !exempt;
+			const float off = 0.1f;
+			const bool took = owner.setOffset(id, p.key, 1, off);
+			if (exempt) {
+				CHECK_FALSE(took);
+				continue;
+			}
+			if (!p.modulatable) {
+				CHECK_FALSE(took); // a non-destination is refused
+				++refusedNon;
+				continue;
+			}
+			if (!byDefault) {
+				CHECK_FALSE(took); // a switch or Choice is shared until opted in
+				continue;
+			}
+			CAPTURE(std::string(d.traits.tag));
+			CAPTURE(std::string(p.key));
+			REQUIRE(took);
+			CHECK(s.lane->sceneTable().offsetOf(id, p.key, 1) == off); // reads back by value
+			++destinations;
+			const double base = s.lane->baseFieldAt(id, c);
+			double want = base + static_cast<double>(off) * device::routeSpanOf(p);
+			if (p.stepped) {
+				want = std::round(want);
+			}
+			if (!p.offsetsMayLeaveRange) {
+				want = std::clamp(want, p.min, p.max);
+			}
+			expected.emplace_back(c, want);
+		}
+		s.blocks(4);
+		for (const auto& [c, want] : expected) {
+			const device::ParamDesc& p = d.params[c];
+			CAPTURE(std::string(d.traits.tag));
+			CAPTURE(std::string(p.key));
+			const double tol = 1e-3 * std::max(1.0, device::routeSpanOf(p));
+			CHECK(static_cast<double>(s.lane->modulatedFieldAt(id, c)) == doctest::Approx(want).epsilon(1e-3).scale(tol));
+		}
+		// AND THE SAME DEVICE OUT OF REACH, in the post-fx lane and in the strip: every write refused.
+		const size_t fxPos = s.bridge.addFxDevice(d.traits.tag);
+		if (fxPos != kNoPosition) {
+			s.sync();
+			const DeviceInstanceId fxId = s.bridge.fxDeviceAt(fxPos);
+			for (const device::ParamDesc& p : d.params) {
+				if (p.key != nullptr) {
+					CHECK_FALSE(s.synth.sceneOwner().setOffset(fxId, p.key, 1, 0.1f));
+					CHECK_FALSE(s.synth.sceneOwner().setFlag(fxId, p.key, rack::SceneFlag::PerSound));
+					++outOfReach;
+				}
+			}
+			s.bridge.removeFxDevice(fxPos);
+			s.sync();
+		}
+		const size_t stripPos = s.bridge.addRackDevice(d.traits.tag);
+		if (stripPos != kNoPosition) {
+			s.sync();
+			const DeviceInstanceId stripId = s.bridge.rackDeviceAt(stripPos);
+			for (const device::ParamDesc& p : d.params) {
+				if (p.key != nullptr) {
+					CHECK_FALSE(s.synth.sceneOwner().setOffset(stripId, p.key, 1, 0.1f));
+					++stripTried;
+				}
+			}
+			s.bridge.removeRackDevice(stripPos);
+			s.sync();
+		}
+		s.lane->removeDevice(id);
+		s.lane->drain();
+	}
+	(void)rootEngine;
+	(void)fsrc::kTraits;
+	// THE SWEEP SAW WHAT IT CLAIMS: many devices, many destinations, non-destinations, and both out-of-reach roads.
+	CHECK(inReach > 20);
+	CHECK(destinations > 100);
+	CHECK(refusedNon > 20);
+	CHECK(outOfReach > 100);
+	CHECK(stripTried > 20);
+}

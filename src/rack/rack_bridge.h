@@ -418,7 +418,11 @@ public:
 	void setFieldAs(DeviceInstanceId device, size_t control, float value, std::optional<uint32_t> sound) override;
 	[[nodiscard]] SceneGesture beginSceneGesture(DeviceInstanceId device, size_t control) override {
 		if (soundEdit_ == nullptr || (boundMacros_.write != nullptr && isBoundMacroKnob(device, control))) {
-			return {}; // a macro's bound knob writes the macro: the base road, whatever sounds are held
+			// A macro's bound knob writes the macro (the base road, whatever sounds are held), and a lane with no gate has no sound to name: said, not silent.
+			if (const device::Descriptor* d = record_.descriptorOf(device); d != nullptr && control < d->params.size() && d->params[control].key != nullptr) {
+				scenes_.sayGesture(sceneSkippedLogLine(d->traits.tag != nullptr ? d->traits.tag : "?", d->params[control].key, soundEdit_ == nullptr ? "no-gate" : "macro-bound"));
+			}
+			return {};
 		}
 		const SceneGestureBegin b = ::feathers::rack::beginSceneGesture(sceneSite(), record_.descriptorOf(device), device, control);
 		return SceneGesture { b.sound, b.recordsBase };

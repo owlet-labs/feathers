@@ -112,6 +112,13 @@ void Knob::buildMouse() {
 		if (control_ == nullptr || (!usable() && !mappable(e.isAltDown()))) {
 			return;
 		}
+		// **A PRESS THAT FINDS A GESTURE STILL OPEN ENDS IT FIRST** (a mouse-up that never arrived): the stale gesture gets its end, and its log line, and the press
+		// begins a fresh one, so the new latch reads the selection and the recording flag of THIS press rather than keeping the old one's.
+		if (gestureOpen_) {
+			control_->endGesture();
+			gestureOpen_ = false;
+			dragging_ = false;
+		}
 		// A PRESS ON THE KNOB WHILE ITS FIELD IS OPEN is the house's click-elsewhere: the field gives the
 		// value back (`ui/type_in.h`), and the press goes on to be whatever it is.
 		const bool closedField = typeIn_.closeIfOpen();

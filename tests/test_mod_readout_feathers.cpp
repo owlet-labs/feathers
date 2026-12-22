@@ -1372,6 +1372,48 @@ TEST_CASE("scenes log: a scene-begin line at a gesture's begin says what was dec
 	knob.endGesture();
 }
 
+TEST_CASE("scenes gesture: a press that finds a gesture still open (a mouse-up that never arrived) ends it with its line and begins a fresh one that reads the selection of THIS press, so a second drag writes the newly selected sound's offset and leaves the first sound's where it was") {
+	namespace fsrc = feathers::fx::fmsource;
+	SceneStand s;
+	const size_t level = fmSourceKey("fmsrc_level");
+	std::vector<std::string> lines;
+	rack::setSceneLog(&s.bridge, [&](const std::string& line) {
+		if (line.rfind("scene-edit", 0) == 0) {
+			lines.push_back(line);
+		}
+	});
+	struct Unset {
+		const void* host;
+		~Unset() { rack::setSceneLog(host, {}); }
+	} unset { &s.bridge };
+	ui::DeviceControl ctl(*s.lane, s.source, fsrc::kDescriptor, level);
+	ui::Knob knob(ctl, "Level", nullptr);
+	knob.setBounds(0.0f, 0.0f, 80.0f, ui::Knob::kDiameter + 30.0f);
+	s.params.setBase(static_cast<clap_id>(ParamId::Path), 0.0);
+	s.blocks(40);
+	REQUIRE(std::popcount(s.bridge.soundWeights().held) >= 2);
+	const float cx = 40.0f, cy = ui::Knob::kDiameter * 0.5f;
+	const auto offsetOf = [&](size_t sound) { return s.lane->sceneTable().offsetOf(s.source, "fmsrc_level", sound); };
+	s.bridge.setSoundEditTarget(1);
+	knob.processMouseDown(at(cx, cy));
+	knob.processMouseDrag(at(cx, cy + 28.0f)); // down 0.2: B's value 0.8, offset -0.2
+	// (the mouse-up never arrives; the selection moves to A)
+	REQUIRE(lines.empty());
+	const float offsetB = offsetOf(1);
+	CHECK(offsetB == doctest::Approx(-0.2f).epsilon(1e-5));
+	s.bridge.setSoundEditTarget(0);
+	knob.processMouseDown(at(cx, cy)); // THE SECOND PRESS: the stale gesture ends here, with its line
+	REQUIRE(lines.size() == 1);
+	CHECK(lines[0].find("sound=2 ") != std::string::npos);
+	CHECK(lines[0].find("to=offset why=ok") != std::string::npos);
+	knob.processMouseDrag(at(cx, cy + 56.0f)); // down 0.4 from A's value (1.0): A's offset -0.4
+	knob.processMouseUp(at(cx, cy + 56.0f));
+	REQUIRE(lines.size() == 2);
+	CHECK(lines[1].find("sound=1 ") != std::string::npos);
+	CHECK(offsetOf(0) == doctest::Approx(-0.4f).epsilon(1e-5)); // the selected sound's
+	CHECK(offsetOf(1) == offsetB); // and B's stayed where the first gesture left it
+}
+
 TEST_CASE("scenes gesture: with one sound held a drag writes the base and its line says why; a solo of two held sounds does not; a one-shot write needs no gesture") {
 	namespace fsrc = feathers::fx::fmsource;
 	SceneStand s;

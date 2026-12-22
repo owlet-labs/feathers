@@ -186,6 +186,12 @@ struct SceneControlState {
 	       + " winner=" + std::to_string(latch.winner + 1) + " weight=" + weight + " pinned=" + (latch.pinned ? "1" : "0") + " writes=" + std::to_string(latch.writes);
 }
 
+/// **A GESTURE'S BEGIN THAT DECIDED NOTHING** (pure): `scene-begin-skipped device=<tag> control=<key> why=<owner-unbound|no-gate|macro-bound>`. No latch is opened, so no
+/// end line follows; the write goes the base road as it always did.
+[[nodiscard]] inline std::string sceneSkippedLogLine(std::string_view deviceName, std::string_view key, std::string_view why) {
+	return "scene-begin-skipped device=" + std::string(deviceName) + " control=" + std::string(key) + " why=" + std::string(why);
+}
+
 /// What `beginSceneGesture` decided: the sound a per-sound gesture's writes go to (the undo record's), and whether the gesture is a recorded one (the base, so the
 /// caller records the BASE before and after, not what the knob shows).
 struct SceneGestureBegin {
@@ -196,7 +202,11 @@ struct SceneGestureBegin {
 /// **A GESTURE BEGINS: DECIDE WHERE ITS WRITES GO, ONCE.** Per sound (the named sound's offset), recorded (the base, the selected sound shown), or the base.
 /// `Latch::why` says why a write is not per sound. A `scene-begin` line says what was decided.
 [[nodiscard]] inline SceneGestureBegin beginSceneGesture(const SceneEditSite& site, const device::Descriptor* desc, DeviceInstanceId device, size_t control) {
-	if (site.owner == nullptr || desc == nullptr || control >= desc->params.size() || desc->params[control].key == nullptr || !site.owner->bound()) {
+	if (site.owner == nullptr || desc == nullptr || control >= desc->params.size() || desc->params[control].key == nullptr) {
+		return {};
+	}
+	if (!site.owner->bound()) {
+		site.owner->sayGesture(sceneSkippedLogLine(desc->traits.tag != nullptr ? desc->traits.tag : "?", desc->params[control].key, "owner-unbound"));
 		return {};
 	}
 	const char* key = desc->params[control].key;

@@ -109,6 +109,12 @@ struct SceneControlState {
 	return offset == 0.0 ? value : static_cast<float>(static_cast<double>(value) - offset);
 }
 
+/// WHETHER AN EDIT OF THIS CONTROL CAN BE HEARD: true unless it goes to a sound the host judges inaudible (off, or at no weight). A hint only.
+[[nodiscard]] inline bool editSoundAudible(const SceneEditSite& site, const device::Descriptor* desc, DeviceInstanceId device, size_t control) {
+	const std::optional<device::SoundEdit> sound = editedSound(site);
+	return !sound.has_value() || !sceneStateOf(site, desc, device, control).perSound || sound->audible;
+}
+
 /// WRITE `value` AS SOUND `sound`'S OFFSET, whatever sound is named now and however many are live (an undo's write). False for a control the writer
 /// no longer takes per sound.
 [[nodiscard]] inline bool writeSceneOffset(const SceneEditSite& site, const device::Descriptor* desc, DeviceInstanceId device, size_t control,

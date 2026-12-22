@@ -166,6 +166,9 @@ public:
 	[[nodiscard]] std::optional<uint32_t> editSoundOf(DeviceInstanceId device, size_t control) const override {
 		return rack::editSoundFor(bridge_.sceneSite(), bridge_.descriptorOf(device), device, control);
 	}
+	[[nodiscard]] bool editSoundAudible(DeviceInstanceId device, size_t control) const override {
+		return rack::editSoundAudible(bridge_.sceneSite(), bridge_.descriptorOf(device), device, control);
+	}
 	void releaseField(DeviceInstanceId device, size_t control, float value) override {
 		if (const device::Descriptor* desc = bridge_.descriptorOf(device);
 		    desc != nullptr && desc->traits.extraState > 0 && control >= desc->params.size()) {

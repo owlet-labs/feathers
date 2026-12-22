@@ -41,7 +41,11 @@
 #include "plugin/device_preset.h"
 #include "plugin/editor_prefs.h"
 #include "plugin/ui/card_factory.h"
+#include "plugin/ui/device_control.h"
+#include "plugin/ui/knob.h"
 #include "plugin/ui/knob_list.h"
+#include "plugin/ui/mod_route_menu.h"
+#include "plugin/ui/per_sound_mark.h"
 #include "plugin/ui/edit_history.h"
 #include "plugin/ui/plugin_card.h"
 #include "plugin/ui/theme.h"
@@ -12019,6 +12023,17 @@ TEST_CASE("scenes: a hosted plugin inside the FM Rack's lane is shared by every 
 	// A SOUND IS NAMED, TWO ARE LIVE: a row edit goes to the BASE, because the Plugin's rows are never per sound.
 	bridge.setSoundEditTarget(1);
 	CHECK_FALSE(lane->sceneControlOf(plug, kBank0).capable);
+	// NO AFFORDANCE ON THE PLUGIN'S CONTROLS: no per-sound menu entry, no dot, whatever face draws the row.
+	ui::DeviceControl row(*lane, plug, fx::plugin::kDescriptor, kBank0);
+	CHECK_FALSE(ui::controlEditsSound(row));
+	bool offered = false;
+	for (const ui::ControlMenuRow& entry : ui::hostMenuRows(row)) {
+		offered = offered || entry.id == ui::kControlMenuPerSound;
+	}
+	CHECK_FALSE(offered);
+	ui::Knob rowKnob(row, "Row", nullptr);
+	CHECK_FALSE(rowKnob.modLookFor(row).perSoundMark);
+	CHECK_FALSE(row.inaudibleHint());
 	CHECK_FALSE(lane->sceneOwner().setOffset(plug, fx::plugin::kDescriptor.params[kBank0].key, 1, 0.1f));
 	lane->setField(plug, kBank0, 0.7f);
 	CHECK(lane->baseFieldAt(plug, kBank0) == 0.7f);

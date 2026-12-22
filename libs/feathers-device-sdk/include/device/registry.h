@@ -349,6 +349,10 @@ using AssignWriter = std::function<void(float amount)>;
 struct SoundEdit {
 	uint32_t sound = 0;
 	uint32_t liveCount = 0;
+	/// Whether the host judges the named sound can be heard now (switched on and carrying weight). A reader only SHOWS A HINT from it: it never gates, delays or
+	/// redirects a write on it. A snapshot taken on the message thread at the time of the ask, possibly a block or a tick stale: a reader must not cache it
+	/// across edits.
+	bool audible = true;
 };
 
 struct OuterGate {

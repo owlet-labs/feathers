@@ -1026,3 +1026,26 @@ TEST_CASE("scenes: a deleted sound's column is cleared, an undo brings it back, 
 	f.settle();
 	CHECK(sceneOffsetOf(f, 1) == -0.2f);
 }
+
+TEST_CASE("scenes: a NEW sound (the add row) starts as a copy of the selected sound's offsets, whichever sound that is, and one undo takes it away") {
+	StackFixture f;
+	REQUIRE(f.stack.newSoundTarget().has_value());
+	REQUIRE(*f.stack.newSoundTarget() == 2);
+	f.bridge.fxBodies().scenes().setOffset(kSceneDevice, "x", 0, 0.3f);  // sound A
+	f.bridge.fxBodies().scenes().setOffset(kSceneDevice, "x", 1, -0.2f); // sound B
+	f.selection.select(1);
+	f.stack.newSound();
+	f.settle();
+	CHECK(sceneOffsetOf(f, 2) == -0.2f); // the selected sound was B
+	CHECK(sceneOffsetOf(f, 0) == 0.3f);  // the others are as they were
+	CHECK(sceneOffsetOf(f, 1) == -0.2f);
+	REQUIRE(f.history.canUndo());
+	f.history.undo();
+	f.settle();
+	CHECK(sceneOffsetOf(f, 2) == 0.0f);
+	// WITH A SELECTED, THE NEXT ONE COPIES A.
+	f.selection.select(0);
+	f.stack.newSound();
+	f.settle();
+	CHECK(sceneOffsetOf(f, 2) == 0.3f);
+}

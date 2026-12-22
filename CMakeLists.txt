@@ -736,6 +736,8 @@ add_library(feathers-ui STATIC
 	src/plugin/ui/drum_device_likes.cpp
 	src/plugin/ui/drum_device_card.cpp
 	src/plugin/ui/drum_device_expanded.cpp
+	src/plugin/ui/terrain_cluster.cpp
+	src/plugin/ui/master_strip.cpp
 	src/plugin/ui/sound_identity.cpp
 	src/plugin/ui/sound_stack.cpp
 	src/plugin/ui/source_grid.cpp

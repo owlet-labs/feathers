@@ -29,7 +29,11 @@
 #include "plugin/ui/drum_pitch_readout.h"
 #include "plugin/ui/expanded_overlay.h"
 #include "plugin/ui/fader_pill.h"
+#include "plugin/ui/knob.h"
+#include "plugin/ui/master_strip.h"
+#include "plugin/ui/section_heading.h"
 #include "plugin/ui/switch_chip.h"
+#include "plugin/ui/terrain_cluster.h"
 #include "plugin/ui/value_box.h"
 
 #include <array>
@@ -37,9 +41,10 @@
 #include <string>
 #include <vector>
 
-// THE DRUM DEVICE'S WINDOW: the hit picture with its handles, the strike controls, the terrain (the explore pad over Travel X and Y, which are
-// unbounded, with Zone, Offset, Gamma and Rotate beside it), the Terrain Pitch mode and the settled-pitch readout, the seven scalers, and every
-// control of the Kind. A control the Kind does not read is hidden, not greyed. Every control of the device is here, bound by index.
+// THE DRUM DEVICE'S WINDOW, top to bottom: the selectors; the hit picture with a few handles; the strike row; the terrain cluster (the explore pad
+// over Travel X and Y, which are unbounded) beside its traits, the Terrain Pitch mode, the settled-pitch readout and the velocity depths; the
+// Kind's own group beside Drive; the master strip. A control the Kind does not read is hidden, not greyed. Every control of the device is here,
+// bound by index.
 
 namespace feathers::ui {
 
@@ -58,11 +63,11 @@ public:
 	void modulationBound(ModState* mod, EditHistory* history) override;
 
 	static constexpr float kWidth = 640.0f;
-	static constexpr float kMinimumHeight = 740.0f;
+	/// What the editor guarantees a window: its 700 less the panel's title strip and padding. The window is clamped, never scrolled.
+	static constexpr float kMinimumHeight = 648.0f;
 	static constexpr float kPad = 12.0f;
-	static constexpr float kPictureHeight = 210.0f;
-	static constexpr float kTerrainWidth = 260.0f; ///< wide enough for the zoom box (left) and Rotate (right) inside it
-	static constexpr float kTerrainHeight = 170.0f;
+	static constexpr float kPictureY = 36.0f;
+	static constexpr float kPictureHeight = 143.0f;
 
 	/// For the cases.
 	[[nodiscard]] DrumDeviceModel& modelForTest() { return model_; }
@@ -75,9 +80,22 @@ public:
 	[[nodiscard]] DrumLikeBar& likesForTest() const { return *likes_; }
 	[[nodiscard]] PitchReadout& readoutForTest() const { return *readout_; }
 	[[nodiscard]] TrigPad* trigPadForTest() const { return trigPad_.get(); }
+	/// The window's own headings, as the rectangles their names are drawn in (the cluster's and the strip's apart).
+	[[nodiscard]] std::vector<visage::Bounds> headingBoundsForTest() const {
+		std::vector<visage::Bounds> out;
+		for (const Heading& h : headings_) {
+			out.push_back({ h.x, h.y, h.width, kSectionHeadingHeight });
+		}
+		return out;
+	}
+	[[nodiscard]] TerrainCluster& clusterForTest() const { return *cluster_; }
+	[[nodiscard]] MasterStrip& masterForTest() const { return *master_; }
 
 private:
-	enum class Kind : uint8_t { Box, Segmented, Pill, Zone, Chip };
+	struct Heading {
+		const char* title;
+		float x, y, width;
+	};
 	void layOut();
 	void follow();
 
@@ -86,6 +104,9 @@ private:
 	std::array<std::unique_ptr<visage::Frame>, static_cast<size_t>(dd::Param::kCount)> widgets_ {};
 	std::unique_ptr<DrumDevicePad> pad_;
 	std::unique_ptr<DrumLikeBar> likes_;
+	std::unique_ptr<TerrainCluster> cluster_; ///< after what it holds, so it goes first
+	std::unique_ptr<MasterStrip> master_;
+	std::vector<Heading> headings_;
 	std::unique_ptr<SettledPitchControl> settledControl_;
 	std::unique_ptr<PitchReadout> readout_;
 	std::unique_ptr<TrigPad> trigPad_;
@@ -97,7 +118,6 @@ private:
 	std::unique_ptr<SegmentedControl> triggerDrone_;
 	int shownKeys_ = 0;
 	bool shownSettled_ = false;
-	float contentBottom_ = 0.0f;
 };
 
 } // namespace feathers::ui

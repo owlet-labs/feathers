@@ -24,6 +24,7 @@
 #include "plugin/ui/value_announce.h"
 
 #include <functional>
+#include <optional>
 #include <string>
 #include <visage/ui.h>
 
@@ -124,11 +125,20 @@ public:
 	/// **THE CONTROLS' PANEL STATE CHANGED**: re-subscribe now, off the old state's watcher list (backlog PM).
 	void modulationChanged() { refreshWatch(); }
 
+	/// **A TRAIT OVER A VALUE IT BENDS**: the amount is read through the house law `fieldWithOverride(terrain, amount)`, so the fill is the
+	/// RESULT, a mark stands at the terrain's own value and the strip between them is the bend. The caption sits at the left. The gesture,
+	/// the routes and the stored amount are the pill's own; only what is drawn is mapped. No value (the default): a plain pill.
+	void setTerrain(std::optional<float> terrain);
+	[[nodiscard]] std::optional<float> terrain() const noexcept { return terrain_; }
+	/// Where a normalised amount is drawn: itself on a plain pill, the bent result on a trait.
+	[[nodiscard]] float shownAt(double normalized) const;
+
 	/// The amount drags in whole units (Shift keeps the fine, unrounded gearing): a Tune pill's semitones.
 	void setWholeSteps(bool whole) noexcept { wholeSteps_ = whole; }
 
 private:
 	bool wholeSteps_ = false;
+	std::optional<float> terrain_;
 	enum class Target { None, Amount, Power };
 
 	[[nodiscard]] bool powered() const;

@@ -127,14 +127,16 @@ feathers::drum::Controls controlsOf(const Settings& s) {
 	return c;
 }
 
-feathers::drum::Fields fieldsOf(const Settings& s) {
+feathers::drum::Fields rawFieldsOf(const Settings& s) {
 	// THE HOME, as `sliceHome` states it, and the plane Rotate turns, with no banked residue: this device has none.
 	const double home = sliceHome(static_cast<uint16_t>(s.index(Param::Zone)), s.at(Param::ZoneOffset),
 	                              static_cast<double>(s.at(Param::Gamma)));
 	const PartialBasis frame = sliceFrameFor<kPartialTriangles>(static_cast<double>(s.at(Param::Rotate)), home,
 	                                                            SliceResidue<kPartialTriangles> {});
-	const feathers::drum::Fields raw = readDrumFields(frame, home, static_cast<double>(s.at(Param::TravelX)),
-	                                                  static_cast<double>(s.at(Param::TravelY)));
+	return readDrumFields(frame, home, static_cast<double>(s.at(Param::TravelX)), static_cast<double>(s.at(Param::TravelY)));
+}
+
+feathers::drum::Fields fieldsOf(const Settings& s) {
 	DrumBias bias;
 	bias.pitch = s.at(Param::FieldPitch);
 	bias.length = s.at(Param::FieldLength);
@@ -143,7 +145,7 @@ feathers::drum::Fields fieldsOf(const Settings& s) {
 	bias.noise = s.at(Param::FieldNoise);
 	bias.snap = s.at(Param::FieldSnap);
 	bias.metal = s.at(Param::FieldMetal);
-	return drumFieldsWithOverrides(raw, bias);
+	return drumFieldsWithOverrides(rawFieldsOf(s), bias);
 }
 
 double baseHzOf(Kind kind, const Settings& s, double movedSemitones) noexcept {

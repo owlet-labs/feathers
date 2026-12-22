@@ -593,14 +593,20 @@ TEST_CASE("drum device: the picture's handles write their own controls by value,
 	DrumUi u;
 	using H = ui::HitPicture::Handle;
 	ui::HitPicture& pic = u.win->pictureForTest();
-	// A KICK: Tune, Decay, Level, Sweep Time, Drive, and the kick's shape are on the plot; a snare's are not.
-	for (const H h : { H::Tune, H::Decay, H::Level, H::SweepTime, H::Drive, H::Hold, H::Dip, H::ClickSweep, H::StartPhase }) {
-		CAPTURE(static_cast<int>(h));
-		CHECK(pic.handleShown(h));
-	}
-	for (const H h : { H::WireDecay, H::ClickDecay, H::BellStart, H::BellEnd, H::Bell2, H::Spread, H::ClapBand }) {
-		CHECK_FALSE(pic.handleShown(h));
-	}
+	// THE WINDOW CARRIES FEW: a Kick's are Tune, Sweep, Decay, Level and Click; a Snare adds its wires, click and bell; a Clap its spread and band.
+	const auto exactly = [&](feathers::drum::Kind kind, std::initializer_list<H> want) {
+		u.set(ddv::Param::Kind, static_cast<double>(kind));
+		for (size_t i = 0; i < ui::HitPicture::kHandleCount; ++i) {
+			const auto h = static_cast<H>(i);
+			CAPTURE(static_cast<int>(kind));
+			CAPTURE(i);
+			CHECK(pic.handleShown(h) == (std::find(want.begin(), want.end(), h) != want.end()));
+		}
+	};
+	exactly(feathers::drum::Kind::Kick, { H::Tune, H::SweepTime, H::Decay, H::Level, H::ClickSweep });
+	exactly(feathers::drum::Kind::Snare, { H::Tune, H::Decay, H::Level, H::WireDecay, H::ClickDecay, H::BellEnd });
+	exactly(feathers::drum::Kind::Clap, { H::Tune, H::Decay, H::Level, H::Spread, H::ClapBand });
+	u.set(ddv::Param::Kind, 0.0);
 	const float tune0 = u.field(ddv::Param::Tune);
 	pic.dragForTest(H::Tune, 0.0f, -17.0f);
 	const float tuned = u.field(ddv::Param::Tune);
@@ -619,14 +625,6 @@ TEST_CASE("drum device: the picture's handles write their own controls by value,
 	const float level0 = u.field(ddv::Param::Level);
 	pic.dragForTest(H::Level, 0.0f, 20.0f);
 	CHECK(u.field(ddv::Param::Level) < level0);
-	// A SNARE'S: its wires, click and bells are the plot's, a kick's shape is gone.
-	u.set(ddv::Param::Kind, static_cast<double>(feathers::drum::Kind::Snare));
-	for (const H h : { H::WireDecay, H::ClickDecay, H::BellStart, H::BellEnd, H::Bell2 }) {
-		CHECK(pic.handleShown(h));
-	}
-	for (const H h : { H::Hold, H::Dip, H::ClickSweep, H::StartPhase, H::SweepTime }) {
-		CHECK_FALSE(pic.handleShown(h));
-	}
 }
 TEST_CASE("drum device window: a control the Kind does not read is hidden, one it reads is drawn, for every Kind") {
 	DrumUi u;
@@ -841,6 +839,9 @@ TEST_CASE("drum device window: every widget is bound to its control by index, an
 		}
 		else if (auto* chip = dynamic_cast<ui::SwitchChip*>(w)) {
 			bound = &chip->control();
+		}
+		else if (auto* knob = dynamic_cast<ui::Knob*>(w)) {
+			bound = knob->control();
 		}
 		REQUIRE(bound != nullptr);
 		CAPTURE(ddv::kParamDescs[i].name);

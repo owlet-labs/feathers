@@ -294,6 +294,12 @@ struct OuterSources {
 	static constexpr size_t kNoSceneWeights = static_cast<size_t>(-1);
 	size_t sceneWeights = kNoSceneWeights;
 	size_t sceneWeightCount = 0;
+	/// **WHERE THE HOST'S ONE STEPPED WINNER IS**: the index of the core cell (read through `cell`, spelled the host's way) that holds the sound a
+	/// stepped per-sound control follows. The cell holds the winning sound's slot as a float, 0 to `sceneWeightCount` - 1 (any value outside that range means no
+	/// sound is live). THE HOST DECIDES IT ONCE (the strongest weight, ties to the lower slot, with a dead band so a sound is not swapped for a
+	/// near equal one) so every engine inside agrees; a reader never picks for itself. A null cell, or this field left `kNoSceneWeights`, means a
+	/// stepped control plays its base. A host that itself reads the winner from a further host leaves this unset UNLESS it relays it.
+	size_t sceneWinner = kNoSceneWeights;
 };
 
 /// **THE HOST OUTSIDE, FOR THE GATE INSIDE** — rack roadmap §7's message-thread half. A chain's inner
@@ -338,6 +344,13 @@ struct AssignState {
 /// pointer with a context pointer, like every other entry here.
 using AssignWriter = std::function<void(float amount)>;
 
+/// **THE SOUND AN EDIT GOES TO, when the host edits per sound** (`OuterGate::soundEdit`): `sound` is its slot and `liveCount` how many sounds
+/// are live. Plain data, copied out: never a pointer to something the host mutates.
+struct SoundEdit {
+	uint32_t sound = 0;
+	uint32_t liveCount = 0;
+};
+
 struct OuterGate {
 	const void* host = nullptr;
 	DeviceInstanceId self = kNoInstance;
@@ -378,6 +391,12 @@ struct OuterGate {
 	/// **WHERE THE UNDO STEP OF A ROUTE MADE FOR A LEAF HELD HERE IS KEPT, or null**: a container's host takes the step of a route its inner host made, into the one history
 	/// the editor has. Returns whether a history took it. Message thread.
 	bool (*assignRecord)(void* assignHost, AssignWriter write, float before, float after) = nullptr;
+	/// **THE SOUND AN EDIT OF A DEVICE HELD HERE GOES TO, or null**: asked on the message thread only. Null, or returning false, means "no per-sound
+	/// editing here": an edit writes the base. A reader that gets a sound still asks the one reach predicate before it writes an offset; the context
+	/// being present is not permission. `soundHost` is the host that answers. A gate hands both on to every container it provisions, as it does
+	/// `perVoiceUnavailable`.
+	const void* soundHost = nullptr;
+	bool (*soundEdit)(const void* soundHost, SoundEdit* out) = nullptr;
 };
 
 //------------------------------------------------------------------------------------//

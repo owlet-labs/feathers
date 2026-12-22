@@ -1512,10 +1512,17 @@ public:
 	/// weights reach it (`sceneReaches`), the key is one of its controls, and the control is a continuous modulation destination.
 	/// Message thread; reads what the drain published.
 	[[nodiscard]] bool sceneAccepts(DeviceInstanceId device, std::string_view key) const noexcept {
-		return sceneControlOf(device, key) != SIZE_MAX;
+		const size_t control = sceneControlOf(device, key);
+		return control != SIZE_MAX && sceneDefaultPerSound(device, control);
 	}
-	/// The control index `key` names on `device` when `sceneAccepts` says yes, else SIZE_MAX. Message thread.
+	/// The control index `key` names on `device` when it is a CAPABLE control (a modulation destination the weights reach: continuous or stepped),
+	/// else SIZE_MAX. Capable is what a flag may be set on; `sceneAccepts` is what takes an offset with no flag said. Message thread.
 	[[nodiscard]] size_t sceneControlOf(DeviceInstanceId device, std::string_view key) const noexcept;
+	/// WHETHER A CONTROL IS PER SOUND UNLESS THE USER SAYS OTHERWISE: continuous controls and stepped NUMBERS are; a switch or a Choice
+	/// (`Unit::Choice`) is shared until it is opted in. Message thread.
+	[[nodiscard]] bool sceneDefaultPerSound(DeviceInstanceId device, size_t control) const noexcept;
+	/// TEST SEAM: the sound a stepped control takes this block (255: none live).
+	[[nodiscard]] uint8_t sceneWinnerForTest() const noexcept { return sceneWinner_.load(std::memory_order_relaxed); }
 	/// **THE ONE REACH PREDICATE: do the sound weights reach the device in slot `slot`?** Every scene write and every install asks it. True when
 	/// the weights are readable here (`setSceneWeightSource`, or a host outside that named them), the device is not the hosted Plugin
 	/// (its parameters are never per sound), and, when `setSceneChain` named a chain, the device sits in that chain (Feathers: the engine lane,
@@ -2009,6 +2016,19 @@ private:
 	void placeScenes() noexcept;
 	/// The eight weight cells, taken at every rebuild of the inputs (a pointer lives to the next one).
 	void refreshSceneCells() noexcept;
+	/// THE WEIGHT CELLS ARE WRITTEN AT EVERY CONTROL TICK (every 64 samples: `Synth::tickEnvelopes` pushes them through `LaneRack::setCoreSources`),
+	/// NOT ONLY AT THE HEAD OF A BLOCK, so this runs at the head of every whole-row resolve and every resolve sees the weights as they stand. It is
+	/// idempotent for unchanged weights, and the root alone keeps the incumbent (the engines inside read its cell), so one extra call changes nothing.
+	/// **THE SOUND A STEPPED CONTROL TAKES** — the strongest live weight, a challenger needing `kSceneStepHysteresis` more than the incumbent to take over,
+	/// ties to the lower slot. One number for the engine (it depends on the weights alone), updated at the head of every whole-row resolve and idempotent
+	/// for unchanged weights. NOT PERSISTED, and deliberately: it is derived from the weights, so a reload recomputes the plain strongest, which is the
+	/// same answer anywhere outside the dead band; inside it the incumbent is history, not state of the patch (nothing the user set or captured).
+	void updateSceneWinner() noexcept;
+	/// **THE ONE STEPPED WINNER**: the engine that holds the weights (the root) keeps the incumbent and serves its winner as a core cell at this index,
+	/// naming it to the engines inside through `OuterSources::sceneWinner`; they read it and never pick for themselves, so an Octave in one FM lane and
+	/// one in another follow the same sound inside the dead band. The index is private to the engine that serves it (the field carries it).
+	static constexpr size_t kSceneWinnerCell = size_t { 1 } << 22;
+	void loadSceneWeights(std::array<float, kSceneCount>& w) const noexcept;
 	/// `slot.resolvedVoice` for `voice` — the collapsed row except where a per-voice source reaches a control.
 	void resolveVoiceInto(Slot& slot, const device::Descriptor& desc, size_t voice);
 	/// **WHETHER A SLOT PUBLISHES FROM ITS VOICE INSTANCES** (backlog NA (b)): an audio device that is also a modulator,
@@ -2505,6 +2525,10 @@ private:
 	bool sceneScoped_ = false;
 	DeviceInstanceId sceneScope_ = kNoInstance;
 	std::array<const float*, kSceneCount> sceneCells_ {};
+	std::atomic<uint8_t> sceneWinner_ { 255 };
+	float sceneWinnerCell_ = 255.0f;               ///< what this engine serves at `kSceneWinnerCell` (the root's incumbent)
+	const float* sceneWinnerSrc_ = nullptr;        ///< the host's, when this engine reads its weights from outside
+	bool sceneAnyStepped_ = false;
 	std::vector<float> macroRaw_;
 	std::array<float, 8> boundMacro_ {}; ///< `setBoundMacro`'s store (a bound Macros 8's knobs, from a host that keeps its macros elsewhere)
 	bool boundMacroOwn_ = false;        ///< `bindHostMacros` reads `boundMacro_` rather than `macroRaw_`

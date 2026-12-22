@@ -16,6 +16,7 @@
  */
 
 #include "plugin/ui/fader_pill.h"
+#include "plugin/ui/per_sound_mark.h"
 
 #include "plugin/ui/mod_route_menu.h"
 #include "plugin/ui/mod_state.h"
@@ -258,6 +259,13 @@ bool FaderPill::captionFits() const {
 }
 
 void FaderPill::draw(visage::Canvas& canvas) {
+	drawFace(canvas);
+	if (controlEditsSound(amount_) || (power_ != nullptr && controlEditsSound(*power_))) {
+		drawPerSoundDot(canvas);
+	}
+}
+
+void FaderPill::drawFace(visage::Canvas& canvas) {
 	refreshWatch();
 	const float w = width();
 	const float h = height();
@@ -400,13 +408,13 @@ ControlFace::ModLook FaderPill::modLookFor(const device::Modulatable& c) const {
 		}
 		const device::Modulatable::Span span = amount_.amountSpan();
 		// THE BORDER (`draw`'s `lit`) and, not armed, the reach bar or the routed-elsewhere dot.
-		return { true, mod.isDestination && mod.armed, !mod.armed && (span.hi > span.lo || mod.amount != 0.0f || mod.routedElsewhere) };
+		return { true, mod.isDestination && mod.armed, !mod.armed && (span.hi > span.lo || mod.amount != 0.0f || mod.routedElsewhere), controlEditsSound(amount_) };
 	}
 	if (power_ != nullptr && &c == power_) {
 		if (!power_->display().isDestination) {
 			return {};
 		}
-		return { true, powerGlyphShown(), powerRingShown() };
+		return { true, powerGlyphShown(), powerRingShown(), controlEditsSound(*power_) };
 	}
 	return {};
 }

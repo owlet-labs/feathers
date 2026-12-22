@@ -49,7 +49,8 @@ class LfoShapeEdit : public EditRecord {
 public:
 	LfoShapeEdit(backplane::DeviceHost& host, DeviceInstanceId id, size_t tab, mod::lfo::Settings before,
 	             mod::lfo::Settings after)
-	    : host_(host), device_(id), tab_(tab), before_(before), after_(after) {}
+	    : host_(host), device_(id), tab_(tab), before_(before), after_(after),
+	      sounds_(host, id, mod::lfo::tabParam(tab, static_cast<mod::lfo::Param>(0)), mod::lfo::Row {}.size()) {}
 
 	void undo() const override { write(before_); }
 	void redo() const override { write(after_); }
@@ -60,7 +61,8 @@ private:
 		const mod::lfo::Row row = mod::lfo::rowOf(settings);
 		backplane::ControlGestureScope gesture(host_, device_); // one host gesture per undo (host slots, T6b)
 		for (size_t i = 0; i < row.size(); ++i) {
-			gesture.setField(mod::lfo::tabParam(tab_, static_cast<mod::lfo::Param>(0)) + i, row[i]);
+			const size_t control = mod::lfo::tabParam(tab_, static_cast<mod::lfo::Param>(0)) + i;
+			gesture.setFieldAs(control, row[i], sounds_.at(control));
 		}
 	}
 
@@ -69,6 +71,7 @@ private:
 	size_t tab_;
 	mod::lfo::Settings before_;
 	mod::lfo::Settings after_;
+	FieldSounds sounds_; // the sound each control of the shape was edited on
 };
 
 constexpr std::array<const char*, LfoCard::kBoxCount> kCaptions { "Base", "Rate", "Sm",  "Amt",

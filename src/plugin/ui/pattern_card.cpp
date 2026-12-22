@@ -116,7 +116,9 @@ public:
 	                 std::vector<float> editsAfter, std::vector<float> locksBefore, std::vector<float> locksAfter, const char* verb)
 	    : host_(&host), id_(id), fields_(std::move(fields)), handBefore_(std::move(handBefore)), handAfter_(std::move(handAfter)),
 	      editsBefore_(std::move(editsBefore)), editsAfter_(std::move(editsAfter)), locksBefore_(std::move(locksBefore)),
-	      locksAfter_(std::move(locksAfter)), verb_(verb) {}
+	      locksAfter_(std::move(locksAfter)), verb_(verb) {
+		stampSounds(host, id, fields_);
+	}
 	void undo() const override { apply(true); }
 	void redo() const override { apply(false); }
 	const char* verb() const override { return verb_; }
@@ -126,7 +128,7 @@ private:
 		{
 			backplane::ControlGestureScope gesture(*host_, id_);
 			for (const DeviceFieldChange& c : fields_) {
-				gesture.setField(c.control, back ? c.before : c.after);
+				gesture.setFieldAs(c.control, back ? c.before : c.after, c.sound);
 			}
 		}
 		(void)host_->setBlock(id_, 1, back ? handBefore_ : handAfter_);

@@ -36,6 +36,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <functional>
 #include <span>
 #include <string>
@@ -148,6 +149,27 @@ public:
 	/// always seen. Only a hand's momentary takes this road — a preset, an undo or a load writes through `setField`. The
 	/// default writes at once, for a host with no engine behind it.
 	virtual void releaseField(DeviceInstanceId device, size_t control, float value) { setField(device, control, value); }
+
+	/// **WHETHER A CONTROL IS PER SOUND HERE** (scenes): `capable` says a "per sound / shared" choice may be offered on it (a modulation destination the
+	/// sound weights reach, not driven by a DAW slot); `perSound` says an edit with two or more live sounds goes to the edited sound's offset. A host
+	/// that edits no sound answers neither, and every edit writes the base.
+	struct SceneControl {
+		bool capable = false;
+		bool perSound = false;
+	};
+	[[nodiscard]] virtual SceneControl sceneControlOf(DeviceInstanceId, size_t) const { return {}; }
+	/// Opt a control in or out of per-sound editing (the flag a switch or a Choice needs to join in). False for a control that is not `capable`.
+	virtual bool setScenePerSound(DeviceInstanceId, size_t, bool) { return false; }
+	/// **THE SOUND AN EDIT OF THIS CONTROL GOES TO NOW**, or none when it writes the base (one live sound, no sound named, or the control is shared).
+	[[nodiscard]] virtual std::optional<uint32_t> editSoundOf(DeviceInstanceId, size_t) const { return std::nullopt; }
+	/// **A WRITE TO A NAMED DESTINATION, for an undo**: `sound` set writes that sound's offset (whichever sound is named now, and even with one live
+	/// sound); unset writes the base (even when a sound is named now). A host that edits no sound writes as `setField` does.
+	virtual void setFieldAs(DeviceInstanceId device, size_t control, float value, std::optional<uint32_t> /*sound*/) { setField(device, control, value); }
+	/// **THE STORED BASE**, whatever sound an edit goes to. `fieldAt` is what a hand sees and edits: the edited sound's value (base + its offset) while an
+	/// edit of a per-sound control would go to a sound, the base otherwise. A host that edits no sound answers the same for both.
+	[[nodiscard]] virtual float baseFieldAt(DeviceInstanceId device, size_t control) const { return fieldAt(device, control); }
+	/// What the control shows: `fieldAt`.
+	[[nodiscard]] virtual float sceneShownAt(DeviceInstanceId device, size_t control) const { return fieldAt(device, control); }
 
 	/// HOW MANY FIELDS THAT DEVICE'S ROW ACTUALLY CARRIES.
 	///
@@ -883,6 +905,16 @@ public:
 			begun_.push_back(index);
 		}
 		host_.setField(device_, index, value);
+	}
+	/// `setField` for an undo: the write goes to `sound`'s offset (or the base when none), whichever sound is named now (`DeviceHost::setFieldAs`).
+	void setFieldAs(size_t index, float value, std::optional<uint32_t> sound) {
+		const device::Descriptor* d = host_.descriptorOf(device_);
+		if (d != nullptr && index < d->params.size() && std::find(begun_.begin(), begun_.end(), index) == begun_.end()
+		    && heldValue(*d, index) != device::coerceControl(d->params[index], value)) {
+			host_.beginControlGesture(device_, index);
+			begun_.push_back(index);
+		}
+		host_.setFieldAs(device_, index, value, sound);
 	}
 
 private:

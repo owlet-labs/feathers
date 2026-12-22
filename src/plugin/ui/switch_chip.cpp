@@ -369,6 +369,13 @@ void SwitchChip::setEnabled(bool enabled) {
 }
 
 void SwitchChip::draw(visage::Canvas& canvas) {
+	drawFace(canvas);
+	if (controlEditsSound(control_)) {
+		drawPerSoundDot(canvas); // an edit of this switch goes to the named sound's own value
+	}
+}
+
+void SwitchChip::drawFace(visage::Canvas& canvas) {
 	// **`env_card.cpp`'s CHIP, MOVED RATHER THAN REDRAWN.** Same fill, same border, same radius, same
 	// lit rule — so a switch on a generic card and a switch on the DAHDSR's are one object, which is
 	// the whole reason this became a widget instead of a fourth copy of the arithmetic.

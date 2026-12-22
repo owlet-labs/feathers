@@ -81,10 +81,17 @@ public:
 			return 0.0;
 		}
 		// ABSENT IS THE DECLARED DEFAULT, NEVER ZERO — see the note above.
+		// A PER-SOUND CONTROL SHOWS THE EDITED SOUND'S VALUE (base + its offset) while an edit would go there; every other control shows the base.
 		return control_ < host_.fieldsPresentAt(device_)
-		           ? static_cast<double>(host_.fieldAt(device_, control_))
+		           ? static_cast<double>(host_.sceneShownAt(device_, control_))
 		           : desc_->params[control_].def;
 	}
+
+	/// **SCENES**: whether this control is per sound here (a "per sound / shared" choice may be offered; `perSound`: an edit with two or more live
+	/// sounds goes to a sound's offset), whether an edit would go to a sound NOW, and the opt in or out. All asked of the host.
+	[[nodiscard]] backplane::DeviceHost::SceneControl sceneState() const { return host_.sceneControlOf(device_, control_); }
+	[[nodiscard]] bool editsSound() const { return host_.editSoundOf(device_, control_).has_value(); }
+	bool setPerSound(bool perSound) { return host_.setScenePerSound(device_, control_, perSound); }
 
 	void setValue(double value) override {
 		host_.setField(device_, control_, static_cast<float>(value));
@@ -237,9 +244,11 @@ private:
 /// declaration exactly as the value that got recorded was.
 class DeviceValueEdit : public EditRecord {
 public:
+	/// **THE SOUND THE EDIT WENT TO IS TAKEN AT THE MOMENT IT IS RECORDED** (the host's answer for this control now), so an undo or a redo writes that
+	/// sound's offset, or the base, whichever sound is named when it is pressed.
 	DeviceValueEdit(backplane::DeviceHost& host, DeviceInstanceId device, size_t control, double before,
 	                double after)
-	    : host_(host), device_(device), control_(control), before_(before), after_(after) {}
+	    : host_(host), device_(device), control_(control), before_(before), after_(after), sound_(host.editSoundOf(device, control)) {}
 
 	void undo() const override { write(before_); }
 	void redo() const override { write(after_); }
@@ -254,7 +263,7 @@ private:
 	/// owner sends nothing between the Begin and the End: an empty gesture, which a host ignores.)
 	void write(double value) const {
 		host_.beginControlGesture(device_, control_);
-		host_.setField(device_, control_, static_cast<float>(value));
+		host_.setFieldAs(device_, control_, static_cast<float>(value), sound_);
 		host_.endControlGesture(device_, control_);
 	}
 
@@ -264,6 +273,7 @@ private:
 	size_t control_ = 0;
 	double before_ = 0.0;
 	double after_ = 0.0;
+	std::optional<uint32_t> sound_;
 };
 
 /// ONE ROUTE AMOUNT, CHANGED — the undo record for the amount road.
@@ -306,7 +316,37 @@ struct DeviceFieldChange {
 	size_t control = 0;
 	float before = 0.0f;
 	float after = 0.0f;
+	/// THE SOUND THE EDIT WENT TO (`DeviceHost::editSoundOf`), stamped when the record is made (`stampSounds`): undo and redo write that sound's offset, or the
+	/// base when none, whichever sound is named when they are pressed.
+	std::optional<uint32_t> sound = std::nullopt;
 };
+
+/// **THE SOUNDS A RUN OF A DEVICE'S CONTROLS GO TO**, taken when a record is made (`DeviceHost::editSoundOf` per control), so a record that writes a
+/// whole row (a shape, a curve) undoes each control on the sound it was edited on, whichever sound is named when it is pressed.
+class FieldSounds {
+public:
+	FieldSounds() = default;
+	FieldSounds(const backplane::DeviceHost& host, DeviceInstanceId device, size_t first, size_t count) : first_(first) {
+		sounds_.reserve(count);
+		for (size_t i = 0; i < count; ++i) {
+			sounds_.push_back(host.editSoundOf(device, first + i));
+		}
+	}
+	[[nodiscard]] std::optional<uint32_t> at(size_t control) const {
+		return control >= first_ && control - first_ < sounds_.size() ? sounds_[control - first_] : std::nullopt;
+	}
+
+private:
+	size_t first_ = 0;
+	std::vector<std::optional<uint32_t>> sounds_;
+};
+
+/// Stamp each change with the sound its control's edit goes to now. Called by every record built from changes, at the moment it is recorded.
+inline void stampSounds(const backplane::DeviceHost& host, DeviceInstanceId device, std::vector<DeviceFieldChange>& changes) {
+	for (DeviceFieldChange& c : changes) {
+		c.sound = host.editSoundOf(device, c.control);
+	}
+}
 
 /// **A WHOLE VERB'S WORTH OF FIELDS, AS ONE UNDO STEP.** The drawn device's Flatten, Reset and two Copies
 /// each move up to 120 fields, and each was up to 120 separate `DeviceValueEdit`s until this existed; a pad's
@@ -322,19 +362,21 @@ class DeviceFieldsEdit final : public EditRecord {
 public:
 	DeviceFieldsEdit(backplane::DeviceHost& host, DeviceInstanceId id, std::vector<DeviceFieldChange> changes,
 	                 const char* verb)
-	    : host_(host), device_(id), changes_(std::move(changes)), verb_(verb) {}
+	    : host_(host), device_(id), changes_(std::move(changes)), verb_(verb) {
+		stampSounds(host_, device_, changes_);
+	}
 
 	// ONE HOST GESTURE PER UNDO OR REDO, per control it moves (host slots, T6b review).
 	void undo() const override {
 		backplane::ControlGestureScope gesture(host_, device_);
 		for (const DeviceFieldChange& c : changes_) {
-			gesture.setField(c.control, c.before);
+			gesture.setFieldAs(c.control, c.before, c.sound);
 		}
 	}
 	void redo() const override {
 		backplane::ControlGestureScope gesture(host_, device_);
 		for (const DeviceFieldChange& c : changes_) {
-			gesture.setField(c.control, c.after);
+			gesture.setFieldAs(c.control, c.after, c.sound);
 		}
 	}
 	/// A STRING LITERAL FROM THE CALL SITE, which is what `EditRecord::verb`'s `const char*` already asks of

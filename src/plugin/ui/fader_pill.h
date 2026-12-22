@@ -105,6 +105,7 @@ public:
 	[[nodiscard]] bool captionFits() const;
 
 	void draw(visage::Canvas& canvas) override;
+	void drawFace(visage::Canvas& canvas);
 	void resized() override { refreshWatch(); }
 
 	//-- test seams ---------------------------------------------------------------------------//

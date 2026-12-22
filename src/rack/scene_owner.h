@@ -70,14 +70,36 @@ public:
 	void setBoundProbe(std::function<bool(DeviceInstanceId, size_t)> probe) { bound_ = std::move(probe); }
 
 	/// THE WRITES, each refused for a control the engine would not take, each republishing at once. Message thread.
+	/// WHAT THE WRITER WOULD DO, asked without writing (the UI's affordances use these): `capable` is a control a flag may be set on (a modulation
+	/// destination the weights reach, not driven by a DAW slot); `perSound` is a control an offset write is taken for now.
+	[[nodiscard]] bool capable(DeviceInstanceId device, std::string_view key) const {
+		if (!bound()) {
+			return false;
+		}
+		const size_t control = engine_->sceneControlOf(device, key);
+		// A CONTROL A HOST SLOT DRIVES IS SHARED: the host's automation moves the base for every sound, so a per-sound offset on it has no hand.
+		return control != SIZE_MAX && !(bound_ && bound_(device, control));
+	}
+	[[nodiscard]] bool perSound(DeviceInstanceId device, std::string_view key) const {
+		if (!capable(device, key)) {
+			return false;
+		}
+		const SceneFlag flag = table_->flagOf(device, key);
+		return flag == SceneFlag::PerSound || (flag == SceneFlag::Default && engine_->sceneDefaultPerSound(device, engine_->sceneControlOf(device, key)));
+	}
+	[[nodiscard]] const SceneTable* table() const noexcept { return tableLive() ? table_ : nullptr; }
+
+	/// An offset is taken for a control that is per sound: continuous or a stepped number by default, a switch or a Choice only once opted in
+	/// (`setFlag(..., PerSound)`). Otherwise the edit belongs to the base and nothing is written here.
 	bool setOffset(DeviceInstanceId device, std::string_view key, size_t scene, float offset) {
-		return accepted(device, key) && table_->setOffset(device, key, scene, offset) && republish();
+		return perSound(device, key) && table_->setOffset(device, key, scene, offset) && republish();
 	}
 	bool setFromHand(DeviceInstanceId device, std::string_view key, size_t scene, double hand, double base, double span) {
-		return accepted(device, key) && table_->setFromHand(device, key, scene, hand, base, span) && republish();
+		return perSound(device, key) && table_->setFromHand(device, key, scene, hand, base, span) && republish();
 	}
+	/// A flag may be set on any capable control: `PerSound` opts a switch or a Choice in, `Shared` opts anything out.
 	bool setFlag(DeviceInstanceId device, std::string_view key, SceneFlag flag) {
-		return accepted(device, key) && table_->setFlag(device, key, flag) && republish();
+		return capable(device, key) && table_->setFlag(device, key, flag) && republish();
 	}
 	bool clear(DeviceInstanceId device, std::string_view key) { return tableLive() && table_->clear(device, key) && republish(); }
 
@@ -97,14 +119,6 @@ public:
 	[[nodiscard]] const SceneSnapshot* current() const noexcept { return current_.get(); }
 
 private:
-	bool accepted(DeviceInstanceId device, std::string_view key) const {
-		if (!bound()) {
-			return false;
-		}
-		const size_t control = engine_->sceneControlOf(device, key);
-		// A CONTROL A HOST SLOT DRIVES IS SHARED: the host's automation moves the base for every sound, so a per-sound offset on it has no hand.
-		return control != SIZE_MAX && !(bound_ && bound_(device, control));
-	}
 	bool republish() {
 		if (!tableLive()) {
 			return false;

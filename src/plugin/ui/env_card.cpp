@@ -140,6 +140,7 @@ public:
 		for (size_t i = 0; i < kCurveParams.size(); ++i) {
 			before_[i] = dsr::valueOf(before, kCurveParams[i]);
 			after_[i] = dsr::valueOf(after, kCurveParams[i]);
+			sounds_[i] = host.editSoundOf(id, static_cast<size_t>(kCurveParams[i])); // the sound the bend went to, kept for undo and redo
 		}
 	}
 
@@ -156,7 +157,7 @@ private:
 			}
 			const auto control = static_cast<size_t>(kCurveParams[i]);
 			host_.beginControlGesture(device_, control);
-			host_.setField(device_, control, to[i]);
+			host_.setFieldAs(device_, control, to[i], sounds_[i]);
 			host_.endControlGesture(device_, control);
 		}
 	}
@@ -165,6 +166,7 @@ private:
 	DeviceInstanceId device_;
 	std::array<float, 3> before_ {};
 	std::array<float, 3> after_ {};
+	std::array<std::optional<uint32_t>, 3> sounds_ {};
 };
 
 } // namespace

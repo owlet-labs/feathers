@@ -136,7 +136,8 @@ enum ControlMenuEntry : int {
 	kControlMenuUnpin,         ///< `unpinFromHost`, on a Pinned control
 	/// THE LAST HOST ROW. There is no "Release anchor": the host's lanes stay on an
 	/// automated slot's id whatever the plugin does, so no menu offers to let it go.
-	kControlMenuLast = kControlMenuUnpin,
+	kControlMenuPerSound,       ///< scenes: a control offered per sound goes shared, or a shared one goes per sound
+	kControlMenuLast = kControlMenuPerSound,
 };
 
 /// ONE ROW AS A HAND SEES IT. A separator is id -1 with an empty label; the slot line is id -2, never

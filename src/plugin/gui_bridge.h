@@ -69,6 +69,7 @@
 
 #include <array>
 #include <atomic>
+#include "rack/scene_edit.h"
 #include <bit>
 #include <cstdint>
 #include <unordered_map>
@@ -807,6 +808,8 @@ public:
 	[[nodiscard]] ContainerBodies& fxBodies() noexcept { return fxBodies_; }
 	/// The FM Rack's lane tables, when the FM Rack is the root device. `fn(1 + lane, table)`.
 	void forEachFmLaneTable(const std::function<void(uint32_t, const rack::SceneTable&)>& fn) const;
+	int soundEditTarget_ = -1;
+	rack::SceneOwner* sceneOwner_ = nullptr;
 
 	/// Replace every container's contents at once — what a patch load does, beside `restoreFxChain`.
 	void restoreFxBodies(ContainerBodies bodies) { fxBodies_ = std::move(bodies); }
@@ -1101,6 +1104,27 @@ public:
 	/// The pool's generation — a knob's mark caches on it (`Knob::hostMarked`).
 	[[nodiscard]] uint64_t hostSlotGeneration() const noexcept { return slots_.pool().generation(); }
 
+	/// **THE SOUND A HAND'S EDIT GOES TO** (scenes): the editor names it (the sound card it is working on) and the bridge answers `soundEdit` with it and
+	/// how many sounds are live. Not named, or none live: an edit writes the base. Message thread.
+	void setSoundEditTarget(std::optional<size_t> sound) noexcept { soundEditTarget_ = sound.has_value() ? static_cast<int>(*sound) : -1; }
+	[[nodiscard]] std::optional<size_t> soundEditTarget() const noexcept {
+		return soundEditTarget_ >= 0 ? std::optional<size_t> { static_cast<size_t>(soundEditTarget_) } : std::nullopt;
+	}
+	static bool soundEditOf(const void* bridge, device::SoundEdit* out) noexcept {
+		const auto* b = static_cast<const ParamBridge*>(bridge);
+		if (b->soundEditTarget_ < 0) {
+			return false;
+		}
+		out->sound = static_cast<uint32_t>(b->soundEditTarget_);
+		out->liveCount = static_cast<uint32_t>(std::popcount(b->soundWeights().live));
+		return true;
+	}
+	/// THE OWNER OF THE ENGINE LANE'S SCENES (the synth's), handed once by the plugin; null where there is none (a fixture): every edit writes the base.
+	void setSceneOwner(rack::SceneOwner* owner) noexcept { sceneOwner_ = owner; }
+	[[nodiscard]] rack::SceneEditSite sceneSite() const noexcept {
+		return rack::SceneEditSite { sceneOwner_, this, &ParamBridge::soundEditOf };
+	}
+
 	/// **THE GATE, FOR A CONTAINER IN THE LANE** — the record's answer (`rack::ChainRecord::gateOver`) and THIS
 	/// bridge's dirty flag, so an edit inside a container (a Rack's chain added, its level moved; backlog NO and JV)
 	/// tells the DAW Feathers' patch changed. The maker the plugin hands `Synth::setOuterGateMaker`. `bridge` is a
@@ -1108,6 +1132,9 @@ public:
 	static device::OuterGate outerGateOver(const void* bridge, DeviceInstanceId self) noexcept {
 		const auto* b = static_cast<const ParamBridge*>(bridge);
 		device::OuterGate gate = rack::ChainRecord::gateOver(&b->chains_, self);
+		// THE SOUND AN EDIT GOES TO, for every container in the lane (and, handed on, whatever they hold): see `soundEditOf`.
+		gate.soundHost = b;
+		gate.soundEdit = &ParamBridge::soundEditOf;
 		gate.dirtyHost = const_cast<ParamBridge*>(b); // a bridge is never const-defined
 		gate.markDirty = [](void* host) { static_cast<ParamBridge*>(host)->stateDirty_.store(true, std::memory_order_relaxed); };
 		// AND ITS OWN CONTROLS' MIRROR (backlog NO: a Rack's chain level, mute and solo), written as any control is.

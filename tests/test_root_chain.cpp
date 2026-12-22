@@ -3600,6 +3600,7 @@ struct SceneStand {
 		params.setBase(static_cast<clap_id>(ParamId::Level), 1.0);
 		params.setBase(static_cast<clap_id>(ParamId::VoiceLevel), 1.0);
 		synth.setOuterGateMaker(&ParamBridge::outerGateOver, &bridge);
+		bridge.setSceneOwner(&synth.sceneOwner()); // as the plugin hands it
 		if (seat) {
 			REQUIRE(bridge.provisionRoot(true));
 			adopt();
@@ -3626,6 +3627,7 @@ struct SceneStand {
 	}
 	/// A BLOCK AS THE PLUGIN RUNS ONE: the weights the synth measured go back to the parameters (one block old), then the render.
 	void block() {
+		bridge.publishSoundWeights(synth.soundWeights());
 		params.setWeightSources(synth.soundWeights());
 		(void)publishEditorLanes(bridge, params, synth);
 		synth.render(l.data(), r.data(), 256);
@@ -3817,4 +3819,154 @@ TEST_CASE("scenes reach: an engine with no root device (classic, Additive, Pluck
 	REQUIRE(engine.slotOf(clip) != rack::RackEngine::kNoSlot);
 	CHECK_FALSE(engine.sceneReaches(engine.slotOf(clip)));
 	CHECK_FALSE(s.synth.sceneOwner().setOffset(clip, "clip_drive", 0, 0.1f));
+}
+
+TEST_CASE("scenes reach: a Poly effect at the head of the fx lane (the voice stage) is refused by the writer and reaches nothing in the engine") {
+	SceneStand s;
+	const size_t pos = s.bridge.addFxDevice(feathers::fx::filter::kTraits.tag);
+	REQUIRE(pos != kNoPosition);
+	const DeviceInstanceId filter = s.bridge.fxDeviceAt(pos);
+	s.bridge.setDeviceControl(filter, static_cast<size_t>(feathers::fx::filter::Param::Poly), 1.0f);
+	s.sync();
+	s.blocks(4);
+	const rack::RackEngine& engine = s.synth.laneForTest().engineForTest();
+	const size_t slot = engine.slotOf(filter);
+	REQUIRE(slot != rack::RackEngine::kNoSlot);
+	// IT REALLY IS A VOICE-STAGE DEVICE: Poly on, running per voice this block.
+	REQUIRE(engine.slotAtLane(slot).polyThisBlock);
+	CHECK_FALSE(engine.sceneReaches(slot));
+	for (const auto& p : feathers::fx::filter::kDescriptor.params) {
+		if (p.modulatable && !p.stepped) {
+			CHECK_FALSE(s.synth.sceneOwner().setOffset(filter, p.key, 0, 0.1f));
+			CHECK_FALSE(s.synth.sceneOwner().setFlag(filter, p.key, rack::SceneFlag::PerSound));
+		}
+	}
+	// AND THE ROOT STILL IS (the case is about the filter, not a dead writer).
+	CHECK(s.synth.sceneOwner().setOffset(s.root, "fmrack_master", 0, 0.1f));
+}
+
+TEST_CASE("scenes: a carrier assigned over the bridge's keeps the owner bound to the same table, so the next write still publishes") {
+	SceneStand s;
+	REQUIRE(s.synth.sceneOwner().bound());
+	ContainerBodies other;
+	other.scenes().setOffset(1234, "somewhere", 0, 0.5f); // what the incoming carrier brings is the new table's content
+	s.bridge.restoreFxBodies(std::move(other));
+	CHECK(s.synth.sceneOwner().bound()); // the token a carrier wears is its own: an assignment never hands it the source's
+	REQUIRE(s.synth.sceneOwner().setOffset(s.root, "fmrack_master", 2, 0.1f));
+	CHECK(s.bridge.fxBodies().scenes().offsetOf(s.root, "fmrack_master", 2) == 0.1f);
+	CHECK(s.bridge.fxBodies().scenes().offsetOf(1234, "somewhere", 0) == 0.5f);
+	REQUIRE(s.synth.sceneOwner().current() != nullptr);
+	CHECK(s.synth.sceneOwner().current()->rows.size() == 2); // published from the table it was assigned
+}
+
+TEST_CASE("scenes stepped: one winner per instance: two lanes holding stepped rows follow the same sound inside the dead band, whatever each has seen") {
+	namespace fsrc = feathers::fx::fmsource;
+	SceneStand s;
+	const size_t oct = fmSourceKey("fmsrc_pitch_oct");
+	const auto rows = [](rack::RackBridge* b, DeviceInstanceId id) {
+		REQUIRE(b->sceneOwner().setOffset(id, "fmsrc_pitch_oct", 0, 1.0f / 8.0f)); // sound A: +1 octave (the span is 8)
+		REQUIRE(b->sceneOwner().setOffset(id, "fmsrc_pitch_oct", 1, 3.0f / 8.0f)); // sound B: +3
+	};
+	const auto weights = [](double a, double b) {
+		SoundWeights w;
+		w.set(0, a);
+		w.set(1, b);
+		return w;
+	};
+	const auto run = [&](const SoundWeights& w, int blocks) {
+		for (int i = 0; i < blocks; ++i) {
+			s.params.setWeightSources(w);
+			(void)publishEditorLanes(s.bridge, s.params, s.synth);
+			s.synth.render(s.l.data(), s.r.data(), 256);
+		}
+	};
+	rows(s.lane, s.source);
+	s.synth.noteOn(0, 57, 57, 1.0);
+	run(weights(0.3, 0.7), 20); // B leads: lane A has seen B take over
+	// LANE B'S ROW ARRIVES LATE: it has seen none of that.
+	rack::RackBridge* laneB = fr::laneOf(s.surface, 1)->bridge();
+	const DeviceInstanceId sourceB = laneB->addDevice(fsrc::kTraits.tag);
+	REQUIRE(sourceB != kNoInstance);
+	laneB->drain();
+	rows(laneB, sourceB);
+	run(weights(0.52, 0.48), 20); // inside the dead band: the incumbent (B) holds
+	CHECK(s.lane->modulatedFieldAt(s.source, oct) == 3.0f);
+	CHECK(laneB->modulatedFieldAt(sourceB, oct) == 3.0f); // a lane of its own would have picked A (+1) here: it is fresh
+	// AND PAST THE BAND BOTH FOLLOW TOGETHER.
+	run(weights(0.7, 0.3), 20);
+	CHECK(s.lane->modulatedFieldAt(s.source, oct) == 1.0f);
+	CHECK(laneB->modulatedFieldAt(sourceB, oct) == 1.0f);
+}
+
+TEST_CASE("scenes stepped: the one winner survives an activate, a new rate and an engine rebuild without re-picking while the puck is still") {
+	SceneStand s;
+	const size_t oct = fmSourceKey("fmsrc_pitch_oct");
+	REQUIRE(s.lane->sceneOwner().setOffset(s.source, "fmsrc_pitch_oct", 0, 1.0f / 8.0f));
+	REQUIRE(s.lane->sceneOwner().setOffset(s.source, "fmsrc_pitch_oct", 1, 3.0f / 8.0f));
+	const auto weights = [](double a, double b) {
+		SoundWeights w;
+		w.set(0, a);
+		w.set(1, b);
+		return w;
+	};
+	const auto run = [&](const SoundWeights& w, int blocks) {
+		for (int i = 0; i < blocks; ++i) {
+			s.params.setWeightSources(w);
+			(void)publishEditorLanes(s.bridge, s.params, s.synth);
+			s.synth.render(s.l.data(), s.r.data(), 256);
+		}
+	};
+	s.synth.noteOn(0, 57, 57, 1.0);
+	run(weights(0.3, 0.7), 20); // B takes over
+	const SoundWeights still = weights(0.52, 0.48); // inside the dead band: only the incumbent says B
+	run(still, 20);
+	REQUIRE(s.lane->modulatedFieldAt(s.source, oct) == 3.0f);
+	// A REACTIVATION AT THE SAME RATE, and at a new one (which re-prepares the engine and its devices).
+	for (const double rate : { 48000.0, 44100.0 }) {
+		CAPTURE(rate);
+		s.synth.activate(rate, 4096);
+		s.sync();
+		run(still, 20);
+		CHECK(s.lane->modulatedFieldAt(s.source, oct) == 3.0f);
+	}
+	// AN ENGINE REBUILD: the FM Rack is parked for the Sampler and comes back with fresh lane engines, which read the root's incumbent.
+	(void)s.bridge.provisionRootFor(OscType::Sampler);
+	s.sync();
+	run(still, 10);
+	(void)s.bridge.provisionRootFor(OscType::Fm);
+	s.root = s.bridge.rootDevice(); // (not `adopt`: its settling blocks run the synth's own puck, which stands on sound A)
+	s.sync();
+	s.bind();
+	REQUIRE(s.source != kNoInstance);
+	run(still, 20);
+	CHECK(s.lane->modulatedFieldAt(s.source, oct) == 3.0f); // still B: nothing re-picked while the puck stood still
+}
+
+TEST_CASE("scenes stepped: every two-state switch a route can reach carries Unit::Choice, so shared-by-default covers it, and the stepped destinations are listed by unit") {
+	size_t byUnit[8] = {};
+	size_t switches = 0;
+	std::string wrong;
+	for (const feathers::device::Descriptor& d : feathers::kDevices) {
+		for (const feathers::device::ParamDesc& p : d.params) {
+			if (!p.stepped || !p.modulatable) {
+				continue;
+			}
+			++byUnit[std::min<size_t>(static_cast<size_t>(p.unit), 7)];
+			// A SWITCH IS A STEPPED 0..1 (two states); whatever carries another unit would be per sound by default.
+			if (p.max - p.min == 1.0) {
+				++switches;
+				if (p.unit != feathers::device::Unit::Choice) {
+					wrong += std::string(d.traits.tag) + "." + p.key + " ";
+				}
+			}
+		}
+	}
+	CAPTURE(wrong);
+	CHECK(wrong.empty());
+	CHECK(switches > 10); // the sweep saw switches at all
+	size_t total = 0;
+	for (const size_t n : byUnit) {
+		total += n;
+	}
+	CHECK(total > switches); // and stepped numbers too, which are per sound by default
 }

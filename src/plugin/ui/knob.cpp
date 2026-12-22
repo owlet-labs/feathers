@@ -23,6 +23,7 @@
 
 #include "guest/param_mod_display_draw.h"
 
+#include "plugin/ui/device_control.h"
 #include "plugin/ui/menu_anchor.h"
 #include "plugin/ui/mod_route_menu.h"
 
@@ -490,6 +491,11 @@ bool Knob::haloLit() const {
 	// how bright. It went dark on a greyed knob, which hid a real, routable destination from the hand.
 	const bool bypassed = mod_ != nullptr && mod_->bypassed();
 	return mappable(bypassed);
+}
+
+bool Knob::perSoundMarked() const {
+	const auto* device = dynamic_cast<const DeviceControl*>(control_);
+	return device != nullptr && device->editsSound();
 }
 
 Knob::Halo Knob::halo() const {
@@ -994,6 +1000,15 @@ void Knob::draw(visage::Canvas& canvas) {
 	// drawn by a route covers it, and small, because it is a fact to find when looking rather than a thing
 	// to look at. Pinned and Anchored share it — both stay on the host until a hand frees them; which of
 	// the two is in the right-click's slot line. The accent, the mock's colour for "a hand did this".
+	// **PER SOUND: A DOT AT THE FACE'S UPPER LEFT**, the host-slot dot's twin and in the same family (a mark, not a colour on the arcs), the accent
+	// colour of "a hand did this" at a lower alpha: this control's edits go to the named sound's own value.
+	if (perSoundMarked()) {
+		const ModRingGeometry geometry = modRingGeometry(faceDiameter_);
+		const float dot = geometry.hostMarkRadius;
+		const float reach = geometry.hostMarkCentre;
+		canvas.setColor(kModulation);
+		canvas.circle(centreX - reach * 0.70710678f - dot, centreY - reach * 0.70710678f - dot, dot * 2.0f);
+	}
 	if (hostMarked()) {
 		const ModRingGeometry geometry = modRingGeometry(faceDiameter_);
 		const float dot = geometry.hostMarkRadius;

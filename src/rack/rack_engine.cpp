@@ -2510,6 +2510,7 @@ device::OuterSources RackEngine::outerSourcesFor(DeviceInstanceId self) const no
 	// THE SCENE WEIGHTS REACH ONE LEVEL IN: named only by an engine that holds them in its own cells.
 	outer.sceneWeights = sceneWeightFirst_;
 	outer.sceneWeightCount = sceneWeightFirst_ == kNoSceneWeights ? 0 : kSceneCount;
+	outer.sceneWinner = sceneWeightFirst_ == kNoSceneWeights ? device::OuterSources::kNoSceneWeights : kSceneWinnerCell;
 	outer.arrival = [](const void* host, DeviceInstanceId who) -> uint32_t {
 		const auto* e = static_cast<const RackEngine*>(host);
 		const size_t lane = e->slotOf(who);
@@ -2546,6 +2547,9 @@ const float* RackEngine::sourceCell(backplane::Source s) const noexcept {
 	}
 	if (s.isDevice()) {
 		return outputCellOf(s.device, s.index);
+	}
+	if (!s.isDevice() && s.index == kSceneWinnerCell) {
+		return &sceneWinnerCell_; // the one stepped winner this engine serves to the engines inside it
 	}
 	// A CORE SOURCE IS THIS ENGINE'S OWN CELL, whoever fills it — the hand on a standalone rack, the
 	// chain device nested, Feathers' synth on its lane — read through the macro's polarity at the write.
@@ -3017,6 +3021,12 @@ bool RackEngine::sceneTerm(const Slot& slot, size_t control, double& term) const
 	if (row == nullptr) {
 		return false;
 	}
+	if (row->stepped) {
+		// A STEPPED CONTROL TAKES THE STRONGEST SOUND'S OFFSET (a sound with no entry has offset 0: the base), not a blend of steps.
+		const uint8_t winner = sceneWinner_.load(std::memory_order_relaxed);
+		term = winner < kSceneCount ? static_cast<double>(row->offset[winner]) : 0.0;
+		return true;
+	}
 	double sum = 0.0;
 	for (size_t k = 0; k < kSceneCount; ++k) {
 		if (sceneCells_[k] != nullptr) {
@@ -3027,8 +3037,49 @@ bool RackEngine::sceneTerm(const Slot& slot, size_t control, double& term) const
 	return true;
 }
 
+void RackEngine::loadSceneWeights(std::array<float, kSceneCount>& w) const noexcept {
+	for (size_t k = 0; k < kSceneCount; ++k) {
+		w[k] = sceneCells_[k] != nullptr ? relaxedLoadCell(*sceneCells_[k]) : 0.0f;
+	}
+}
+
+void RackEngine::updateSceneWinner() noexcept {
+	const bool holdsWeights = sceneWeightFirst_ != kNoSceneWeights;
+	if (!holdsWeights) {
+		if (!sceneAnyStepped_) {
+			return;
+		}
+		// AN ENGINE INSIDE FOLLOWS THE HOST'S ONE WINNER and never picks for itself (separate engines would split inside the dead band). With
+		// none served, a stepped control plays its base.
+		const float v = sceneWinnerSrc_ != nullptr ? relaxedLoadCell(*sceneWinnerSrc_) : -1.0f;
+		sceneWinner_.store(v >= 0.0f && v < static_cast<float>(kSceneCount) ? static_cast<uint8_t>(v) : uint8_t { 255 }, std::memory_order_relaxed);
+		return;
+	}
+	std::array<float, kSceneCount> w {};
+	loadSceneWeights(w);
+	int best = -1;
+	float bestWeight = 0.0f;
+	for (size_t k = 0; k < kSceneCount; ++k) {
+		if (w[k] > bestWeight) { // strictly: an equal weight does not take over, so a tie is the lower slot
+			bestWeight = w[k];
+			best = static_cast<int>(k);
+		}
+	}
+	const uint8_t incumbent = sceneWinner_.load(std::memory_order_relaxed);
+	uint8_t next = best < 0 ? uint8_t { 255 } : static_cast<uint8_t>(best);
+	if (best >= 0 && incumbent < kSceneCount && incumbent != next && w[incumbent] > 0.0f
+	    && bestWeight - w[incumbent] <= kSceneStepHysteresis) {
+		next = incumbent; // inside the dead band, and the incumbent is still live: it stays
+	}
+	sceneWinner_.store(next, std::memory_order_relaxed);
+	if (holdsWeights) {
+		std::atomic_ref<float>(sceneWinnerCell_).store(next < kSceneCount ? static_cast<float>(next) : 255.0f, std::memory_order_relaxed);
+	}
+}
+
 void RackEngine::refreshSceneCells() noexcept {
 	sceneCells_.fill(nullptr);
+	sceneWinnerSrc_ = nullptr;
 	if (sceneWeightFirst_ != kNoSceneWeights) {
 		for (size_t k = 0; k < kSceneCount; ++k) {
 			sceneCells_[k] = sceneWeightFirst_ + k < macros_.size() ? &macros_[sceneWeightFirst_ + k] : nullptr;
@@ -3038,6 +3089,10 @@ void RackEngine::refreshSceneCells() noexcept {
 		for (size_t k = 0; k < kSceneCount && k < outer_.sceneWeightCount; ++k) { // a null cell is read as 0 (`sceneTerm`)
 			sceneCells_[k] = outer_.cell(outer_.host, backplane::Source::core(outer_.sceneWeights + k));
 		}
+		if (outer_.sceneWinner != device::OuterSources::kNoSceneWeights) {
+			sceneWinnerSrc_ = outer_.cell(outer_.host, backplane::Source::core(outer_.sceneWinner)); // null when the host serves none
+		}
+
 	}
 }
 
@@ -3059,6 +3114,7 @@ void RackEngine::placeScenes() noexcept {
 		slot.sceneFirst = 0;
 		slot.sceneCount = 0;
 	}
+	sceneAnyStepped_ = false;
 	if (scenes_ == nullptr) {
 		return;
 	}
@@ -3082,13 +3138,20 @@ void RackEngine::placeScenes() noexcept {
 					break;
 				}
 			}
-			const bool takes = control < desc->params.size() && desc->params[control].modulatable && !desc->params[control].stepped
-			                   && control < slots_[s].routeSpan.size() && slots_[s].routeSpan[control] >= 0.0
-			                   && snap.placed.size() < snap.placed.capacity();
+			const bool destination = control < desc->params.size() && desc->params[control].modulatable
+			                         && control < slots_[s].routeSpan.size() && slots_[s].routeSpan[control] >= 0.0
+			                         && snap.placed.size() < snap.placed.capacity();
+			// A SWITCH OR A CHOICE IS SHARED UNTIL IT IS OPTED IN; anything else a route reaches is per sound until it is opted out (a
+			// `Shared` row never reaches the snapshot). A LOADED DEFAULT-FLAG ROW ON A CHOICE THAT HOLDS OFFSETS (a patch edited by hand, or written by a
+			// build whose default differed) is neither applied nor deleted here: it stays in the table, saved back as it came, and takes effect the
+			// day its control is opted in.
+			const bool takes = destination && (desc->params[control].unit != device::Unit::Choice || row.flag == SceneFlag::PerSound);
 			if (!takes) {
 				continue;
 			}
 			ScenePlaced placed;
+			placed.stepped = desc->params[control].stepped;
+			sceneAnyStepped_ = sceneAnyStepped_ || placed.stepped;
 			placed.slot = static_cast<uint32_t>(s);
 			placed.control = static_cast<uint32_t>(control);
 			placed.offset = row.offset;
@@ -3111,6 +3174,12 @@ void RackEngine::placeScenes() noexcept {
 	snap.refused.store(refused, std::memory_order_relaxed);
 }
 
+bool RackEngine::sceneDefaultPerSound(DeviceInstanceId device, size_t control) const noexcept {
+	const size_t at = slotOf(device);
+	const device::Descriptor* desc = at == kNoSlot ? nullptr : slots_[at].live_desc();
+	return desc != nullptr && control < desc->params.size() && desc->params[control].unit != device::Unit::Choice;
+}
+
 size_t RackEngine::sceneControlOf(DeviceInstanceId device, std::string_view key) const noexcept {
 	const size_t at = slotOf(device);
 	if (at == kNoSlot || !sceneReaches(at)) {
@@ -3119,8 +3188,7 @@ size_t RackEngine::sceneControlOf(DeviceInstanceId device, std::string_view key)
 	const device::Descriptor* desc = slots_[at].live_desc();
 	for (size_t i = 0; i < desc->params.size(); ++i) {
 		if (desc->params[i].key != nullptr && key == desc->params[i].key) {
-			const bool capable = desc->params[i].modulatable && !desc->params[i].stepped && i < slots_[at].routeSpan.size()
-			                     && slots_[at].routeSpan[i] >= 0.0;
+			const bool capable = desc->params[i].modulatable && i < slots_[at].routeSpan.size() && slots_[at].routeSpan[i] >= 0.0;
 			return capable ? i : SIZE_MAX;
 		}
 	}
@@ -3261,6 +3329,7 @@ float RackEngine::resolveEar(const Slot& slot, const device::Descriptor& desc, s
 }
 
 void RackEngine::resolveInto(Slot& slot, const device::Descriptor& desc) {
+	updateSceneWinner(); // the sound a stepped scened control takes, from the weights as they stand now (one load and out when none is stepped)
 	// **THE WHOLE ROW ONLY WHEN SOMETHING A ROUTE DOES NOT CARRY HAS MOVED** (`Slot::baseSerial`). A control with no input
 	// resolves from its base, its span and its host offset alone, so with all three as they were at the last whole
 	// resolve its `resolved` already holds the number this would compute; only a control an input reaches reads cells

@@ -148,6 +148,8 @@ public:
 		// whether one of Feathers' sources is upstream of the chain, so a control inside it may read it.
 		// AND ITS EDITS MARK THIS PATCH DIRTY (`ParamBridge::outerGateOver`, backlog NO).
 		synth_.setOuterGateMaker(&ParamBridge::outerGateOver, &bridge_);
+		// THE ENGINE LANE'S SCENE WRITER, for the bridge's edits: a control it takes is edited per sound, the rest write the base.
+		bridge_.setSceneOwner(&synth_.sceneOwner());
 		// A CONTROL A DAW SLOT DRIVES IS SHARED BY EVERY SOUND: the engine lane's scene writer refuses it (the host moves its base).
 		synth_.sceneOwner().setBoundProbe(
 		    [this](DeviceInstanceId device, size_t control) { return bridge_.slotBoundTo(device, control) != hostslots::kNoSlot; });

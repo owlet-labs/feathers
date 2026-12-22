@@ -18,48 +18,119 @@
 #include "plugin/ui/drum_device_expanded.h"
 #include "plugin/ui/gamma_box.h"
 
+#include "fx/drum/drum.h"
 #include "plugin/ui/theme.h"
 #include "plugin/ui/type_in.h"
 
 #include <algorithm>
 #include <cmath>
-#include <initializer_list>
+#include <span>
 
 namespace feathers::ui {
 
 namespace {
 
 constexpr float kGap = 6.0f;
-constexpr float kRow = 28.0f; // a row's height: a box's, with a pill or a segment centred in it
-constexpr float kPillW = 92.0f;
+constexpr float kColumnGap = 14.0f;
+constexpr float kSelectorY = 6.0f;
+constexpr float kSelectorH = ValueBox::kHeight;
 constexpr float kPillH = 22.0f;
+constexpr float kTraitH = 26.0f;
+constexpr float kKnobFace = 30.0f;
+constexpr float kKnobH = 59.0f;    ///< a knob with that face: face, caption, number
+constexpr float kKnobW = 75.0f;   ///< four across a column
+constexpr float kVelocityW = 60.0f; ///< five across a column
 
-/// A ROW-WRAPPING FLOW: items in a line, each centred in a row `kRow` tall, wrapping when the next would pass the right edge.
+/// A ROW-WRAPPING FLOW: items in a line, each centred in a row `rowHeight` tall, wrapping when the next would pass the right edge.
 struct Flow {
-	float x0, xMax, x, y;
+	float x0, xMax, y, rowHeight, gap;
+	float x = x0;
+	bool used = false;
 	void place(visage::Frame* f, float width, float height) {
-		if (x > x0 && x + width > xMax) {
+		if (x > x0 && x + width > xMax + 0.5f) {
 			x = x0;
-			y += kRow + 2.0f;
+			y += rowHeight + 2.0f;
 		}
-		f->setBounds(x, y + (kRow - height) * 0.5f, width, height);
-		x += width + kGap;
+		f->setBounds(x, y + std::floor((rowHeight - height) * 0.5f), width, height);
+		x += width + gap;
+		used = true;
 	}
-	[[nodiscard]] float bottom() const { return y + kRow; }
+	[[nodiscard]] float bottom() const { return used ? y + rowHeight : y; }
 };
 
-/// The controls drawn as a box (a typed or dragged number, or a choice menu), a segmented choice, a zone cell, or a pill.
+/// The controls drawn as a box (a typed or dragged number, or a choice menu).
 bool isBox(dd::Param p) {
 	switch (p) {
 	case dd::Param::Kind: case dd::Param::Note: case dd::Param::Seed: case dd::Param::Zone: case dd::Param::ZoneOffset:
-	case dd::Param::Gamma: case dd::Param::Rotate: case dd::Param::TravelX: case dd::Param::TravelY: case dd::Param::Claps:
-	case dd::Param::SweepSync: case dd::Param::Stroke: case dd::Param::FmRatio: return true;
+	case dd::Param::TravelX: case dd::Param::TravelY: case dd::Param::Claps: case dd::Param::SweepSync: case dd::Param::Stroke:
+	case dd::Param::FmRatio: case dd::Param::HighPass: case dd::Param::DriveCurve: return true;
 	default: return false;
 	}
 }
 bool isSegmented(dd::Param p) {
-	return p == dd::Param::Trigger || p == dd::Param::Keys || p == dd::Param::Voices || p == dd::Param::PitchMode || p == dd::Param::DriveCurve
-	       || p == dd::Param::WireContour || p == dd::Param::BellLink;
+	return p == dd::Param::Trigger || p == dd::Param::Keys || p == dd::Param::Voices || p == dd::Param::PitchMode || p == dd::Param::WireContour
+	       || p == dd::Param::BellLink;
+}
+constexpr std::array<dd::Param, 7> kTraitParams { dd::Param::FieldPitch, dd::Param::FieldLength, dd::Param::FieldSweep, dd::Param::FieldTone,
+	                                             dd::Param::FieldNoise, dd::Param::FieldSnap, dd::Param::FieldMetal };
+/// The pills: the strike row, the traits and the snare's bells; every other amount is a knob.
+bool isPill(dd::Param p) {
+	switch (p) {
+	case dd::Param::Tune: case dd::Param::Decay: case dd::Param::Release: case dd::Param::Bend: case dd::Param::Delay:
+	case dd::Param::BellStart: case dd::Param::BellEnd: case dd::Param::BellTime: case dd::Param::Bell2Hz: case dd::Param::Bell2Time:
+	case dd::Param::Bell1Level: case dd::Param::Bell2Level: case dd::Param::BellQ: return true;
+	default: return std::find(kTraitParams.begin(), kTraitParams.end(), p) != kTraitParams.end();
+	}
+}
+/// A knob's caption, where the declared name says more than its group heading needs or is wider than the knob.
+const char* knobCaption(dd::Param p, const device::ParamDesc& d) {
+	switch (p) {
+	case dd::Param::VelLevel: return "Level";
+	case dd::Param::VelTone: return "Tone";
+	case dd::Param::VelSnap: return "Snap";
+	case dd::Param::VelTension: return "Tension";
+	case dd::Param::VelocityNoise: return "Noise";
+	case dd::Param::DriveTone: return "Tone";
+	case dd::Param::Grain: return "Grain";
+	case dd::Param::FmIndexTime: return "Idx decay";
+	case dd::Param::WireThreshold: return "Threshold";
+	case dd::Param::WireGate: return "Wire gate";
+	case dd::Param::ClickSweep: return "Click";
+	case dd::Param::ClickSweepTime: return "Click time";
+	case dd::Param::StartPhase: return "Phase";
+	case dd::Param::ClapHighPass: return "High pass";
+	default: return d.shortName != nullptr ? d.shortName : d.name;
+	}
+}
+
+/// THE KIND'S OWN GROUP, under the terrain at the left.
+constexpr dd::Param kBodyParams[] = { dd::Param::Density,    dd::Param::Grain,       dd::Param::Pressure,      dd::Param::Speed,
+	                                  dd::Param::Rate,       dd::Param::Rise,        dd::Param::Flow,          dd::Param::Splash,
+	                                  dd::Param::SweepRange, dd::Param::SweepTime,   dd::Param::SweepDir,      dd::Param::SweepSync,
+	                                  dd::Param::Claps,      dd::Param::Spread,      dd::Param::ClapQ,         dd::Param::ClapHighPass,
+	                                  dd::Param::ClickDecay, dd::Param::WireDecay,   dd::Param::WireBuzz,      dd::Param::WireThreshold,
+	                                  dd::Param::WireGate,   dd::Param::BodyGate,    dd::Param::WireContour,   dd::Param::KickHold,
+	                                  dd::Param::KickDip,    dd::Param::KickDipTime, dd::Param::ClickSweep,    dd::Param::ClickSweepTime,
+	                                  dd::Param::StartPhase, dd::Param::Stroke,      dd::Param::BendDir,       dd::Param::Shell,
+	                                  dd::Param::Pot,        dd::Param::FmRatio,     dd::Param::FmFine,        dd::Param::FmIndex,
+	                                  dd::Param::FmIndexTime, dd::Param::FmFeedback };
+constexpr dd::Param kBellParams[] = { dd::Param::Bell1Level, dd::Param::Bell2Level, dd::Param::BellQ,    dd::Param::BellStart, dd::Param::BellEnd,
+	                                  dd::Param::BellTime,   dd::Param::Bell2Hz,    dd::Param::Bell2Time, dd::Param::BellLink };
+
+const char* bodyTitle(feathers::drum::Kind kind) {
+	using K = feathers::drum::Kind;
+	switch (kind) {
+	case K::Kick: return "BODY AND CLICK";
+	case K::Snare: return "WIRES AND CLICK";
+	case K::Clap: return "CLAPS";
+	case K::Particle: return "GRAINS";
+	case K::Friction: return "BOW";
+	case K::Water: return "WATER";
+	case K::Sweep: return "SWEEP";
+	case K::Hand: return "STROKE AND SHELL";
+	case K::FM: return "FM";
+	default: return "BODY";
+	}
 }
 
 } // namespace
@@ -88,12 +159,12 @@ DrumDeviceExpanded::DrumDeviceExpanded(backplane::DeviceHost& host, WidgetRegist
 			}
 		}
 		else if (p == dd::Param::Rotate || p == dd::Param::Gamma) {
-			// AS AUTOMOD'S MINI TERRAIN: Gamma and Rotate are unbounded, so boxes (`GammaBox`), never knobs. ROTATE sits INSIDE the pad, in its
-			// top-right corner (made after the pad, so it draws over the map it turns), one unit of rotate per drag.
+			// AS AUTOMOD'S MINI TERRAIN: Gamma and Rotate are unbounded, so boxes (`GammaBox`), never knobs; one unit of rotate per drag.
 			auto box = std::make_unique<GammaBox>(control, d.name);
 			if (p == dd::Param::Rotate) {
 				box->setDragSpan(1.0);
 			}
+			box->setCompact(true);
 			w = std::move(box);
 		}
 		else if (p == dd::Param::BendDir) {
@@ -103,17 +174,21 @@ DrumDeviceExpanded::DrumDeviceExpanded(backplane::DeviceHost& host, WidgetRegist
 			w = std::make_unique<SwitchChip>(control, "Down"); // lit: sweeping down; unlit: up
 		}
 		else if (isBox(p)) {
-			w = std::make_unique<ValueBox>(control, d.name);
+			auto box = std::make_unique<ValueBox>(control, p == dd::Param::HighPass ? "High pass" : d.shortName != nullptr ? d.shortName : d.name);
+			box->setCompact(p == dd::Param::Seed || p == dd::Param::Zone || p == dd::Param::ZoneOffset || p == dd::Param::TravelX || p == dd::Param::TravelY);
+			w = std::move(box);
 		}
-		else {
+		else if (isPill(p)) {
 			auto pill = std::make_unique<FaderPill>(control, d.shortName != nullptr ? d.shortName : d.name);
 			if (p == dd::Param::Tune) {
 				pill->setWholeSteps(true); // semitones; Shift fine
 			}
 			w = std::move(pill);
 		}
-		if (p != dd::Param::Rotate) {
-			addChild(w.get());
+		else {
+			auto knob = std::make_unique<Knob>(control, knobCaption(p, d), notifier);
+			knob->setFaceDiameter(kKnobFace);
+			w = std::move(knob);
 		}
 		widgets_[i] = std::move(w);
 	}
@@ -141,13 +216,36 @@ DrumDeviceExpanded::DrumDeviceExpanded(backplane::DeviceHost& host, WidgetRegist
 	};
 	pad_->setTravelControls(&model_.control(dd::Param::TravelX), &model_.control(dd::Param::TravelY));
 	installTooltipHover(*pad_, *pad_); // after the pad's own press handlers
-	addChild(pad_.get());
-	addChild(widgets_[static_cast<size_t>(dd::Param::Rotate)].get()); // over the pad
-	// THE HEART AND MUTATE under it: the likes' verbs, the warp the pad is drawn through.
+	// THE HEART AND MUTATE: the likes' verbs, the warp the pad is drawn through.
 	likes_ = std::make_unique<DrumLikeBar>(model_, *pad_, notifier);
 	installTooltipHover(*likes_, *likes_);
-	addChild(likes_.get());
-	// THE SETTLED PITCH over Tune: typed note or Hz sets Tune, refused where there is no one pitch.
+
+	const auto at = [this](dd::Param p) { return widgets_[static_cast<size_t>(p)].get(); };
+	TerrainCluster::Parts parts;
+	parts.pad = pad_.get();
+	parts.rotate = at(dd::Param::Rotate);
+	parts.rotateHeight = static_cast<GammaBox*>(parts.rotate)->naturalHeight();
+	parts.place = { at(dd::Param::Zone), at(dd::Param::ZoneOffset), at(dd::Param::Gamma) };
+	parts.verbs = { { likes_.get(), DrumLikeBar::kHeartWidth + DrumLikeBar::kGap + DrumLikeBar::kMutateWidth, DrumLikeBar::kHeight },
+		            { at(dd::Param::TravelX), 95.0f, ValueBox::kCompactHeight },
+		            { at(dd::Param::TravelY), 95.0f, ValueBox::kCompactHeight } };
+	cluster_ = std::make_unique<TerrainCluster>(std::move(parts));
+	cluster_->onInset = [this](visage::Bounds inset) { pad_->setInset(inset); };
+	addChild(cluster_.get());
+
+	master_ = std::make_unique<MasterStrip>();
+	master_->setSlots({ { at(dd::Param::HighPass), 100.0f, ValueBox::kHeight },
+	                    { at(dd::Param::Width), kKnobW, kKnobH },
+	                    { at(dd::Param::Pan), kKnobW, kKnobH },
+	                    { at(dd::Param::Level), kKnobW, kKnobH } });
+	addChild(master_.get());
+	for (size_t i = 0; i < widgets_.size(); ++i) {
+		visage::Frame* f = widgets_[i].get();
+		if (f != nullptr && f->parent() == nullptr) {
+			addChild(f);
+		}
+	}
+	// THE SETTLED PITCH: typed note or Hz sets Tune, refused where there is no one pitch.
 	settledControl_ = std::make_unique<SettledPitchControl>(model_.control(dd::Param::Tune), [this] { return model_.settled(); });
 	readout_ = std::make_unique<PitchReadout>(*settledControl_);
 	addChild(readout_.get());
@@ -166,6 +264,12 @@ std::string DrumDeviceExpanded::headerTitle() const {
 
 void DrumDeviceExpanded::modulationBound(ModState* mod, EditHistory* history) {
 	model_.setModulation(mod, history);
+	for (const auto& w : widgets_) {
+		if (auto* knob = dynamic_cast<Knob*>(w.get())) {
+			knob->setModulation(mod, history);
+		}
+	}
+	cluster_->setHistory(history);
 }
 
 void DrumDeviceExpanded::resized() {
@@ -175,6 +279,7 @@ void DrumDeviceExpanded::resized() {
 
 void DrumDeviceExpanded::layOut() {
 	const float w = width() > 0.0f ? width() : kWidth;
+	const float h = height() > 0.0f ? height() : kMinimumHeight;
 	const float xMax = w - kPad;
 	const feathers::drum::Kind kind = model_.kind();
 	shownKind_ = kind;
@@ -182,10 +287,10 @@ void DrumDeviceExpanded::layOut() {
 	shownKeys_ = model_.settings().index(dd::Param::Keys);
 	const feathers::drum::SettledPitch settled = model_.settled();
 	shownSettled_ = settled.defined;
-	picture_.setBounds(kPad, kPad, w - 2.0f * kPad, kPictureHeight);
-	std::array<bool, static_cast<size_t>(dd::Param::kCount)> placed {};
+	headings_.clear();
+	const auto widget = [&](dd::Param p) { return widgets_[static_cast<size_t>(p)].get(); };
 	const auto show = [&](dd::Param p, bool shown) {
-		visage::Frame* f = widgets_[static_cast<size_t>(p)].get();
+		visage::Frame* f = widget(p);
 		if (f != nullptr && f->isVisible() != shown) {
 			f->setVisible(shown);
 		}
@@ -194,109 +299,107 @@ void DrumDeviceExpanded::layOut() {
 	// A SECTION'S FLOW: each listed control is seated if the Kind reads it (and hidden, not greyed, if not).
 	const auto seat = [&](Flow& flow, dd::Param p, float width, float height) {
 		visage::Frame* f = show(p, model_.relevant(p));
-		placed[static_cast<size_t>(p)] = true;
-		if (f != nullptr && model_.relevant(p)) {
+		if (model_.relevant(p)) {
 			flow.place(f, width, height);
 		}
 	};
-	// STRIKE: what a pad has around its sound.
-	Flow strike { kPad, xMax, kPad, kPad + kPictureHeight + kGap }; // x0, xMax, x, y
-	seat(strike, dd::Param::Kind, 86.0f, ValueBox::kHeight);
-	seat(strike, dd::Param::Keys, 168.0f, 22.0f);
-	seat(strike, dd::Param::Note, 56.0f, ValueBox::kHeight);
-	if (trigPad_ != nullptr) {
-		// A DRONE TAKES NO TRIGGER: hidden, not greyed, while it is on.
-		const bool drone = model_.droneOn();
-		trigPad_->setVisible(!drone);
-		if (!drone) {
-			strike.place(trigPad_.get(), 30.0f, 22.0f);
-		}
+
+	// THE SELECTORS: what the drum answers and how it is struck.
+	Flow selectors { kPad, xMax, kSelectorY, kSelectorH, kGap };
+	seat(selectors, dd::Param::Kind, 80.0f, ValueBox::kHeight);
+	seat(selectors, dd::Param::Keys, 150.0f, kPillH);
+	seat(selectors, dd::Param::Note, 48.0f, ValueBox::kHeight);
+	// A DRONE TAKES NO TRIGGER: hidden, not greyed, while it is on.
+	const bool drone = model_.droneOn();
+	trigPad_->setVisible(!drone);
+	if (!drone) {
+		selectors.place(trigPad_.get(), 30.0f, kPillH);
 	}
 	// ONE OF THE TWO TRIGGER FACES: with Drone on a kind that can hold it, else the plain two-way (the engine's `kindSustains`).
 	const bool sustains = feathers::drum::kindSustains(kind);
-	if (triggerDrone_ != nullptr) {
-		triggerDrone_->setVisible(sustains);
-	}
+	triggerDrone_->setVisible(sustains);
 	if (sustains) {
-		placed[static_cast<size_t>(dd::Param::Trigger)] = true;
 		show(dd::Param::Trigger, false);
-		strike.place(triggerDrone_.get(), 190.0f, 22.0f);
+		selectors.place(triggerDrone_.get(), 184.0f, kPillH);
 	}
 	else {
-		seat(strike, dd::Param::Trigger, 128.0f, 22.0f);
+		seat(selectors, dd::Param::Trigger, 120.0f, kPillH);
 	}
-	seat(strike, dd::Param::Voices, 96.0f, 22.0f);
-	for (const dd::Param p : { dd::Param::Level, dd::Param::Pan, dd::Param::Tune, dd::Param::Decay, dd::Param::Release, dd::Param::Bend,
-	                           dd::Param::Delay, dd::Param::HighPass }) {
-		seat(strike, p, kPillW, kPillH);
+	seat(selectors, dd::Param::Voices, 78.0f, kPillH);
+
+	picture_.setBounds(kPad, kPictureY, w - 2.0f * kPad, kPictureHeight);
+	// THE STRIKE ROW: the hit's own timing and pitch, under the picture that draws them.
+	Flow strike { kPad, xMax, kPictureY + kPictureHeight + 4.0f, kPillH, kGap };
+	for (const dd::Param p : { dd::Param::Tune, dd::Param::Decay, dd::Param::Release, dd::Param::Bend, dd::Param::Delay }) {
+		seat(strike, p, 97.0f, kPillH);
 	}
-	seat(strike, dd::Param::Seed, 80.0f, ValueBox::kHeight);
-	// VELOCITY: ONE ROW OF DEPTHS, velocity to each destination the hit has (Level, Tone, Snap, Tension where the kind has a glide, Noise).
-	// Each stops at its end: nothing wraps into another mode.
-	Flow velocity { kPad, xMax, kPad, strike.bottom() + 4.0f };
-	for (const dd::Param p : { dd::Param::VelLevel, dd::Param::VelTone, dd::Param::VelSnap, dd::Param::VelTension, dd::Param::VelocityNoise }) {
-		seat(velocity, p, kPillW, kPillH);
+	seat(strike, dd::Param::Seed, 97.0f, ValueBox::kCompactHeight);
+
+	// THE TERRAIN AT THE LEFT, ITS TRAITS AT THE RIGHT.
+	const float terrainY = strike.bottom() + 6.0f;
+	cluster_->setBounds(kPad, terrainY, TerrainCluster::kWidth, TerrainCluster::kHeight);
+	const float rightX = kPad + TerrainCluster::kWidth + kColumnGap;
+	const float rightW = xMax - rightX;
+	headings_.push_back({ "TERRAIN TRAITS", rightX, terrainY + 2.0f, rightW });
+	const float traitW = std::floor((rightW - 2.0f * 4.0f) / 3.0f);
+	Flow traits { rightX, rightX + rightW, terrainY + TerrainCluster::kHeaderHeight, kTraitH, 4.0f };
+	for (const dd::Param p : kTraitParams) {
+		seat(traits, p, traitW, kTraitH);
 	}
-	// TERRAIN: the pad at the left; Zone, Offset, Gamma, Rotate and the travel beside it, then the pitch mode, the readout and the scalers.
-	const float terrainY = velocity.bottom() + 12.0f;
-	pad_->setBounds(kPad, terrainY, kTerrainWidth, kTerrainHeight);
-	if (visage::Frame* rotate = widgets_[static_cast<size_t>(dd::Param::Rotate)].get()) {
-		constexpr float kInset = 6.0f;
-		constexpr float kRotateWidth = 118.0f;
-		const float natural = static_cast<GammaBox*>(rotate)->naturalHeight();
-		rotate->setBounds(kPad + kTerrainWidth - kRotateWidth - kInset, terrainY + kInset, kRotateWidth, natural);
-		pad_->setInset({ kTerrainWidth - kRotateWidth - kInset, kInset, kRotateWidth, natural });
-		placed[static_cast<size_t>(dd::Param::Rotate)] = true;
-	}
-	likes_->setBounds(kPad, terrainY + kTerrainHeight + 4.0f, DrumLikeBar::kHeartWidth + DrumLikeBar::kGap + DrumLikeBar::kMutateWidth, DrumLikeBar::kHeight);
-	Flow terrain { kPad + kTerrainWidth + 12.0f, xMax, kPad + kTerrainWidth + 12.0f, terrainY };
-	for (const dd::Param p : { dd::Param::Zone, dd::Param::ZoneOffset, dd::Param::Gamma, dd::Param::TravelX, dd::Param::TravelY }) {
-		seat(terrain, p, 84.0f, ValueBox::kHeight);
-	}
-	seat(terrain, dd::Param::PitchMode, 196.0f, 22.0f);
+	// TERRAIN PITCH AND THE SETTLED READOUT, under the traits that move it.
+	const float pitchY = terrainY + TerrainCluster::kHeaderHeight + 3.0f * (kTraitH + 2.0f) + 4.0f;
+	Flow pitch { rightX, rightX + rightW, pitchY, kPillH, 6.0f };
+	seat(pitch, dd::Param::PitchMode, 174.0f, kPillH);
 	readout_->setVisible(settled.defined);
 	if (settled.defined) {
-		terrain.place(readout_.get(), 188.0f, 24.0f);
+		pitch.place(readout_.get(), rightW - 174.0f - 6.0f, kPillH);
 	}
-	for (const dd::Param p : { dd::Param::FieldPitch, dd::Param::FieldLength, dd::Param::FieldSweep, dd::Param::FieldTone, dd::Param::FieldNoise,
-	                           dd::Param::FieldSnap, dd::Param::FieldMetal }) {
-		seat(terrain, p, kPillW, kPillH);
+	// VELOCITY: ONE ROW OF DEPTHS, velocity to each destination the hit has. Each stops at its end: nothing wraps into another mode.
+	const float velocityY = pitchY + kPillH + 4.0f;
+	headings_.push_back({ "VELOCITY", rightX, velocityY, rightW });
+	Flow velocity { rightX, rightX + rightW, velocityY + kSectionHeadingHeight, kKnobH, 0.0f };
+	for (const dd::Param p : { dd::Param::VelLevel, dd::Param::VelTone, dd::Param::VelSnap, dd::Param::VelTension, dd::Param::VelocityNoise }) {
+		seat(velocity, p, kVelocityW, kKnobH);
 	}
-	// BODY: the kind's own controls, then the snare's wire and bell amounts.
-	const float bodyY = std::max(terrain.bottom(), terrainY + kTerrainHeight + 4.0f + DrumLikeBar::kHeight) + 12.0f;
-	Flow body { kPad, xMax, kPad, bodyY };
-	seat(body, dd::Param::Drive, kPillW, kPillH);
-	seat(body, dd::Param::DriveCurve, 184.0f, 22.0f);
-	seat(body, dd::Param::DriveTone, kPillW, kPillH);
-	for (const dd::Param p : { dd::Param::Density, dd::Param::Grain, dd::Param::Pressure, dd::Param::Speed, dd::Param::Rate, dd::Param::Rise, dd::Param::Flow, dd::Param::Splash, dd::Param::SweepRange, dd::Param::SweepTime, dd::Param::Width, dd::Param::Spread, dd::Param::ClapQ, dd::Param::ClapHighPass,
-	                           dd::Param::WireDecay, dd::Param::ClickDecay, dd::Param::BellStart, dd::Param::BellEnd, dd::Param::BellTime,
-	                           dd::Param::Bell2Hz, dd::Param::Bell2Time, dd::Param::KickHold, dd::Param::KickDip, dd::Param::KickDipTime,
-	                           dd::Param::ClickSweep, dd::Param::ClickSweepTime, dd::Param::StartPhase }) {
-		seat(body, p, kPillW, kPillH);
+
+	// THE KIND'S OWN GROUP at the left, Drive (and a snare's bells) at the right.
+	const float groupsY = terrainY + TerrainCluster::kHeight + 6.0f;
+	Flow body { kPad, kPad + TerrainCluster::kWidth, groupsY + kSectionHeadingHeight, kKnobH, 0.0f };
+	for (const dd::Param p : kBodyParams) {
+		switch (p) {
+		case dd::Param::WireContour: seat(body, p, 150.0f, kPillH); break;
+		case dd::Param::SweepSync: seat(body, p, 100.0f, ValueBox::kHeight); break;
+		case dd::Param::Stroke: seat(body, p, 90.0f, ValueBox::kHeight); break;
+		case dd::Param::Claps:
+		case dd::Param::FmRatio: seat(body, p, kKnobW, ValueBox::kHeight); break;
+		case dd::Param::SweepDir:
+		case dd::Param::BendDir: seat(body, p, 56.0f, kPillH); break;
+		default: seat(body, p, kKnobW, kKnobH); break;
+		}
 	}
-	seat(body, dd::Param::Claps, 56.0f, ValueBox::kHeight);
-	seat(body, dd::Param::SweepDir, 56.0f, 22.0f);
-	seat(body, dd::Param::SweepSync, 96.0f, ValueBox::kHeight);
-	// THE HAND DRUM'S STROKE AND BEND, AND THE FM PERC'S RATIO: a choice shown before it is applied (the box's menu), or the chip's two states.
-	seat(body, dd::Param::Stroke, 86.0f, ValueBox::kHeight);
-	seat(body, dd::Param::BendDir, 56.0f, 22.0f);
-	seat(body, dd::Param::FmRatio, 64.0f, ValueBox::kHeight);
-	for (const dd::Param p : { dd::Param::Shell, dd::Param::Pot, dd::Param::FmFine, dd::Param::FmIndex, dd::Param::FmIndexTime, dd::Param::FmFeedback }) {
-		seat(body, p, kPillW, kPillH);
+	if (body.used) {
+		headings_.push_back({ bodyTitle(kind), kPad, groupsY, TerrainCluster::kWidth });
 	}
-	// THE SNARE'S WIRES AND BELLS: one amount each, where the named zones were.
-	seat(body, dd::Param::WireContour, 150.0f, 22.0f);
-	for (const dd::Param p : { dd::Param::WireBuzz, dd::Param::WireThreshold, dd::Param::WireGate, dd::Param::BodyGate, dd::Param::Bell1Level,
-	                           dd::Param::Bell2Level, dd::Param::BellQ }) {
-		seat(body, p, kPillW, kPillH);
+	headings_.push_back({ "DRIVE", rightX, groupsY, rightW });
+	Flow drive { rightX, rightX + rightW, groupsY + kSectionHeadingHeight, kKnobH, 0.0f };
+	seat(drive, dd::Param::Drive, kKnobW, kKnobH);
+	seat(drive, dd::Param::DriveTone, kKnobW, kKnobH);
+	drive.x += 8.0f;
+	seat(drive, dd::Param::DriveCurve, 110.0f, ValueBox::kHeight);
+	const float bellY = drive.bottom() + 2.0f;
+	Flow bells { rightX, rightX + rightW, bellY + kSectionHeadingHeight, kPillH - 1.0f, 4.0f };
+	for (const dd::Param p : kBellParams) {
+		seat(bells, p, traitW, kPillH - 1.0f);
 	}
-	seat(body, dd::Param::BellLink, 110.0f, 22.0f);
-	const float zy = body.bottom();
-	contentBottom_ = zy;
-	for (size_t i = 0; i < placed.size(); ++i) {
-		(void)placed[i]; // every control is seated above; none is left to a default place
+	if (bells.used) {
+		headings_.push_back({ "BELLS", rightX, bellY, rightW });
 	}
-	(void)kind;
+
+	// THE MASTER STRIP, along the bottom. A device shows only what it has; a hidden slot leaves its place.
+	for (const dd::Param p : { dd::Param::HighPass, dd::Param::Width, dd::Param::Pan, dd::Param::Level }) {
+		(void)show(p, model_.relevant(p));
+	}
+	master_->setBounds(0.0f, h - MasterStrip::kHeight, w, MasterStrip::kHeight);
 	redraw();
 }
 
@@ -317,16 +420,31 @@ bool DrumDeviceExpanded::updateContent() {
 
 void DrumDeviceExpanded::follow() {
 	model_.refreshTooltips();
-	picture_.show(model_.kind(), model_.laws(), model_.decaySeconds(), model_.levelDb(), model_.handles());
+	// THE WINDOW'S PICTURE CARRIES FEW HANDLES: Tune, Sweep, Decay, Level, Click, and a Snare's wires and bell or a Clap's spread and band.
+	// Every one left off has its own control below.
+	HitPicture::Controls handles = model_.handles();
+	handles.drive = handles.driveTone = handles.startPhase = handles.hold = handles.dip = handles.dipTime = nullptr;
+	handles.bellStart = handles.bell2 = handles.bell2Time = nullptr;
+	picture_.show(model_.kind(), model_.laws(), model_.decaySeconds(), model_.levelDb(), handles);
+	// EACH TRAIT MARKS WHAT THE TERRAIN ITSELF SAYS HERE.
+	const feathers::drum::Fields raw = dd::rawFieldsOf(model_.settings());
+	const std::array<float, kTraitParams.size()> terrain { raw.pitch, raw.length, raw.sweep, raw.tone, raw.noise, raw.snap, raw.metal };
+	for (size_t i = 0; i < terrain.size(); ++i) {
+		static_cast<FaderPill*>(widgets_[static_cast<size_t>(kTraitParams[i])].get())->setTerrain(terrain[i]);
+	}
 	(void)likes_->refresh();
 	padContext_.settings = model_.settings();
 	padContext_.likes = likes_->state();
 	readout_->refresh(drum_pitch::readoutText(model_.settled()));
+	cluster_->refresh();
 }
 
 void DrumDeviceExpanded::draw(visage::Canvas& canvas) {
 	canvas.setColor(kSurface);
 	canvas.fill(0.0f, 0.0f, width(), height());
+	for (const Heading& heading : headings_) {
+		drawSectionHeading(canvas, heading.title, heading.x, heading.y, heading.width);
+	}
 }
 
 } // namespace feathers::ui

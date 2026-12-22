@@ -52,6 +52,8 @@ inline constexpr int32_t kTuningExpression = 2;
 [[nodiscard]] feathers::drum::Controls controlsOf(const Settings& s);
 
 /// THE FIELDS THE TERRAIN DECODES TO at this device's home (Zone, Offset, Gamma), Rotate and travel, through the seven scalers.
+/// The terrain's own seven fields where the drum stands, before the trait overrides: what a trait pill marks.
+[[nodiscard]] feathers::drum::Fields rawFieldsOf(const Settings& s);
 [[nodiscard]] feathers::drum::Fields fieldsOf(const Settings& s);
 
 /// THE RESTING PITCH of a hit: its kind's, at Tune, moved by the Bend share of `movedSemitones` (the key's tuning expression).

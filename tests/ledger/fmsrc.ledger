@@ -46,3 +46,4 @@ param fmsrc fmsrc_smp_fade_out unit=log_seconds min=-11 max=1 stepped=0
 param fmsrc fmsrc_smp_speed unit=number min=-4 max=4 stepped=0
 param fmsrc fmsrc_smp_reverse unit=choice choice=Off|On
 param fmsrc fmsrc_smp_key_follow unit=percent min=0 max=1 stepped=0
+param fmsrc fmsrc_smp_style unit=choice choice=Keyed|Fixed|Raw

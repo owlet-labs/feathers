@@ -365,7 +365,8 @@ inline constexpr device::Traits kTraits {
 	.tag = "pond",
 	.name = "Pond",
 	.hasCard = true,
-	.hasExpanded = false,
+	// The card is what the main usage story reaches for; the window (`pond_expanded.h`) offers every control.
+	.hasExpanded = true,
 	.perVoiceControl = -1,
 	.enableControl = static_cast<int>(Param::Enabled),
 	.amountControl = -1,

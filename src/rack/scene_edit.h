@@ -52,7 +52,7 @@ struct SceneEditSite {
 /// THE SOUND AN EDIT GOES TO NOW: named, in range, and more than one sound HELD in the stack (switched on; a solo or the puck does not change that). Otherwise an edit writes the base.
 [[nodiscard]] inline std::optional<device::SoundEdit> editedSound(const SceneEditSite& site) {
 	device::SoundEdit edit;
-	if (site.soundEdit == nullptr || !site.soundEdit(site.soundHost, &edit) || edit.sound >= kSceneCount || edit.liveCount < 2) {
+	if (!scenesOn() || site.soundEdit == nullptr || !site.soundEdit(site.soundHost, &edit) || edit.sound >= kSceneCount || edit.liveCount < 2) {
 		return std::nullopt;
 	}
 	return edit;
@@ -65,7 +65,7 @@ struct SceneControlState {
 
 [[nodiscard]] inline SceneControlState sceneStateOf(const SceneEditSite& site, const device::Descriptor* desc, DeviceInstanceId device, size_t control) {
 	SceneControlState out;
-	if (site.owner == nullptr || desc == nullptr || control >= desc->params.size() || desc->params[control].key == nullptr) {
+	if (!scenesOn() || site.owner == nullptr || desc == nullptr || control >= desc->params.size() || desc->params[control].key == nullptr) {
 		return out;
 	}
 	out.capable = site.owner->capable(device, desc->params[control].key);
@@ -112,6 +112,9 @@ struct SceneControlState {
 /// THE EDIT, ROUTED: true when `value` (the hand's, in the control's own units) was written as the named sound's offset from `base`.
 [[nodiscard]] inline bool routeSceneEdit(const SceneEditSite& site, const device::Descriptor* desc, DeviceInstanceId device, size_t control,
                                          float value, float base) {
+	if (!scenesOn()) {
+		return false;
+	}
 	if (SceneOwner::Latch* latch = openLatch(site, desc, device, control)) {
 		// THE DESTINATION WAS DECIDED AT THE GESTURE'S BEGIN and holds to its end, whatever the solo, the stack or the selection does meanwhile.
 		++latch->writes;
@@ -137,7 +140,7 @@ struct SceneControlState {
 /// sound). Anything else writes `value` as it is. The BASE is clamped to the control's range and the offset is never rewritten: where the clamp bites the sound
 /// sits at its limit, `Latch::pinned` says so and `Latch::limit` is what it shows.
 [[nodiscard]] inline float recordedBaseWrite(const SceneEditSite& site, const device::Descriptor* desc, DeviceInstanceId device, size_t control, float value) {
-	if (site.owner == nullptr || desc == nullptr || control >= desc->params.size() || desc->params[control].key == nullptr || site.owner->table() == nullptr) {
+	if (!scenesOn() || site.owner == nullptr || desc == nullptr || control >= desc->params.size() || desc->params[control].key == nullptr || site.owner->table() == nullptr) {
 		return value;
 	}
 	SceneOwner::Latch* latch = openLatch(site, desc, device, control);
@@ -202,7 +205,7 @@ struct SceneGestureBegin {
 /// **A GESTURE BEGINS: DECIDE WHERE ITS WRITES GO, ONCE.** Per sound (the named sound's offset), recorded (the base, the selected sound shown), or the base.
 /// `Latch::why` says why a write is not per sound. A `scene-begin` line says what was decided.
 [[nodiscard]] inline SceneGestureBegin beginSceneGesture(const SceneEditSite& site, const device::Descriptor* desc, DeviceInstanceId device, size_t control) {
-	if (site.owner == nullptr || desc == nullptr || control >= desc->params.size() || desc->params[control].key == nullptr) {
+	if (!scenesOn() || site.owner == nullptr || desc == nullptr || control >= desc->params.size() || desc->params[control].key == nullptr) {
 		return {};
 	}
 	if (!site.owner->bound()) {

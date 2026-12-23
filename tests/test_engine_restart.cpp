@@ -45,6 +45,7 @@
 #include "fx/filter/filter_types.h"
 #include "fx/resonate/resonate_lanes.h"
 #include "fx/resonate/resonate_types.h"
+#include "rack/scene_table.h"
 #include "rack/inner_chain.h"
 #include "rack/rack_bridge.h"
 #include "fx/shaper/shaper_types.h"
@@ -183,7 +184,11 @@ struct ParamEvents {
 	clap_input_events input() const { return { const_cast<ParamEvents*>(this), size, get }; }
 };
 
-bool CLAP_ABI dropOutput(const clap_output_events*, const clap_event_header*) {
+std::vector<uint16_t>* gOutTypes = nullptr; // the event types the plugin hands the host, collected when a case points this at a vector
+bool CLAP_ABI dropOutput(const clap_output_events*, const clap_event_header* header) {
+	if (gOutTypes != nullptr && header != nullptr) {
+		gOutTypes->push_back(header->type);
+	}
 	return true;
 }
 
@@ -568,6 +573,10 @@ void requireNotDefault(const Snapshot& s) {
 }
 
 } // namespace
+
+// SCENES' PER-SOUND EDITING IS SWITCHED OFF IN THE PRODUCT (`rack/scene_table.h`); the cases in this file that test the dormant code run with the switch on, and the cases
+// that say what the product does with it off (an ordinary base edit, no offset, a saved member ignored) turn it off for their own length.
+static const feathers::rack::ScenesOnForTest kScenesOnForThisBinary { true };
 
 TEST_CASE(PLUGIN_NAME "restart (a): stop, deactivate, activate at 44.1k and a new block size, start — the whole patch survives") {
 	Instance inst;
@@ -2272,5 +2281,110 @@ TEST_CASE("scenes through the whole plugin, recorded: with B holding -0.4 over a
 	inst.setRecording(false);
 	settle(4);
 	CHECK(probe(CLAP_FEATHERS_SCENE_SHOWN, 1) == doctest::Approx(0.6).epsilon(1e-6));
+}
+
+TEST_CASE("scenes through the whole plugin, no editor: a first recording touch on Coarse, a control in the FM lane that holds no slot yet, sends the host one Begin, every Value and one End") {
+	Instance inst;
+	ParamEvents setup;
+	setup.set(static_cast<clap_id>(feathers::ParamId::OscType), static_cast<double>(feathers::OscType::Fm));
+	inst.activate(48000.0, 256);
+	inst.start();
+	inst.transport(true);
+	(void)inst.run(&setup);
+	const auto settle = [&](int n) {
+		for (int i = 0; i < n; ++i) {
+			(void)inst.run();
+			inst.pumpMainThread();
+		}
+	};
+	settle(8);
+	const auto probe = [&](uint32_t what, double value = 0.0) {
+		REQUIRE(inst.chain()->scene_probe(inst.plugin(), what, "fmsrc_coarse", 1, value, nullptr));
+	};
+	probe(CLAP_FEATHERS_SCENE_SELECT);
+	inst.setRecording(true);
+	settle(2);
+	std::vector<uint16_t> out;
+	gOutTypes = &out;
+	struct Reset {
+		~Reset() { gOutTypes = nullptr; }
+	} reset;
+	probe(CLAP_FEATHERS_SCENE_HAND_BEGIN);
+	const double steps[] = { 3.0, 4.0, 5.0 };
+	for (const double v : steps) {
+		probe(CLAP_FEATHERS_SCENE_HAND_SET, v);
+		settle(1);
+	}
+	probe(CLAP_FEATHERS_SCENE_HAND_END);
+	settle(3);
+	size_t value = 0, begin = 0, end = 0;
+	for (const uint16_t t : out) {
+		value += t == CLAP_EVENT_PARAM_VALUE;
+		begin += t == CLAP_EVENT_PARAM_GESTURE_BEGIN;
+		end += t == CLAP_EVENT_PARAM_GESTURE_END;
+	}
+	// THE HOST HEARS THE TURN FROM ITS FIRST STEP, with no editor and no second visit: every step's Value, and balanced brackets. A first touch also says the takeover
+	// (`SlotOwner::reportNestedTakeover`: the control's value outside a gesture, then the touch as one bracketed gesture), so there are two Begin and End pairs and
+	// five Values for three steps (the observed order is V B V E B V V V E); before the binding was made at the touch there were none of either.
+	CHECK(begin >= 1);
+	CHECK(begin == end);
+	CHECK(value >= std::size(steps));
+}
+
+TEST_CASE("scenes off, through the whole plugin: with two sounds and B selected, a hand turn on FM Level writes the BASE, the host gets one Begin, the Values and one End, and no offset is created, whether or not the host records") {
+	feathers::rack::ScenesOnForTest off(false);
+	Instance inst;
+	ParamEvents setup;
+	setup.set(static_cast<clap_id>(feathers::ParamId::OscType), static_cast<double>(feathers::OscType::Fm));
+	inst.activate(48000.0, 256);
+	inst.start();
+	inst.transport(true);
+	(void)inst.run(&setup);
+	const auto settle = [&](int n) {
+		for (int i = 0; i < n; ++i) {
+			(void)inst.run();
+			inst.pumpMainThread();
+		}
+	};
+	settle(8);
+	const auto probe = [&](uint32_t what, double value = 0.0) {
+		double out = -999.0;
+		REQUIRE(inst.chain()->scene_probe(inst.plugin(), what, "fmsrc_level", 1, value, &out));
+		return out;
+	};
+	probe(CLAP_FEATHERS_SCENE_SELECT); // sound B is the one the editor would be working on
+	probe(CLAP_FEATHERS_SCENE_PIN);    // a slot, so the host has a parameter to be told about
+	settle(6);
+	for (const bool recording : { false, true }) {
+		inst.setRecording(recording);
+		settle(2);
+		const double baseBefore = probe(CLAP_FEATHERS_SCENE_BASE);
+		std::vector<uint16_t> out;
+		gOutTypes = &out;
+		struct Reset {
+			~Reset() { gOutTypes = nullptr; }
+		} reset;
+		const double target = recording ? 0.35 : 0.55;
+		probe(CLAP_FEATHERS_SCENE_HAND_BEGIN);
+		probe(CLAP_FEATHERS_SCENE_HAND_SET, target);
+		settle(1);
+		probe(CLAP_FEATHERS_SCENE_HAND_END);
+		settle(3);
+		CAPTURE(recording);
+		CHECK(probe(CLAP_FEATHERS_SCENE_BASE) == doctest::Approx(target).epsilon(1e-6)); // the base took it (it was not already there)
+		CHECK(probe(CLAP_FEATHERS_SCENE_BASE) != doctest::Approx(baseBefore).epsilon(1e-9));
+		CHECK(probe(CLAP_FEATHERS_SCENE_OFFSET, 1) == 0.0);
+		CHECK(probe(CLAP_FEATHERS_SCENE_OFFSET, 0) == 0.0);
+		CHECK(probe(CLAP_FEATHERS_SCENE_SHOWN) == doctest::Approx(target).epsilon(1e-6));
+		size_t value = 0, begin = 0, end = 0;
+		for (const uint16_t t : out) {
+			value += t == CLAP_EVENT_PARAM_VALUE;
+			begin += t == CLAP_EVENT_PARAM_GESTURE_BEGIN;
+			end += t == CLAP_EVENT_PARAM_GESTURE_END;
+		}
+		CHECK(begin == 1);
+		CHECK(value >= 1);
+		CHECK(end == 1);
+	}
 }
 #endif

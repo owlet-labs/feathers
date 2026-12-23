@@ -51,6 +51,29 @@
 
 namespace feathers::rack {
 
+/// **SCENES' PER-SOUND EDITING IS SWITCHED OFF IN THIS RELEASE** (not deleted: the engine term, the table and its writer are all still here). With the switch off no
+/// sound is ever the edit target, so every hand edit is an ordinary base edit with the host's gesture and values; the per-sound menu entry, mark, hint, the recording
+/// rule and the pinned hint are not offered or drawn; a saved `scenes` member is ignored on load and none is written; a sound's column is not copied; and the writer
+/// refuses every offset, so the table stays empty and the engine term adds nothing. What makes sounds differ is the weight sources and the routes from them.
+/// Message thread. A case that tests the dormant code sets it for its own length with `ScenesOnForTest`.
+inline std::atomic<bool>& scenesSwitch() noexcept {
+	static std::atomic<bool> on { false };
+	return on;
+}
+[[nodiscard]] inline bool scenesOn() noexcept { return scenesSwitch().load(std::memory_order_relaxed); }
+
+/// A TEST'S SWITCH FOR ITS OWN LENGTH (and the state it found put back).
+class ScenesOnForTest {
+public:
+	explicit ScenesOnForTest(bool on = true) noexcept : was_(scenesSwitch().exchange(on)) {}
+	~ScenesOnForTest() { scenesSwitch().store(was_); }
+	ScenesOnForTest(const ScenesOnForTest&) = delete;
+	ScenesOnForTest& operator=(const ScenesOnForTest&) = delete;
+
+private:
+	bool was_;
+};
+
 /// A scene is a sound: the puck's eight sound weights are the eight weights.
 inline constexpr size_t kSceneCount = 8;
 using SceneWeights = std::array<float, kSceneCount>;

@@ -29,6 +29,7 @@
 #include "dsp/fm_voice.h"
 #include "mod/dahdsr/dahdsr_types.h"
 #include "mod/follower/follower_types.h"
+#include "rack/scene_table.h"
 #include "rack/rack_axes.h"
 #include "rack/rack_engine.h"
 #include "rack_endpoints.h"
@@ -129,6 +130,10 @@ size_t chainsOf(const rack::RackPatch& patch) {
 }
 
 } // namespace
+
+// SCENES' PER-SOUND EDITING IS SWITCHED OFF IN THE PRODUCT (`rack/scene_table.h`); the cases in this file that test the dormant code run with the switch on, and the cases
+// that say what the product does with it off (an ordinary base edit, no offset, a saved member ignored) turn it off for their own length.
+static const feathers::rack::ScenesOnForTest kScenesOnForThisBinary { true };
 
 TEST_CASE("root chain: the record has three chains, and an empty root leaves the saved lane exactly two chains of the user's devices") {
 	ParamBridge bridge;

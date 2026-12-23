@@ -1075,7 +1075,10 @@ public:
 	}
 	/// What `beginControlGesture` runs after a first grab: the owner's main-thread visit. Unset, a first grab waits
 	/// for the next visit, as before. Main thread.
-	void setFirstGrabService(std::function<void()> service) { firstGrabService_ = std::move(service); }
+	void setFirstGrabService(std::function<void()> service) {
+		slots_.setNestedFirstGrab(service); // a control in a lane gets the same service at its touch
+		firstGrabService_ = std::move(service);
+	}
 	/// **WHAT THE TRAY SHOULD SAY ABOUT THE POOL** (T9) — `SlotOwner::takeNotice`: a recycled Recent slot, once
 	/// no hand is down. The editor's tick asks. Empty when there is nothing to say.
 	[[nodiscard]] std::string takeSlotNotice() { return slots_.takeNotice(); }

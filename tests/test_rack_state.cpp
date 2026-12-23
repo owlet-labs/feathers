@@ -28,6 +28,7 @@
 #include "fx/conv/ir_ref.h"
 #include "fx/featherverb/featherverb.h"
 #include "mod/dahdsr/dahdsr_types.h"
+#include "rack/scene_table.h"
 #include "rack/rack_engine.h"
 #include "rack_endpoints.h"
 #include "rack/rack_bridge.h"
@@ -103,6 +104,10 @@ size_t controlNamed(const device::Descriptor& d, const char* name) {
 }
 
 } // namespace
+
+// SCENES' PER-SOUND EDITING IS SWITCHED OFF IN THE PRODUCT (`rack/scene_table.h`); the cases in this file that test the dormant code run with the switch on, and the cases
+// that say what the product does with it off (an ordinary base edit, no offset, a saved member ignored) turn it off for their own length.
+static const feathers::rack::ScenesOnForTest kScenesOnForThisBinary { true };
 
 TEST_CASE("a rack round-trips: macros, devices, their settings, and the routes") {
 	rack::RackEngine a(kAxes, hostCatalogue());
@@ -2300,6 +2305,44 @@ TEST_CASE("scenes state: offsets and flags round trip into a fresh bridge, value
 	std::string again;
 	REQUIRE(rack::rackToText(fresh.patch(), &again));
 	CHECK(again == text);
+}
+
+TEST_CASE("scenes off: a state carrying a scenes member loads with no offsets and no flag, and its re-save has no scenes member") {
+	std::string withScenes;
+	{
+		// WRITTEN WITH THE SWITCH ON (as an older build would), so the member is really in the text.
+		rack::RackEngine a(kAxes, hostCatalogue());
+		rack::RackBridge bridge(a);
+		const DeviceInstanceId id = bridge.addDevice(fx::filter::kTraits.tag);
+		REQUIRE(id != kNoInstance);
+		bridge.drain();
+		const device::Descriptor& d = fx::filter::kDescriptor;
+		const char* cutoff = d.params[controlNamed(d, "Cutoff")].key;
+		REQUIRE(bridge.sceneTable().setOffset(id, cutoff, 0, 0.125f));
+		REQUIRE(bridge.sceneTable().setFlag(id, cutoff, rack::SceneFlag::PerSound));
+		REQUIRE(rack::rackToText(bridge.patch(), &withScenes));
+		REQUIRE(withScenes.find("scenes") != std::string::npos);
+	}
+	rack::ScenesOnForTest off(false);
+	rack::RackPatch parsed;
+	REQUIRE(rack::parseRackText(withScenes, &parsed));
+	for (const auto& dev : parsed.device) {
+		CHECK(dev.scenes.empty()); // read past
+	}
+	rack::RackEngine b(kAxes, hostCatalogue());
+	rack::RackBridge fresh(b);
+	(void)fresh.loadPatch(parsed);
+	fresh.drain();
+	const DeviceInstanceId worn = fresh.deviceAtPosition(0);
+	REQUIRE(worn != kNoInstance);
+	const device::Descriptor& d = fx::filter::kDescriptor;
+	const char* cutoff = d.params[controlNamed(d, "Cutoff")].key;
+	CHECK(fresh.sceneTable().offsetOf(worn, cutoff, 0) == 0.0f);
+	CHECK(fresh.sceneTable().flagOf(worn, cutoff) == rack::SceneFlag::Default);
+	CHECK(fresh.sceneTable().entries().empty());
+	std::string again;
+	REQUIRE(rack::rackToText(fresh.patch(), &again));
+	CHECK(again.find("scenes") == std::string::npos);
 }
 
 TEST_CASE("scenes state: a duplicated device carries its scenes under its own id, the original keeps its own, and deleting the original leaves the copy's") {

@@ -22,6 +22,7 @@
 #include "fx/fmrack/fm_rack_types.h"
 #include "fx/fmsource/fm_source_types.h"
 #include "mod/arp/pattern_types.h"
+#include "rack/scene_table.h"
 #include "rack/inner_chain.h"
 #include "rack/rack_bridge.h"
 #include "plugin/bridge_device_host.h"
@@ -47,6 +48,10 @@
 
 using namespace feathers;
 namespace pat = mod::arp::pat;
+
+// SCENES' PER-SOUND EDITING IS SWITCHED OFF IN THE PRODUCT (`rack/scene_table.h`); the cases in this file that test the dormant code run with the switch on, and the cases
+// that say what the product does with it off (an ordinary base edit, no offset, a saved member ignored) turn it off for their own length.
+static const feathers::rack::ScenesOnForTest kScenesOnForThisBinary { true };
 
 TEST_CASE("PU in Feathers: a Pattern's Scale in the strip, a macro at on, reads the label the engine plays") {
 	ParamSet params;
@@ -412,6 +417,9 @@ TEST_CASE("scenes editing: a lane card inside the FM Rack follows the same rule 
 // ---------------------------------------------------------------------------------------------
 
 #include "plugin/ui/knob.h"
+#include "plugin/ui/source_grid.h"
+#include "plugin/ui/mod_state.h"
+#include "plugin/ui/mod_panel.h"
 #include "plugin/ui/mod_route_menu.h"
 
 TEST_CASE("scenes widgets: a per-sound edit's undo and redo write that sound's offset, whichever sound is named when they are pressed") {
@@ -1414,6 +1422,45 @@ TEST_CASE("scenes gesture: a press that finds a gesture still open (a mouse-up t
 	CHECK(offsetOf(1) == offsetB); // and B's stayed where the first gesture left it
 }
 
+TEST_CASE("scenes gesture: a value box left mid drag (no mouse-up) ends that drag with its line at the next press, and the new drag writes the sound selected then") {
+	namespace fsrc = feathers::fx::fmsource;
+	SceneStand s;
+	const size_t coarse = fmSourceKey("fmsrc_coarse");
+	std::vector<std::string> lines;
+	rack::setSceneLog(&s.bridge, [&](const std::string& line) {
+		if (line.rfind("scene-edit", 0) == 0) {
+			lines.push_back(line);
+		}
+	});
+	struct Unset {
+		const void* host;
+		~Unset() { rack::setSceneLog(host, {}); }
+	} unset { &s.bridge };
+	ui::DeviceControl ctl(*s.lane, s.source, fsrc::kDescriptor, coarse);
+	ui::ValueBox box(ctl, "Coarse");
+	box.setBounds(0.0f, 0.0f, 90.0f, 26.0f);
+	s.params.setBase(static_cast<clap_id>(ParamId::Path), 0.0);
+	s.blocks(40);
+	REQUIRE(std::popcount(s.bridge.soundWeights().held) >= 2);
+	const auto offsetOf = [&](size_t sound) { return s.lane->sceneTable().offsetOf(s.source, "fmsrc_coarse", sound); };
+	s.bridge.setSoundEditTarget(1);
+	box.processMouseDown(at(45.0f, 13.0f));
+	box.processMouseDrag(at(45.0f, -27.0f));
+	REQUIRE(lines.empty());
+	const float offsetB = offsetOf(1);
+	REQUIRE(offsetB != 0.0f);
+	s.bridge.setSoundEditTarget(0);
+	box.processMouseDown(at(45.0f, 13.0f)); // the second press ends the stale drag here
+	REQUIRE(lines.size() == 1);
+	CHECK(lines[0].find("sound=2 ") != std::string::npos);
+	box.processMouseDrag(at(45.0f, -27.0f));
+	box.processMouseUp(at(45.0f, -27.0f));
+	REQUIRE(lines.size() == 2);
+	CHECK(lines[1].find("sound=1 ") != std::string::npos);
+	CHECK(offsetOf(0) != 0.0f);
+	CHECK(offsetOf(1) == offsetB);
+}
+
 TEST_CASE("scenes gesture: with one sound held a drag writes the base and its line says why; a solo of two held sounds does not; a one-shot write needs no gesture") {
 	namespace fsrc = feathers::fx::fmsource;
 	SceneStand s;
@@ -1518,6 +1565,57 @@ TEST_CASE("scenes host: the host moving the base under held offsets steps nothin
 	s.blocks(8);
 	CHECK(host.baseFieldAt(s.root, master) == doctest::Approx(0.7f).epsilon(1e-5));
 	CHECK(offsetOf(1) == doctest::Approx(-0.1f).epsilon(1e-5));
+}
+
+TEST_CASE("weights make sounds differ: with scenes off, a sound's weight armed from the Engine rail's arrow and a drag on a lane control's knob make a route, and the control resolves base + weight x amount at two puck positions") {
+	feathers::rack::ScenesOnForTest off(false);
+	namespace fsrc = feathers::fx::fmsource;
+	SceneStand s;
+	const size_t level = fmSourceKey("fmsrc_level");
+	ui::ModState outer;
+	ui::ModState inner;
+	inner.setParent(&outer);
+	ui::EditHistory history;
+	ui::SourceGrid grid(s.bridge, outer, nullptr);
+	grid.setBounds(0.0f, 0.0f, 260.0f, 80.0f);
+	const size_t k = 1; // sound B's weight
+	s.params.setBase(static_cast<clap_id>(ParamId::Path), 0.0);
+	s.blocks(40);
+	// THE ARROW (the grid's own press), then the knob on the lane control: a press seeds the route and a drag sets its amount.
+	const visage::Bounds cell = grid.cellBounds(k);
+	grid.processMouseDown(at(cell.x() + 6.0f, cell.y() + cell.height() * 0.5f));
+	REQUIRE(outer.armed());
+	REQUIRE(outer.source() == ui::weightSourceAt(k));
+	ui::DeviceControl ctl(*s.lane, s.source, fsrc::kDescriptor, level, &inner, &history);
+	ui::Knob knob(ctl, "Level", nullptr);
+	knob.setBounds(0.0f, 0.0f, 80.0f, ui::Knob::kDiameter + 30.0f);
+	REQUIRE(ctl.display().routable);
+	s.lane->setFieldBase(s.source, level, 0.4f);
+	REQUIRE(ctl.display().amount == 0.0f);
+	const float cx = 40.0f, cy = ui::Knob::kDiameter * 0.5f;
+	knob.processMouseDown(at(cx, cy)); // the press seeds the amount
+	knob.processMouseDrag(at(cx, cy - 14.0f)); // up a tenth of the travel: the amount grows by a fifth
+	knob.processMouseUp(at(cx, cy - 14.0f));
+	const double amount = static_cast<double>(ctl.display().amount);
+	CHECK(amount > 0.4); // the route exists and the drag moved it past the seed
+	CHECK(s.lane->routeAmount(inner.source(), feathers::backplane::Destination::control(s.source, level)) == doctest::Approx(static_cast<float>(amount)).epsilon(1e-6));
+	CHECK(s.lane->baseFieldAt(s.source, level) == doctest::Approx(0.4f).epsilon(1e-6)); // the base was not touched by the route drag
+	(void)s.lane->service();
+	for (const double puck : { 0.0, 1.0 }) {
+		s.params.setBase(static_cast<clap_id>(ParamId::Path), puck);
+		s.blocks(60);
+		const double w = s.synth.soundWeights().at(k);
+		const double restated = std::clamp(0.4 + w * amount * 1.0, 0.0, 1.0); // base + weight x amount x span (Level's range is 0..1)
+		CAPTURE(puck);
+		CHECK(static_cast<double>(s.lane->modulatedFieldAt(s.source, level)) == doctest::Approx(restated).epsilon(1e-4));
+	}
+	// AND THE TWO PUCK POSITIONS DIFFER: it is the weight that moves the sound.
+	s.params.setBase(static_cast<clap_id>(ParamId::Path), 0.0);
+	s.blocks(60);
+	const double atA = s.lane->modulatedFieldAt(s.source, level);
+	s.params.setBase(static_cast<clap_id>(ParamId::Path), 1.0);
+	s.blocks(60);
+	CHECK(s.lane->modulatedFieldAt(s.source, level) > atA + 0.1);
 }
 
 TEST_CASE("scenes, a reported repro: B is selected, a hand turns FM oscillator A's Level the way a knob does (touch, gesture, the host's service beats in between), and B holds the edit: the base is unchanged, the puck on A plays the old value, the puck on B the new one, and solo B plays the new one") {

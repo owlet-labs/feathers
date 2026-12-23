@@ -417,6 +417,9 @@ public:
 	void setFieldBase(DeviceInstanceId device, size_t control, float value);
 	void setFieldAs(DeviceInstanceId device, size_t control, float value, std::optional<uint32_t> sound) override;
 	[[nodiscard]] SceneGesture beginSceneGesture(DeviceInstanceId device, size_t control) override {
+		if (!scenesOn()) {
+			return {}; // switched off: no sound is an edit target, so there is nothing to decide or to say
+		}
 		if (soundEdit_ == nullptr || (boundMacros_.write != nullptr && isBoundMacroKnob(device, control))) {
 			// A macro's bound knob writes the macro (the base road, whatever sounds are held), and a lane with no gate has no sound to name: said, not silent.
 			if (const device::Descriptor* d = record_.descriptorOf(device); d != nullptr && control < d->params.size() && d->params[control].key != nullptr) {
@@ -633,6 +636,10 @@ public:
 		if (slots_ == nullptr) {
 			if (nested_ != nullptr) {
 				nested_->touch(device, control);
+				// THE BINDING THE TOUCH MADE IS PULLED NOW (the owner has published it, see `SlotOwner::setNestedFirstGrab`), so the Begin that follows opens at once.
+				if (nested_->behind()) {
+					nested_->service([this] { commit(); });
+				}
 			}
 			return;
 		}

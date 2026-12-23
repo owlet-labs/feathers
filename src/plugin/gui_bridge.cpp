@@ -2069,8 +2069,8 @@ void ParamBridge::forEachFmLaneTable(const std::function<void(uint32_t, const ra
 
 std::vector<rack::SceneCell> ParamBridge::sceneColumn(size_t scene) const {
 	std::vector<rack::SceneCell> out;
-	if (scene >= rack::kSceneCount) {
-		return out;
+	if (!rack::scenesOn() || scene >= rack::kSceneCount) {
+		return out; // switched off: a sound's column is not copied
 	}
 	forEachSceneTable([&](uint32_t index, const rack::SceneTable& table) {
 		for (const rack::SceneTable::Entry& e : table.entries()) {
@@ -2083,7 +2083,7 @@ std::vector<rack::SceneCell> ParamBridge::sceneColumn(size_t scene) const {
 }
 
 void ParamBridge::setSceneColumn(size_t scene, const std::vector<rack::SceneCell>& cells) {
-	if (scene >= rack::kSceneCount) {
+	if (!rack::scenesOn() || scene >= rack::kSceneCount) {
 		return;
 	}
 	forEachSceneTable([&](uint32_t index, rack::SceneTable& table) {

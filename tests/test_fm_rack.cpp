@@ -264,6 +264,10 @@ bool same(const std::vector<float>& a, const std::vector<float>& b) { return a.s
 
 } // namespace
 
+// SCENES' PER-SOUND EDITING IS SWITCHED OFF IN THE PRODUCT (`rack/scene_table.h`); the cases in this file that test the dormant code run with the switch on, and the cases
+// that say what the product does with it off (an ordinary base edit, no offset, a saved member ignored) turn it off for their own length.
+static const feathers::rack::ScenesOnForTest kScenesOnForThisBinary { true };
+
 TEST_CASE("fm rack: a device in lane A sounds per voice, as the voice's slot bit for bit, at any block cut") {
 	const std::vector<float> want = reference(sawMix(), 57.0f, 0);
 	for (const int cut : { 1, 7, 64, 100, 256, 1024 }) {

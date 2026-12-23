@@ -1546,7 +1546,7 @@ bool rackToText(const RackPatch& patch, std::string* out, bool indented) {
 				w.bytes(device.site);
 			}
 			// ITS SCENES, only when it holds some: by control key, eight offsets (the sounds' columns) and a flag where it is not the default.
-			if (!device.scenes.empty()) {
+			if (scenesOn() && !device.scenes.empty()) {
 				w.key("scenes");
 				w.beginObject();
 				for (const SceneTable::Entry& e : device.scenes) {
@@ -1815,7 +1815,8 @@ bool parseRackText(std::string_view text, RackPatch* out, LoadReport* report) {
 				device.hasSite = true;
 			}
 			// ITS SCENES: an entry with no readable offsets is dropped, not guessed at; a flag it does not know is the default.
-			if (const json::Value* scenes = node.find("scenes"); scenes != nullptr && scenes->isObject() && scenes->members.size() <= kMaxCount) {
+			// (IGNORED WHILE SCENES' PER-SOUND EDITING IS SWITCHED OFF: the member is read past, so the table stays empty.)
+			if (const json::Value* scenes = node.find("scenes"); scenesOn() && scenes != nullptr && scenes->isObject() && scenes->members.size() <= kMaxCount) {
 				for (const json::Member& m : scenes->members) {
 					SceneTable::Entry e;
 					e.key = m.key;
@@ -2040,7 +2041,7 @@ RackPatch::Device patchDeviceOfRow(const ChainRecord& record, const ContainerBod
 		device.name = std::string(labels->nameOf(row.instanceId));
 	}
 	// AND ITS SCENES, only those that say something: a device with none writes no member.
-	if (bodies != nullptr) {
+	if (bodies != nullptr && scenesOn()) {
 		device.scenes = bodies->scenes().entriesOf(row.instanceId);
 	}
 	// AND WHICH PRESET ITS PANEL CAME FROM (backlog QC), under the same id.

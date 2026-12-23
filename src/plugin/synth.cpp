@@ -720,16 +720,19 @@ uint32_t Synth::emitLaneNotes() {
 	// render chunk, so a device's step lands on its own sample: the device says how far away its next event is and the
 	// chunk stops there. Nothing in the chain emits → nothing delivered and no limit, so the chunking (and the render)
 	// of every patch without an arp is the one it always was.
+	// **STAMPED BY THE LANE AT THIS SAMPLE'S PLACE IN THE TICK** (`RackEngine::emitNotesNow`'s `tickPhase`), before the
+	// devices after an emitter see its events: a Drum after a Pattern places each step by its stamp, and dropped every one
+	// left at 0 that fell after a tick's start as stale (2026-12-23). So what leaves is already at `noteOffsetInTick()` (plus
+	// any offset an emitter gave its own event; the arp and the Pattern give none), the offset a played note carries, and
+	// is not stamped again here.
 	uint32_t until = std::numeric_limits<uint32_t>::max();
-	const size_t made = lane_.emitNotes(rackClock(), samplesRendered_, emittedNotes_.data(), emittedNotes_.size(),
-	                                    &until);
+	const size_t made = lane_.emitNotes(rackClock(), samplesRendered_, noteOffsetInTick(), emittedNotes_.data(),
+	                                    emittedNotes_.size(), &until);
 	if (made == 0) {
 		return until;
 	}
-	const uint32_t at = noteOffsetInTick();
 	bool anyOn = false;
 	for (size_t i = 0; i < made; ++i) {
-		emittedNotes_[i].timeSamples = at;
 		anyOn = anyOn || emittedNotes_[i].kind == device::NoteEvent::Kind::On;
 		if (emittedNotes_[i].kind == device::NoteEvent::Kind::On && emittedNotes_[i].key >= 0) {
 			envNotePitch_ = static_cast<float>(emittedNotes_[i].key); // the played note a tracking modulator follows

@@ -328,6 +328,8 @@ public:
 	/// invisible in the output of a chain holding nothing, so the claim is read here rather than
 	/// inferred from audio.
 	[[nodiscard]] int tickPhaseForTest() const noexcept { return tickPhase_; }
+	/// WHERE THE CHAIN'S NEXT SAMPLE FALLS IN ITS CONTROL TICK — the stamp its emitters' notes carry (`RackEngine::emitNotesNow`).
+	[[nodiscard]] int tickPhase() const noexcept { return tickPhase_; }
 	/// PUT THIS CHAIN ON A HOLDER'S TICK GRID: its phase is where the holder says (a rack whose lane ticks on the grid hands every chain the same one).
 	void alignTickPhase(int phase) noexcept { tickPhase_ = phase; }
 	/// THIS CHAIN IS A CONTAINER'S MODULATOR LANE (no voices: its cards hide the Poly switch, `DeviceHost::perVoiceHidden`). Applied to the bridge now or when it is built.

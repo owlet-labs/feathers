@@ -2501,6 +2501,16 @@ size_t Rack::routeNotes(const device::NoteEvent* in, size_t count, device::NoteE
 	return deliverNotes(live, out, capacity);
 }
 
+namespace {
+/// WHAT AN INNER ENGINE STAMPED AT `phase` IN ITS TICK, made an offset from now again (a stamp before it, an end, is now).
+void rebaseFromTick(device::NoteEvent* events, size_t count, int phase) noexcept {
+	const auto p = static_cast<uint32_t>(std::max(phase, 0));
+	for (size_t i = 0; i < count; ++i) {
+		events[i].timeSamples = events[i].timeSamples >= p ? events[i].timeSamples - p : 0u;
+	}
+}
+} // namespace
+
 size_t Rack::emitNotes(const device::TransportClock& clock, uint64_t sampleNow, device::NoteEvent* out,
                        size_t capacity, uint32_t* until) noexcept {
 	// THE PADS' KEYS FIRST: routed as notes arriving at this rack's input, at offset 0, whether or not a host note came this block (a rack
@@ -2531,7 +2541,7 @@ size_t Rack::emitNotes(const device::TransportClock& clock, uint64_t sampleNow, 
 		size_t total = 0;
 		size_t emitters = 0;
 		if (active) {
-			total = laneRunning_->engine().emitNotesNow(clock, sampleNow, laneEmitted_.data(), laneEmitted_.size(), &laneNext);
+			total = laneRunning_->engine().emitNotesNow(clock, sampleNow, static_cast<uint32_t>(laneTickPhase_), laneEmitted_.data(), laneEmitted_.size(), &laneNext);
 			emitters = laneRunning_->engine().emittersSeen();
 			trackLane(laneEmitted_.data(), total, true);
 		}
@@ -2550,6 +2560,11 @@ size_t Rack::emitNotes(const device::TransportClock& clock, uint64_t sampleNow, 
 		if (total > 0 && padMade < capacity) {
 			laneMade = routeNotes(laneEmitted_.data(), total, out != nullptr ? out + padMade : nullptr, capacity - padMade,
 			                      active ? kLaneSource : kDrySource, true);
+			// BACK TO OFFSETS FROM NOW FOR THE HOLDER: the chains were handed them at the lane's place in its tick (their grid), and the
+			// holder rebases what this rack emits onto its own (`RackEngine::emitNotesNow`).
+			if (out != nullptr) {
+				rebaseFromTick(out + padMade, laneMade, laneTickPhase_);
+			}
 		}
 	}
 	uint32_t chainNext = std::numeric_limits<uint32_t>::max();
@@ -2574,7 +2589,9 @@ size_t Rack::emitChainNotes(const device::TransportClock& clock, uint64_t sample
 			Branch* b = live->branches[k];
 			uint32_t next = std::numeric_limits<uint32_t>::max();
 			const size_t made =
-			    b->chain.engine().emitNotesNow(clock, sampleNow, chainNotes_.data(), chainNotes_.size(), &next);
+			    b->chain.engine().emitNotesNow(clock, sampleNow, static_cast<uint32_t>(b->chain.tickPhase()), chainNotes_.data(), chainNotes_.size(), &next);
+			// THE CHAIN'S DEVICES HEARD THEM AT ITS PLACE IN ITS TICK; what leaves the rack is an offset from now again.
+			rebaseFromTick(chainNotes_.data(), made, b->chain.tickPhase());
 			soonest = std::min(soonest, next);
 			// ITS LAST SELF-CLOCKED DEVICE LEFT: the notes they invented are ended for them, as `emitPiece` ends a chain's.
 			const size_t emitters = b->chain.engine().emittersSeen();

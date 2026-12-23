@@ -440,8 +440,8 @@ size_t RackEngine::processNotesNow(const device::NoteEvent* in, size_t count, de
 	return delivered;
 }
 
-size_t RackEngine::emitNotesNow(const device::TransportClock& clock, uint64_t sampleNow, device::NoteEvent* out,
-                                size_t capacity, uint32_t* samplesUntilNext) noexcept {
+size_t RackEngine::emitNotesNow(const device::TransportClock& clock, uint64_t sampleNow, uint32_t tickPhase,
+                                device::NoteEvent* out, size_t capacity, uint32_t* samplesUntilNext) noexcept {
 	uint32_t soonest = std::numeric_limits<uint32_t>::max();
 	bool scheduled = false; // an emitter named a next call (`notesScheduled`)
 	size_t emitters = 0; // how many stand in the chain — `emitPiece` ends their notes when one leaves
@@ -489,9 +489,16 @@ size_t RackEngine::emitNotesNow(const device::TransportClock& clock, uint64_t sa
 				// ITS OWN EVENTS AFTER WHAT IT PASSED ON, in the room left. The count is clamped, as `advanceNotes`
 				// clamps one: a device's word is not trusted with the next device's buffer.
 				uint32_t until = std::numeric_limits<uint32_t>::max();
-				const size_t made = d->notes->emitNotes(slot.storage.get(), clock, sampleNow, next.data() + produced,
-				                                        kMaxNotes - produced, &until);
-				produced += std::min(made, kMaxNotes - produced);
+				const size_t made = std::min(d->notes->emitNotes(slot.storage.get(), clock, sampleNow, next.data() + produced,
+				                                                 kMaxNotes - produced, &until),
+				                             kMaxNotes - produced);
+				// **REBASED ONTO THIS SAMPLE'S PLACE IN THE TICK BEFORE THE NEXT DEVICE SEES THEM** — an emitter writes its
+				// events at their offset from NOW (0 for "at this sample", which is what the arp and the Pattern write), and a
+				// reader after it (a Drum) places a note by its stamp: left at 0, a step after the tick's start was dropped as stale.
+				for (size_t k = 0; k < made; ++k) {
+					next[produced + k].timeSamples += tickPhase;
+				}
+				produced += made;
 				soonest = std::min(soonest, std::max<uint32_t>(until, 1));
 				scheduled = scheduled || until != std::numeric_limits<uint32_t>::max();
 			}
@@ -519,7 +526,7 @@ size_t RackEngine::emitNotesNow(const device::TransportClock& clock, uint64_t sa
 	notesScheduled_ = scheduled;
 	size_t delivered = 0;
 	if (lost && out != nullptr) {
-		delivered = inventedOffsInto(out, capacity, 0);
+		delivered = inventedOffsInto(out, capacity, tickPhase);
 	}
 	const std::vector<device::NoteEvent>& result = notesInA_ ? notesA_ : notesB_;
 	const size_t made = out == nullptr ? 0 : std::min(notesCount_, capacity - delivered);
@@ -3583,7 +3590,7 @@ void RackEngine::processStereo(float* left, float* right, int frames,
 			}
 			// AND WHAT THE SELF-CLOCKED DEVICES MAKE IN THIS PIECE, after its host notes reached them (an arp hears a chord
 			// change in the piece it falls in, before it is asked for a step there).
-			emitPiece(piece.clock, at, len, leftCount);
+			emitPiece(piece.clock, at, partPhase, len, leftCount);
 			tickPhase_ = partPhase;
 			sideL_ = sideL != nullptr ? sideL + at : nullptr;
 			sideR_ = sideR != nullptr ? sideR + at : nullptr;
@@ -3835,7 +3842,7 @@ void RackEngine::appendInventedOffs(uint32_t at, size_t& leftCount) noexcept {
 	leftCount += inventedOffsInto(blockNotesLeft_.data() + leftCount, kMaxNotes - std::min(leftCount, kMaxNotes), at);
 }
 
-void RackEngine::emitPiece(const device::TransportClock& clock, int pieceStart, int frames, size_t& leftCount) noexcept {
+void RackEngine::emitPiece(const device::TransportClock& clock, int pieceStart, int partPhase, int frames, size_t& leftCount) noexcept {
 	// AN ACTIVATE RESET THE ARP, which forgot what it sounded; the instrument downstream did not. Ended first.
 	if (flushInvented_) {
 		appendInventedOffs(static_cast<uint32_t>(pieceStart), leftCount);
@@ -3846,7 +3853,10 @@ void RackEngine::emitPiece(const device::TransportClock& clock, int pieceStart, 
 		const device::TransportClock now = at == 0 ? clock : advanced(clock, static_cast<double>(at) / sampleRate_);
 		uint32_t until = std::numeric_limits<uint32_t>::max();
 		// AT MOST THE ROOM LEFT, so every event `emitNotesNow` counts as sounding (or ended) is one the host is handed.
-		const size_t made = emitNotesNow(now, emitSample_ + static_cast<uint64_t>(at), emitScratch_.data(),
+		// THE STAMP the chain's readers place these by: this sample's place in the tick, where the bus call that follows starts
+		// at `partPhase` (`tickPhase_`, set after this) — so a step at `at` lands `at` into it.
+		const auto stamp = static_cast<uint32_t>((partPhase + at) % device::kTickWindow);
+		const size_t made = emitNotesNow(now, emitSample_ + static_cast<uint64_t>(at), stamp, emitScratch_.data(),
 		                                 std::min(emitScratch_.size(), kMaxNotes - leftCount), &until);
 		for (size_t i = 0; i < made; ++i) {
 			device::NoteEvent e = emitScratch_[i];

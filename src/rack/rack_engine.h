@@ -1642,8 +1642,16 @@ public:
 	/// chunking exactly as it was. `*samplesUntilNext` is the soonest any emitter wants its next call. AUDIO THREAD.
 	/// It uses the stream `setBlockNotes` fills, so a host that hands notes per block calls it before that or after
 	/// the block's pass, never between them.
-	size_t emitNotesNow(const device::TransportClock& clock, uint64_t sampleNow, device::NoteEvent* out,
-	                    size_t capacity, uint32_t* samplesUntilNext) noexcept;
+	///
+	/// **`tickPhase` IS WHERE THIS SAMPLE FALLS IN THE CONTROL TICK** (0..kTickWindow-1, `NoteEvent::timeSamples`' meaning
+	/// in a chain), and every event an emitter writes is REBASED onto it — its own offset from this sample plus `tickPhase` —
+	/// BEFORE the devices after it see it. An emitter writes its events at their offset from now (the arp and the Pattern
+	/// write 0: the host knows where in the tick it is, the device does not), and a reader after it places a note by its
+	/// stamp: a Drum drops a note stamped before its call's start as one queued for a call that never ran, so a step left
+	/// at 0 was struck only when it fell on a tick boundary (2026-12-23). The ends this call invents for a departed emitter
+	/// carry `tickPhase` too.
+	size_t emitNotesNow(const device::TransportClock& clock, uint64_t sampleNow, uint32_t tickPhase,
+	                    device::NoteEvent* out, size_t capacity, uint32_t* samplesUntilNext) noexcept;
 	/// HOW MANY SELF-CLOCKED DEVICES THE LAST `emitNotesNow` FOUND IN THE CHAIN — a holder ending the notes they invented
 	/// when the last one leaves (a Rack's chain, backlog RN). AUDIO THREAD.
 	[[nodiscard]] size_t emittersSeen() const noexcept { return emittersSeen_; }
@@ -1943,8 +1951,9 @@ private:
 	/// **THE SELF-CLOCKED DEVICES' NOTES IN ONE PIECE OF A HOST BLOCK** (an arp). Asked at
 	/// the piece's first sample and at every sample an emitter names after it (`emitNotesNow`), the clock advanced to
 	/// that sample; what leaves the chain is appended to `blockNotesLeft_` at `pieceStart` + the sample. Nothing at all
-	/// with no emitter in the chain, so a pass-through block is the one it always was.
-	void emitPiece(const device::TransportClock& clock, int pieceStart, int frames, size_t& leftCount) noexcept;
+	/// with no emitter in the chain, so a pass-through block is the one it always was. `partPhase` is where `pieceStart`
+	/// falls in the control tick: each call's events are stamped there plus the sample (`emitNotesNow`'s `tickPhase`).
+	void emitPiece(const device::TransportClock& clock, int pieceStart, int partPhase, int frames, size_t& leftCount) noexcept;
 	/// `beginBlock`, with the note pass only when `notes` — a host block cut into tick pieces runs its notes once.
 	void beginPiece(int frames, const backplane::BlockContext& block, bool notes);
 	/// `writeOutputForVoice` and `startOutputForVoice`: a tick's ramp into `value`, or a start flat at it.

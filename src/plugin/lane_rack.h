@@ -297,10 +297,11 @@ public:
 	}
 
 	/// **THE NOTE LANE'S CLOCK CALL** — what self-clocked devices (an arp) emit at this sample, through the devices
-	/// after them; `RackEngine::emitNotesNow`. Nothing, and no limit, when no device emits.
-	size_t emitNotes(const device::TransportClock& clock, uint64_t sampleNow, device::NoteEvent* out, size_t capacity,
-	                 uint32_t* samplesUntilNext) {
-		return engine_.emitNotesNow(clock, sampleNow, out, capacity, samplesUntilNext);
+	/// after them; `RackEngine::emitNotesNow`. Nothing, and no limit, when no device emits. `tickPhase` is this sample's
+	/// place in the control tick, which every emitted event is stamped with before the devices after its emitter see it.
+	size_t emitNotes(const device::TransportClock& clock, uint64_t sampleNow, uint32_t tickPhase, device::NoteEvent* out,
+	                 size_t capacity, uint32_t* samplesUntilNext) {
+		return engine_.emitNotesNow(clock, sampleNow, tickPhase, out, capacity, samplesUntilNext);
 	}
 
 	/// **A MODULATOR'S OUTPUT, UNGATED; ONE VOICE'S VALUE OF A PER-VOICE OUTPUT; WHERE IT STANDS — ALL BY

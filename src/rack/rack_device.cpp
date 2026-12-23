@@ -568,6 +568,14 @@ void noteProcess(void* storage, const device::NoteEvent* in, size_t inCount, dev
 	}
 }
 
+/// WHAT AN INNER ENGINE STAMPED AT `phase` IN THE CHAIN'S TICK, made an offset from now again (a stamp before it, an end, is now).
+void rebaseFromTick(device::NoteEvent* events, size_t count, int phase) noexcept {
+	const auto p = static_cast<uint32_t>(std::max(phase, 0));
+	for (size_t i = 0; i < count; ++i) {
+		events[i].timeSamples = events[i].timeSamples >= p ? events[i].timeSamples - p : 0u;
+	}
+}
+
 size_t noteEmit(void* storage, const device::TransportClock& clock, uint64_t sampleNow, device::NoteEvent* out,
                 size_t outCapacity, uint32_t* samplesUntilNext) {
 	State& s = stateOf(storage);
@@ -581,7 +589,7 @@ size_t noteEmit(void* storage, const device::TransportClock& clock, uint64_t sam
 		const size_t first = made;
 		if (s.laneRunning != nullptr && s.laneRunning->engine().holdsNoteDevice()) {
 			uint32_t laneNext = std::numeric_limits<uint32_t>::max();
-			const size_t fromLane = s.laneRunning->engine().emitNotesNow(clock, sampleNow, s.noteMid.data(), s.noteMid.size(), &laneNext);
+			const size_t fromLane = s.laneRunning->engine().emitNotesNow(clock, sampleNow, static_cast<uint32_t>(s.tickPhase), s.noteMid.data(), s.noteMid.size(), &laneNext);
 			next = std::min(next, laneNext);
 			if (fromLane > 0) { // what the lane made travels on through the chain's own note devices, as an arriving note does
 				if (s.engine.holdsNoteDevice()) {
@@ -599,9 +607,12 @@ size_t noteEmit(void* storage, const device::TransportClock& clock, uint64_t sam
 		}
 		if (s.engine.holdsNoteDevice() && made < outCapacity) {
 			uint32_t ownNext = std::numeric_limits<uint32_t>::max();
-			made += s.engine.emitNotesNow(clock, sampleNow, out + made, outCapacity - made, &ownNext);
+			made += s.engine.emitNotesNow(clock, sampleNow, static_cast<uint32_t>(s.tickPhase), out + made, outCapacity - made, &ownNext);
 			next = std::min(next, ownNext);
 		}
+		// **BACK TO OFFSETS FROM NOW FOR THE HOLDER**: the chain's own devices were handed these at the chain's place in its tick (so a
+		// Drum inside places them on their sample), and the holder rebases what this device emits onto ITS place (`emitNotesNow`).
+		rebaseFromTick(out + first, made - first, s.tickPhase);
 		trackNotes(s, out + first, made - first);
 	}
 	if (samplesUntilNext != nullptr) {

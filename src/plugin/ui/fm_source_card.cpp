@@ -218,6 +218,8 @@ FmSourceCard::FmSourceCard(backplane::DeviceHost& host, WidgetRegistry& registry
 		sampleLoop_ = std::make_unique<ValueBox>(controlAt(smpLoopAt_), "Loop");
 		sampleLoop_->setCompact(true);
 		addChild(sampleLoop_.get());
+		sampleStyle_ = std::make_unique<SegmentedControl>(control(fsrc::Param::SamplePlayStyle), registry, std::span<const char* const>(fsrc::kSamplePlayStyleNames), notifier_);
+		addChild(sampleStyle_.get());
 	}
 	if (polyAt_ != npos) {
 		poly_ = std::make_unique<SwitchChip>(controlAt(polyAt_), "Poly");
@@ -469,6 +471,7 @@ float FmSourceCard::openHeightFor(int kind) const {
 		h += 2.0f * (kBoxHeight + kRowGap);                         // [Start | Loop Start | Loop End | End], [Fade In | Crossfade | Fade Out]
 		h += kRowGap + kBoxHeight;                                  // [Root | Loop | Poly]
 		h += kRowGap + 2.0f * kBoxHeight + kBoxGap;                 // [Oct | Semi | n : d], [Coarse | Fine]
+		h += kBoxGap + kSwitchHeight;                               // [Keyed | Fixed | Raw]
 	}
 	{
 		h += kRowGap + static_cast<float>(fsrc::kWarpSlots) * kWarpCellHeight + static_cast<float>(fsrc::kWarpSlots - 1) * kBoxGap; // the warps, under the controls
@@ -632,6 +635,9 @@ void FmSourceCard::layOut() {
 		stackCell_->setVisible(open && surface);
 	}
 	octave_->setVisible(open && kind == 2);
+	if (sampleStyle_ != nullptr) {
+		sampleStyle_->setVisible(open && sample);
+	}
 	if (surface) {
 		const float each = std::floor((width - 2.0f * kBoxGap) / 3.0f);
 		pitchCell_[0]->setBounds(left, y, 2.0f * each + kBoxGap, kBoxHeight);
@@ -659,6 +665,11 @@ void FmSourceCard::layOut() {
 		y += kBoxHeight + kBoxGap;
 		pitchCell_[1]->setBounds(left, y, width, kBoxHeight);
 		y += kBoxHeight;
+		if (sampleStyle_ != nullptr) {
+			y += kBoxGap;
+			sampleStyle_->setBounds(left, y, width, kSwitchHeight); // Keyed | Fixed | Raw, under the pitch it decides
+			y += kSwitchHeight;
+		}
 	}
 	layOutWarps(open, y + kRowGap);
 }
@@ -696,6 +707,28 @@ bool FmSourceCard::updateContent() {
 		sampleXfade_->setEnabled(loop == 1);
 		sampleXfade_->setDisabledReason(loop == 0 ? kLoopOff : kNoSeam);
 		placeSampleBoxes();
+	}
+	// THE SAMPLE'S PLAY STYLE GREYS WHAT IT DOES NOT USE (greyed, not hidden, and saying why): Key Follow is the note's amount, so only Keyed uses it; Raw plays the file with no pitch at all, so the
+	// pitch cells (Octave, Semitones, the ratio, Coarse, Fine) are idle there. Fixed keeps them: they still move it.
+	if (sampleStyle_ != nullptr && sampleKeyFollow_ != nullptr) {
+		const int style = static_cast<int>(std::lround(control(fsrc::Param::SamplePlayStyle).value()));
+		const bool sampleKind = kindNow() == kSampleKind;
+		sampleKeyFollow_->setEnabled(style == 0);
+		sampleKeyFollow_->setDisabledReason(style == 1 ? "Fixed ignores the key: every key plays at the same pitch, so there is no amount of it to follow."
+		                                               : "Raw plays the file as it is, with no pitch: Key Follow has nothing to follow.");
+		const bool pitchLive = !(sampleKind && style == 2);
+		for (std::unique_ptr<ValueBox>& b : pitch_) {
+			if (b != nullptr) {
+				b->setEnabled(pitchLive);
+				b->setDisabledReason("Raw plays the file as it is, with no pitch: choose Keyed or Fixed to pitch it.");
+			}
+		}
+		for (std::unique_ptr<ValueBox>& b : ratio_) {
+			if (b != nullptr) {
+				b->setEnabled(pitchLive);
+				b->setDisabledReason("Raw plays the file as it is, with no pitch: choose Keyed or Fixed to pitch it.");
+			}
+		}
 	}
 	// THE STACK IS PLAYED ONLY PER NOTE: with Poly off the voice plays one part, so the three knobs grey and say so.
 	if (stack_[0] != nullptr && polyAt_ != npos) {
@@ -1030,7 +1063,7 @@ std::vector<fsrc::Param> FmSourceCard::addressedParamsForTest() const {
 	return { fsrc::Param::Enabled, fsrc::Param::Kind, fsrc::Param::Sine, fsrc::Param::Triangle, fsrc::Param::Saw, fsrc::Param::Square, fsrc::Param::PitchOct, fsrc::Param::PitchSemi,
 		     fsrc::Param::Coarse, fsrc::Param::Fine, fsrc::Param::Level, fsrc::Param::Phase, fsrc::Param::Color, fsrc::Param::Octave, fsrc::Param::Warp1Type, fsrc::Param::Warp1Amount, fsrc::Param::Warp1Var, fsrc::Param::Warp1In, fsrc::Param::Warp2Type, fsrc::Param::Warp2Var, fsrc::Param::Warp2Amount, fsrc::Param::Warp2In, fsrc::Param::RatioNum, fsrc::Param::RatioDen, fsrc::Param::StackCount, fsrc::Param::StackDetune, fsrc::Param::StackSpread, fsrc::Param::Table, fsrc::Param::Position, fsrc::Param::RemoveFund, fsrc::Param::FrameNorm, fsrc::Param::Poly,
 		     fsrc::Param::SampleRoot, fsrc::Param::SampleStart, fsrc::Param::SampleEnd, fsrc::Param::SampleLoop, fsrc::Param::SamplePlay, fsrc::Param::SampleLoopStart, fsrc::Param::SampleLoopEnd,
-		     fsrc::Param::SampleCrossfade, fsrc::Param::SampleFadeIn, fsrc::Param::SampleFadeOut, fsrc::Param::SampleSpeed, fsrc::Param::SampleReverse, fsrc::Param::SampleKeyFollow };
+		     fsrc::Param::SampleCrossfade, fsrc::Param::SampleFadeIn, fsrc::Param::SampleFadeOut, fsrc::Param::SampleSpeed, fsrc::Param::SampleReverse, fsrc::Param::SampleKeyFollow, fsrc::Param::SamplePlayStyle };
 }
 
 visage::Frame* FmSourceCard::frameOfForTest(size_t index) const {
@@ -1078,6 +1111,9 @@ visage::Frame* FmSourceCard::frameOfForTest(size_t index) const {
 		if (index == static_cast<size_t>(p) && sampleBoxForTest(p) != nullptr) {
 			return sampleBoxForTest(p);
 		}
+	}
+	if (index == static_cast<size_t>(fsrc::Param::SamplePlayStyle) && sampleStyle_ != nullptr) {
+		return sampleStyle_.get();
 	}
 	for (const std::unique_ptr<Knob>* k : { &level_, &phase_, &color_, &position_ }) {
 		if (drives(*k)) {
@@ -1143,6 +1179,7 @@ visage::Frame* FmSourceCard::widgetForTest(fsrc::Param p) const {
 	case fsrc::Param::SampleReverse: return sampleReverse_.get();
 	case fsrc::Param::SampleKeyFollow: return sampleKeyFollow_.get();
 	case fsrc::Param::SampleLoop: return sampleLoop_.get();
+	case fsrc::Param::SamplePlayStyle: return sampleStyle_.get();
 	case fsrc::Param::Warp1Type:
 	case fsrc::Param::Warp1Var:
 	case fsrc::Param::Warp1In:

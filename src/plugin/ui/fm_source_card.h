@@ -252,6 +252,7 @@ public:
 	void sampleDialogAnsweredForTest(const FileDialogResult& r);
 	/// THE FRAME THAT DRIVES THE DEVICE'S CONTROL `index`, on either card, or null.
 	[[nodiscard]] visage::Frame* frameOfForTest(size_t index) const;
+	[[nodiscard]] SegmentedControl* sampleStyleForTest() const { return sampleStyle_.get(); }
 
 private:
 	device::Modulatable* enableModulatable() override;
@@ -352,6 +353,8 @@ private:
 	std::unique_ptr<Knob> phase_;
 	std::unique_ptr<Knob> color_;
 	std::unique_ptr<SegmentedControl> octave_;
+	/// THE SAMPLE'S PLAY STYLE (Keyed, Fixed, Raw): every choice on the face, under the pitch rows of the Sample kind.
+	std::unique_ptr<SegmentedControl> sampleStyle_;
 	std::array<std::unique_ptr<FmWarpBox>, fx::fmsource::kWarpSlots> warpBox_;
 	std::array<std::unique_ptr<Knob>, fx::fmsource::kWarpSlots> warpAmount_;
 	std::array<bool, fx::fmsource::kWarpSlots> amountLive_ {};

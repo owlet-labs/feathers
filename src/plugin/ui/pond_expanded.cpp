@@ -94,6 +94,7 @@ void PondExpanded::modulationBound(ModState* mod, EditHistory* history) {
 	for (size_t i = 0; i < static_cast<size_t>(pnd::Param::kCount); ++i) {
 		control(static_cast<pnd::Param>(i)).setModulation(mod, history);
 	}
+	view_->refreshWatch(); // after the adapters: the picture finds the state through them
 }
 
 visage::Point PondExpanded::minimumSize() const {

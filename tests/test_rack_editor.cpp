@@ -8527,3 +8527,101 @@ TEST_CASE("Pond's card: dragging the stone on the picture moves it and says so o
 	CHECK(f.bridge.fieldAt(id, static_cast<size_t>(pnd::Param::StoneY)) == doctest::Approx(0.6).epsilon(3e-2));
 	CHECK(tray.text().rfind("Pond Stone X", 0) == 0);
 }
+
+TEST_CASE("Pond's card: the stone and floats are modulation targets - an arm reaches and lights them, an armed press routes the nearer axis, the route draws its stroke") {
+	namespace pnd = fx::pond;
+	Fixture f;
+	f.editor.setBounds(0, 0, rack::RackEditor::kWidth, kEditorHeight);
+	const DeviceInstanceId id = f.add(pnd::kTraits.tag);
+	REQUIRE(id != kNoInstance);
+	f.editor.syncCards();
+	f.editor.resized();
+	auto* card = dynamic_cast<ui::PondCard*>(f.editor.cardOfDeviceForTest(id));
+	REQUIRE(card != nullptr);
+	ui::PondView* view = card->viewForTest();
+	REQUIRE(view != nullptr);
+	using H = ui::PondView::Handle;
+	// THE PICTURE IS ON THE MODULATION STATE'S WATCHERS, as every knob and box is: an arm or disarm repaints it, so the
+	// halo shows when the source is armed and not at the next mouse move. A repaint cannot be seen headlessly; the
+	// subscription is what a case can check (`FrameWatchers::watches`).
+	CHECK(f.mod.watches(view));
+	// NOTHING ARMED: both axes of every handle are destinations, and quiet.
+	for (const int h : { static_cast<int>(H::Stone), static_cast<int>(H::Left), static_cast<int>(H::Right) }) {
+		CAPTURE(h);
+		const ui::ModHandlePlan quiet = view->modPlanOf(h);
+		REQUIRE(quiet.axes.size() == 2);
+		CHECK(quiet.axes[0].offered);
+		CHECK(quiet.axes[1].offered);
+		CHECK_FALSE(quiet.halo);
+		CHECK_FALSE(quiet.axes[0].hasStroke);
+		CHECK_FALSE(quiet.axes[1].hasStroke);
+	}
+	// ARMED: every handle lights.
+	const backplane::Source macro = backplane::Source::core(0);
+	const auto dest = [&](pnd::Param p) { return backplane::Destination::control(id, static_cast<size_t>(p)); };
+	f.mod.focus(macro);
+	(void)f.mod.arm(true);
+	REQUIRE(f.mod.armed());
+	REQUIRE(f.bridge.mayRoute(macro, dest(pnd::Param::StoneX)));
+	for (const int h : { static_cast<int>(H::Stone), static_cast<int>(H::Left), static_cast<int>(H::Right) }) {
+		CAPTURE(h);
+		CHECK(view->modPlanOf(h).halo);
+	}
+	const auto at = [](visage::Point p) {
+		visage::MouseEvent e;
+		e.position = p;
+		return e;
+	};
+	SUBCASE("a press a little ACROSS from the stone's centre routes Stone Y (the vertical stroke is the nearer); the value does not move") {
+		const visage::Point c = view->handleCentre(H::Stone);
+		const float x0 = f.bridge.fieldAt(id, static_cast<size_t>(pnd::Param::StoneX));
+		const float y0 = f.bridge.fieldAt(id, static_cast<size_t>(pnd::Param::StoneY));
+		view->onMouseDown().callback(at({ c.x, c.y + 3.0f }));
+		view->onMouseDrag().callback(at({ c.x, c.y - 17.0f })); // up 20: more, along the vertical axis
+		view->onMouseUp().callback(at({ c.x, c.y - 17.0f }));
+		f.bridge.drain();
+		CHECK(f.bridge.routeAmount(macro, dest(pnd::Param::StoneY))
+		      == doctest::Approx(ui::Knob::kRouteSeedAmount + 20.0f / ui::Knob::kRouteDragRange));
+		CHECK(f.bridge.routeAmount(macro, dest(pnd::Param::StoneX)) == 0.0f);
+		CHECK(f.bridge.fieldAt(id, static_cast<size_t>(pnd::Param::StoneX)) == x0);
+		CHECK(f.bridge.fieldAt(id, static_cast<size_t>(pnd::Param::StoneY)) == y0);
+		// THE ROUTE DRAWS ITS STROKE on that axis only.
+		const ui::ModHandlePlan plan = view->modPlanOf(H::Stone);
+		CHECK_FALSE(plan.axes[0].hasStroke);
+		CHECK(plan.axes[1].hasStroke);
+	}
+	SUBCASE("a press a little ALONG from the right float's centre routes Right X, at the seeded amount") {
+		const visage::Point c = view->handleCentre(H::Right);
+		view->onMouseDown().callback(at({ c.x + 3.0f, c.y }));
+		view->onMouseUp().callback(at({ c.x + 3.0f, c.y }));
+		f.bridge.drain();
+		CHECK(f.bridge.routeAmount(macro, dest(pnd::Param::RightX)) == doctest::Approx(ui::Knob::kRouteSeedAmount));
+		CHECK(f.bridge.routeAmount(macro, dest(pnd::Param::RightY)) == 0.0f);
+		const ui::ModHandlePlan plan = view->modPlanOf(H::Right);
+		CHECK(plan.axes[0].hasStroke);
+		CHECK_FALSE(plan.axes[1].hasStroke);
+	}
+	// DISARMED, THE HALO GOES.
+	(void)f.mod.arm(false);
+	CHECK_FALSE(view->modPlanOf(H::Stone).halo);
+}
+
+TEST_CASE("Pond's window: the picture is on the modulation state's watchers and its handles light when a source is armed") {
+	namespace pnd = fx::pond;
+	Fixture f;
+	const DeviceInstanceId id = f.add(pnd::kTraits.tag);
+	REQUIRE(id != kNoInstance);
+	ui::WidgetRegistry registry;
+	ui::PondExpanded window(f.bridge, registry, id);
+	window.setBounds(0, 0, window.minimumSize().x, window.minimumSize().y);
+	window.resized();
+	window.setModulation(&f.mod, &f.history);
+	ui::PondView* view = window.viewForTest();
+	REQUIRE(view != nullptr);
+	CHECK(f.mod.watches(view));
+	CHECK_FALSE(view->modPlanOf(ui::PondView::Left).halo);
+	f.mod.focus(backplane::Source::core(0));
+	(void)f.mod.arm(true);
+	CHECK(view->modPlanOf(ui::PondView::Left).halo);
+	CHECK(view->modPlanOf(ui::PondView::Stone).halo);
+}

@@ -354,6 +354,38 @@ std::vector<size_t> operatorSwitchesIn(const device::Descriptor& desc) {
 	return {};
 }
 
+/// WHICH VALUES OF A STEPPED CONTROL THE SWEEPS WALK. A Choice (it has names) and any stepped control of at most
+/// `kSteppedWalkBound` values are walked in full, value by value: each value may be a DSP path of its own, and 128 keeps
+/// every key, note and harmonic number whole. A NUMBER with more values than that (a seed of ten thousand, an index
+/// into a thousand chains) is walked at `kSteppedWalkPoints` evenly spaced values, both ends among them, plus its default. Its values are positions on one path, not paths, and walking
+/// them all multiplies every render the sweep makes: a seed walked value by value made ten thousand arrangements of its
+/// device, and each control the fixture cannot hear is then rendered against every one of them. The picks are a function
+/// of the declared range only, so the walk is the same on every run and every machine.
+constexpr int kSteppedWalkBound = 128;
+constexpr int kSteppedWalkPoints = 16;
+std::vector<int> steppedValuesToWalk(const device::ParamDesc& d) {
+	const auto lo = static_cast<int>(std::lround(d.min));
+	const auto hi = static_cast<int>(std::lround(d.max));
+	std::vector<int> values;
+	if (hi < lo) {
+		return values;
+	}
+	const long count = static_cast<long>(hi) - static_cast<long>(lo) + 1;
+	if (d.names.size() > 0 || count <= kSteppedWalkBound) {
+		for (int v = lo; v <= hi; ++v) {
+			values.push_back(v);
+		}
+		return values;
+	}
+	for (int i = 0; i < kSteppedWalkPoints; ++i) {
+		values.push_back(lo + static_cast<int>((count - 1) * i / (kSteppedWalkPoints - 1)));
+	}
+	values.push_back(std::clamp(static_cast<int>(std::lround(d.def)), lo, hi));
+	std::sort(values.begin(), values.end());
+	values.erase(std::unique(values.begin(), values.end()), values.end());
+	return values;
+}
+
 /// HOW MANY FRAMES BEFORE THIS DEVICE CAN BE HEARD.
 ///
 /// **SKLITTER'S ANSWER CHANGED WITH ITS DEFAULT MODE** (the default mode is now Shuffle). In
@@ -961,10 +993,11 @@ TEST_CASE("EVERY audio device: a hot signal through extreme settings stays a fin
 			// A "stepped" control with max below min is a declaration somebody forgot to finish, and
 			// it would make this loop silently contribute nothing.
 			CHECK_MESSAGE(hi >= lo, "stepped control with max below min on ", who);
-			// EVERY VALUE OF EVERY STEPPED CONTROL, one control at a time. The full cross product is
+			// EVERY VALUE OF EVERY STEPPED CONTROL, one control at a time (a number of more than `kSteppedWalkBound`
+			// values at a bounded set of them: `steppedValuesToWalk`). The full cross product is
 			// not the claim — a device with four choices of eight would be four thousand renders for a
 			// property that is about each DSP path being sane, not about their combinations.
-			for (int v = lo; v <= hi; ++v) {
+			for (const int v : steppedValuesToWalk(desc->params[p])) {
 				overrides.push_back({ p, static_cast<float>(v) });
 			}
 		}
@@ -2410,9 +2443,8 @@ HonestySweep honestySweep(const std::function<bool(const device::Descriptor&)>& 
 			}
 			const device::ParamDesc& d = desc->params[p];
 			if (d.stepped) {
-				const auto lo = static_cast<int>(std::lround(d.min));
-				const auto hi = static_cast<int>(std::lround(d.max));
-				for (int v = lo; v <= hi; ++v) {
+				// Value by value, except a number of more than `kSteppedWalkBound` values (`steppedValuesToWalk`).
+				for (const int v : steppedValuesToWalk(d)) {
 					DeviceRow row = enabledRowFor(*desc);
 					row.field[p] = static_cast<float>(v);
 					arrangements.push_back(row);
@@ -3313,7 +3345,11 @@ void checkHonesty(const HonestySweep& sweep, int examinedFloor, int arrangements
 /// sharded (MEASURED 2026-10-18 at load ~28: Drawn 185 s, Resonate 182 s, SKLITTER 110 s, the other twenty ~140 s
 /// together, in one case that was 485 s of the suite's 505). By NAME, and each named part REQUIREs that it found its
 /// device, so a rename goes red instead of quietly moving the device into the catch-all.
-constexpr std::string_view kHonestySweptAlone[] = { "Drawn", "Resonate", "SKLITTER" };
+///
+/// AND THE THREE SLOWEST OF THE REST, for the same reason: the Rack (twenty controls this fixture cannot hear, each
+/// rendered against every arrangement of a device that is slow to build), the Delay and the Eroder were over half of the
+/// catch-all's time between them. Alone, no part of the sweep is long enough to press a shard's time limit on a slow runner.
+constexpr std::string_view kHonestySweptAlone[] = { "Drawn", "Resonate", "SKLITTER", "Rack", "Delay", "Eroder" };
 
 HonestySweep honestySweepOf(std::string_view name) {
 	HonestySweep sweep = honestySweep([name](const device::Descriptor& d) { return deviceName(d) == name; });
@@ -3336,6 +3372,18 @@ TEST_CASE("Resonate: every declared control changes the sound in SOME arrangemen
 
 TEST_CASE("SKLITTER: every declared control changes the sound in SOME arrangement") {
 	checkHonesty(honestySweepOf("SKLITTER"), 30, 175);
+}
+
+TEST_CASE("Rack: every declared control changes the sound in SOME arrangement") {
+	checkHonesty(honestySweepOf("Rack"), 28, 195); // 29 examined over 201 arrangements
+}
+
+TEST_CASE("Delay: every declared control changes the sound in SOME arrangement") {
+	checkHonesty(honestySweepOf("Delay"), 29, 165); // 30 over 169
+}
+
+TEST_CASE("Eroder: every declared control changes the sound in SOME arrangement") {
+	checkHonesty(honestySweepOf("Eroder"), 75, 400); // 78 over 412
 }
 
 TEST_CASE("EVERY declared control of EVERY other device changes the sound in SOME arrangement") {

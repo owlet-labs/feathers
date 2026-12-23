@@ -13,20 +13,25 @@ The picture is the run seen from the side: the ramps zigzag down, and the marble
 engine has them, so what you see rolling is what you hear.
 
 - **The drop** (how a marble is made and how hard it lands): Feed (what drops a marble: Hits, every onset in the
-  input; Clock, one every step of a synced rate; Both; or Trig, the Trig alone), Trig (the house trigger: a rise
+  input; Clock, one every step of a synced rate, or with Poisson on at random, the step their average gap; Both;
+  or Trig, the Trig alone), Trig (the house trigger: a rise
   drops a marble under every Feed, from a route such as a sequencer's or a press on the pad), Size (how long a slice each marble carries, from a
   click to a phrase fragment), and Height (how far the marble falls onto the first ramp, which sets how long its
   first bounce is; with Sync on, in beats). Height is a handle on the picture, the drop point at the top.
 - **The bounce** (what each landing sounds like): Bounce (how springy the marbles are: low and a marble thuds
   twice and stops, high and it chatters down a long train of quickening repeats), Spin (how much each bounce
   shifts the marble's pitch, up or down, so a train rises or falls as it settles), and Wobble (how unevenly it
-  bounces, so a train sounds tossed rather than clockwork; Seed picks which wobble).
+  bounces, so a train sounds tossed rather than clockwork; Seed picks which wobble), and Bounce Var (how different
+  each marble's own springiness is, fixed when it drops: some springier, some deader).
 - **The track** (where it rolls and for how long): Levels (how many ramps, one to six), Slope (how steep they are,
   so how fast a marble rolls from one drop to the next; a handle on the picture, the ramps' tilt), Rumble (how
   loud a marble is while it rolls: at 0 only the bounces sound, raised it chatters along the ramp as a fast
   stutter whose rate follows its speed), and Width (how far the ramps reach across the stereo field).
-- **Clack** (how loud marbles are when they hit each other, a glassy tick of their own; and each pushes the other
-  on). At 0 they pass through each other in silence.
+- **Clack** (how loud marbles are when they hit each other, a tick of their own; and each pushes the other on).
+  At 0 they pass through each other in silence. Clack Zone (what the marbles are made of: its zone is the material,
+  one of eight — Glass, Steel, Wood, Bell, Click, Chime, Stone, Tin — and its place in the zone that material's own
+  parameter; every lap of it colours the eight differently) and Clack Var (how different each marble's tick is,
+  higher or lower and ringing longer or shorter, so a pile-up is a scatter of tones).
 - **What only shapes the result**: HP Wet and Sub Thru (the house's highpass on the marbles, after them and inside
   the mix), Mix, Seed.
 
@@ -41,11 +46,12 @@ engine has them, so what you see rolling is what you hear.
 5. Bend the trains with **Spin**: up for a rising ping-pong whoop, down for a falling one. Add **Wobble** so it
    stops sounding mechanical.
 6. Raise **Rumble** so marbles rattle along the ramps between drops, and **Clack** so a busy part builds a pile-up
-   of glassy ticks.
+   of ticks. Pick what they are made of with **Clack Zone**, and raise **Clack Var** and **Bounce Var** so no two
+   marbles sound or bounce alike.
 7. For pads and drones, set **Feed** to Clock, so marbles drop on the grid rather than on hits, and take a longer
    **Size**.
-   Or route a sequencer or a modulator's trigger into **Trig** and set Feed to Trig, so marbles drop where the
-   pattern says.
+   Turn on **Poisson** for a scattered rain of marbles instead of a grid. Or route a sequencer or a modulator's
+   trigger into **Trig** and set Feed to Trig, so marbles drop where the pattern says.
 8. On a drum bus, raise **HP Wet** to keep the bouncing out of the kick, and turn on **Sub Thru**.
 
 ## Design notes (engine)
@@ -69,8 +75,17 @@ engine has them, so what you see rolling is what you hear.
   times a ramp, so its rate rises with rolling speed.
 - **Where a marble is is where it sounds.** Its pan follows its position along the ramp, alternate ramps running
   opposite ways, scaled by Width. Its position is published to the picture.
-- **Clack** is a short resonant tick (a decaying sine pair, glass-like), tuned by the marble's Size and as loud as
-  the marble's slice. Two marbles closer than a marble's width on the same ramp, closing, exchange speeds; one
+- **Clack** is a short resonant tick of up to three decaying partials over a base pitch set by the marble's Size,
+  as loud as the marble's slice. Clack Zone is the house's zoned coordinate: eight materials a lap, each its own
+  recipe of partials with its parameter across the zone, and behind the one number a bank of four phi triangles
+  (φ^-½, φ^½, φ, φ^1.5 of it) that bends every material's brightness, inharmonic stretch, ring and pitch, so the
+  coordinate never repeats. Every material and place is normalised to the same energy, so Clack sets the loudness
+  and the zone only the colour. Glass at its centre is the original tick.
+- **The Vars are each marble's own physics**, drawn from the Seed when it drops (and only while that Var is up, so
+  at 0 the Seed changes nothing): Bounce Var moves its Bounce by up to half Bounce's span, Clack Var its tick's
+  pitch by up to an octave and its ring by up to 0.7 of one. Wobble, by contrast, varies every bounce.
+- **Poisson** draws the clock's drops from the house's random-events core (memoryless: exponential gaps, a Poisson
+  count), at Rate's step as the mean gap, on a stream of its own from the Seed. Two marbles closer than a marble's width on the same ramp, closing, exchange speeds; one
   landing on another that is still bouncing knocks it off along the ramp. At 0 there are no collisions at all.
 - **Loudness is normalised** to the number of marbles in play, so a busy part doesn't pile up past the input's
   level. It is measured, not assumed: marbles dropped by hits carry different slices and add up out of phase
@@ -80,4 +95,4 @@ engine has them, so what you see rolling is what you hear.
   settles in the cup and the output snaps to 0.
 - **The clock drops only while the input sounds**, so a Clock run over silence carries no marbles of silence (whose
   clacks would tick on nothing) and the tail still ends.
-- The onset detector is Murmuration's predator. Every addition (Rumble, Clack, Spin, Wobble) is inert at 0.
+- The onset detector is Murmuration's predator. Every addition (Rumble, Clack, Spin, Wobble, both Vars) is inert at 0.

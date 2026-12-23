@@ -33,6 +33,7 @@
 #include "plugin/ui/value_box.h"
 #include "plugin/ui/wet_highpass_control.h"
 #include "plugin/ui/widget_registry.h"
+#include "plugin/ui/zone_coord_cell.h"
 
 #include <memory>
 #include <string>
@@ -45,9 +46,11 @@
 //   │  the run, large — the fall ◆ and the tilt ◆ as handles   │
 //   └─────────────────────────────────────────────────────────┘
 //   DROP
-//   (◉) [Hits | Clock | Both | Trig] [Rate] (◯)Size [Sync] [Height]   (Rate while the clock drops; Height Beats in
-//   BOUNCE                      TRACK                                   Height's cell while Sync is on)
-//   (◯)Bounce (◯)Spin (◯)Wobble  [Levels] (◯)Slope (◯)Rumble (◯)Width (◯)Clack
+//   (◉) [Hits | Clock | Both | Trig] [Rate] [Poisson] (◯)Size [Sync] [Height]   (Rate and Poisson while the clock
+//   BOUNCE                                TRACK                                  drops; Height Beats in Height's cell
+//   (◯)Bounce (◯)B.Var (◯)Spin (◯)Wobble  [Levels] (◯)Slope (◯)Rumble (◯)Width   while Sync is on)
+//   CLACK
+//   (◯)Clack [Zone·Glass] (◯)C.Var
 //   ─────────────────────────────────────────────────────────
 //   [Seed]                               (◯)HP Wet [Sub Thru]   (◯)Mix
 //
@@ -79,8 +82,8 @@ public:
 	static constexpr float kChipWidth = 64.0f;
 	static constexpr float kSegmentHeight = 18.0f;
 	static constexpr float kPictureHeight = 240.0f;
-	/// THE WIDEST ROW, Bounce and Track's: eight cells and the gap between the groups.
-	static constexpr float kContentWidth = 8.0f * kCell + kGroupGap;
+	/// THE WIDEST ROW, Drop's: nine cells.
+	static constexpr float kContentWidth = 9.0f * kCell;
 
 	//-- test seams ---------------------------------------------------------------------------------//
 	[[nodiscard]] visage::Frame* widgetForTest(fx::marble::Param p) const;
@@ -100,6 +103,7 @@ private:
 	float dropY_ = 0.0f; ///< where the group labels sit, for `draw`
 	float bounceY_ = 0.0f;
 	float trackX_ = 0.0f;
+	float clackY_ = 0.0f;
 	float stripY_ = 0.0f;
 
 	mutable std::vector<std::unique_ptr<DeviceControl>> controls_;
@@ -107,11 +111,13 @@ private:
 	std::unique_ptr<TrigPad> trig_;
 	std::unique_ptr<SegmentedControl> feed_;
 	std::unique_ptr<ValueBox> rate_;
+	std::unique_ptr<SwitchChip> poisson_;
 	std::unique_ptr<Knob> size_;
 	std::unique_ptr<SwitchChip> sync_;
 	std::unique_ptr<ValueBox> height_;
 	std::unique_ptr<ValueBox> heightBeats_;
 	std::unique_ptr<Knob> bounce_;
+	std::unique_ptr<Knob> bounceVar_;
 	std::unique_ptr<Knob> spin_;
 	std::unique_ptr<Knob> wobble_;
 	std::unique_ptr<ValueBox> levels_;
@@ -119,6 +125,8 @@ private:
 	std::unique_ptr<Knob> rumble_;
 	std::unique_ptr<Knob> width_;
 	std::unique_ptr<Knob> clack_;
+	std::unique_ptr<ZoneCoordCell> clackZone_;
+	std::unique_ptr<Knob> clackVar_;
 	std::unique_ptr<ValueBox> seed_;
 	std::unique_ptr<WetHighpassControl> hp_; ///< HP Wet and Sub Thru, the house element
 	std::unique_ptr<Knob> mix_;

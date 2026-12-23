@@ -32,6 +32,7 @@
 #include "plugin/ui/value_box.h"
 #include "plugin/ui/vertical_fader.h"
 #include "plugin/ui/widget_registry.h"
+#include "plugin/ui/zone_coord_cell.h"
 
 #include <memory>
 #include <vector>
@@ -46,15 +47,16 @@
 //   │        ╲═══════◆       │ ┃U           each a ModHandle, so they take modulation and need no knob beside them.
 //   │   ●╱═══════            │ ┃N           BOUNCE: how springy, standing beside the bouncing it sets
 //   └────────────────────────┘ ┃CE
-//   (◦)SPIN  (◦)WOBBLE (◦)RUMBLE            how each train bends, how even it is, how loud the roll
-//   (◦)CLACK (◦)WIDTH  (◦)MIX               the pile-ups, the spread, how much of it
+//   (◦)SPIN  (◦)WOBBLE [B.VAR] (◦)RUMBLE    how each train bends, how even it is, how alike the marbles are, the roll
+//   (◦)CLACK [ZONE·Glass] (◦)C.VAR (◦)MIX   the pile-ups: how loud, what they are made of, how alike, how much of it
 //
-// Rate, Size, Sync, Height Beats, HP Wet, Sub Thru and Seed are the window's (`MarbleExpanded`), which offers every
-// control here and those.
+// Rate, Poisson, Size, Sync, Height Beats, Width, HP Wet, Sub Thru and Seed are the window's (`MarbleExpanded`), which
+// offers every control here and those. Clack Zone is the house's zoned coordinate, so a `ZoneCoordCell`: a box for the
+// number and its zone's name as the dropdown.
 //
 // WHAT REACHES WHAT, because the reachability guard takes this card's word: Feed — a segmented control; Trig — the pad;
-// Levels — a value box; Height and Slope — gestures on the picture; Bounce — the fader; the rest knobs; Enabled — the
-// square in the head, drawn by `FxCard` and answered here.
+// Levels — a value box; Height and Slope — gestures on the picture; Bounce — the fader; Clack Zone — a coordinate cell;
+// the rest knobs; Enabled — the square in the head, drawn by `FxCard` and answered here.
 
 namespace feathers::ui {
 
@@ -85,7 +87,7 @@ public:
 	static constexpr float kPadCell = 22.0f;
 	static constexpr float kLevelsWidth = 46.0f;
 	static constexpr float kSegmentHeight = 18.0f;
-	static constexpr size_t kCells = 3;
+	static constexpr size_t kCells = 4;
 
 	[[nodiscard]] static float openHeight() { return kCardUnitHeight; }
 	[[nodiscard]] static constexpr float foldedHeight() { return kSlotHeadHeight; }
@@ -111,9 +113,11 @@ private:
 	std::unique_ptr<VerticalFader> bounce_;
 	std::unique_ptr<Knob> spin_;
 	std::unique_ptr<Knob> wobble_;
+	std::unique_ptr<Knob> bounceVar_;
 	std::unique_ptr<Knob> rumble_;
 	std::unique_ptr<Knob> clack_;
-	std::unique_ptr<Knob> width_;
+	std::unique_ptr<ZoneCoordCell> clackZone_;
+	std::unique_ptr<Knob> clackVar_;
 	std::unique_ptr<Knob> mix_;
 	ModState* mod_ = nullptr;
 	EditHistory* history_ = nullptr;

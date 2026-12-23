@@ -73,7 +73,7 @@ void MarbleRun::prepare(double sampleRate) {
 	powerStep_ = 1.0 - std::exp(-1.0 / std::max(1.0, kNormSeconds * sampleRate_));
 	attackSamples_ = std::max(1, static_cast<int>(std::lround(kAttackSeconds * sampleRate_)));
 	releaseSamples_ = std::max(1, static_cast<int>(std::lround(kReleaseSeconds * sampleRate_)));
-	clackRadius_ = static_cast<float>(std::exp(-kLn1000 / (kClackT60 * sampleRate_)));
+	poisson_.setSampleRate(sampleRate_);
 	clackHoldTicks_ = std::max(1, static_cast<int>(std::lround(kClackCooldownSeconds * sampleRate_ / kTickSamples)));
 	quietLimit_ = static_cast<uint64_t>(std::lround(kQuietSeconds * sampleRate_));
 	mix_.prepare(sampleRate_);
@@ -86,6 +86,8 @@ void MarbleRun::seedFrom(int seed) noexcept {
 	s ^= s >> 16;
 	rng_ = s == 0 ? 1u : s;
 	seedLatched_ = seed;
+	// THE POISSON CLOCK's OWN STREAM, so the wobble and the Vars draw the same whether it runs or not.
+	poisson_.seed(static_cast<uint64_t>(static_cast<uint32_t>(seed)) ^ 0x6d61726231ull);
 }
 
 void MarbleRun::reset() noexcept {
@@ -158,7 +160,7 @@ int MarbleRun::onTrackForTest() const noexcept {
 
 void MarbleRun::startFall(Slot& s) noexcept {
 	s.fall = fallSeconds();
-	s.e = restitutionOf(target_.bounce);
+	s.e = restitutionOf(bounceOf(target_.bounce, target_.bounceVar, s.bounceU));
 	s.train = landingsOf(s.fall, s.e, rampGain(s.level));
 	s.k = 0;
 	s.phase = Phase::Falling;
@@ -216,12 +218,15 @@ void MarbleRun::drop() noexcept {
 	s.pan = panOf(0, s.x, target_.width);
 	const PanGains g = panGains(s.pan);
 	s.gains = { g.left * kSqrt2, g.right * kSqrt2 };
-	const double f1 = std::min(clackHzOf(size), 0.40 * sampleRate_);
-	const double f2 = std::min(f1 * kClackRatio, 0.45 * sampleRate_);
-	const double w1 = kTwoPi * f1 / sampleRate_;
-	const double w2 = kTwoPi * f2 / sampleRate_;
-	s.clackCoef = { static_cast<float>(clackRadius_ * std::cos(w1)), static_cast<float>(clackRadius_ * std::sin(w1)),
-		            static_cast<float>(clackRadius_ * std::cos(w2)), static_cast<float>(clackRadius_ * std::sin(w2)) };
+	s.clackBase = clackHzOf(size);
+	// ITS OWN PHYSICS (the Vars): drawn only while a Var is up, so at 0 nothing is drawn and the seed changes nothing.
+	if (target_.bounceVar > 0.0f) {
+		s.bounceU = 2.0 * nextUnit() - 1.0;
+	}
+	if (target_.clackVar > 0.0f) {
+		s.pitchU = 2.0 * nextUnit() - 1.0;
+		s.ringU = 2.0 * nextUnit() - 1.0;
+	}
 	startFall(s);
 	++s.countdown; // THE DROP'S OWN SAMPLE is counted down below it, in this sample's pass: the fall starts on the next
 	lastDropAt_ = sampleCount_;
@@ -271,8 +276,23 @@ void MarbleRun::land(int index) noexcept {
 void MarbleRun::ringClack(Slot& s) noexcept {
 	const double loud = std::min(1.0, static_cast<double>(s.peak) / kClackPeakReference);
 	const double amp = kClackGain * static_cast<double>(target_.clack) * rampGain(s.level) * loud;
-	s.clack[0] += static_cast<float>(amp);
-	s.clack[2] += static_cast<float>(0.5 * amp);
+	// THE MATERIAL AS IT IS NOW (Clack Zone may be modulated), with this marble's own Var: each partial's rotation is set,
+	// and struck into its real part. A partial still ringing from the last clack rings on at the new one's rotation.
+	const double var = static_cast<double>(std::clamp(target_.clackVar, 0.0f, 1.0f));
+	const ClackRecipe r = clackRecipe(target_.clackZone, s.clackBase, var * kClackVarOctaves * s.pitchU,
+	                                  var * kClackVarRing * s.ringU, sampleRate_);
+	for (size_t i = 0; i < static_cast<size_t>(kClackPartials); ++i) {
+		const ClackPartial& q = r[i];
+		s.struck[i] = amp * q.amp;
+		if (q.amp <= 0.0) {
+			continue;
+		}
+		const double radius = std::exp(-kLn1000 / (q.t60 * sampleRate_));
+		const double w = kTwoPi * q.hz / sampleRate_;
+		s.clackCoef[2 * i] = static_cast<float>(radius * std::cos(w));
+		s.clackCoef[2 * i + 1] = static_cast<float>(radius * std::sin(w));
+		s.clack[2 * i] += static_cast<float>(amp * q.amp);
+	}
 }
 
 void MarbleRun::collide() noexcept {
@@ -411,6 +431,10 @@ void MarbleRun::processFrames(float* left, float* right, int frames, bool mono) 
 	const Feed feed = static_cast<Feed>(std::clamp(target_.feed, 0, static_cast<int>(Feed::kCount) - 1));
 	const bool hitsFeed = feed == Feed::Hits || feed == Feed::Both;
 	const bool clockFeed = feed == Feed::Clock || feed == Feed::Both;
+	const bool poisson = target_.poisson;
+	dsp::RandomEventSettings poissonSettings {};
+	poissonSettings.timing = dsp::EventTiming::Poisson;
+	poissonSettings.rateHz = 1.0 / std::max(1.0e-6, div * spb);
 	const float rumble = std::clamp(target_.rumble, 0.0f, 1.0f);
 	const int levels = std::clamp(target_.levels, 1, kMaxLevels);
 
@@ -457,11 +481,16 @@ void MarbleRun::processFrames(float* left, float* right, int frames, bool mono) 
 		}
 		// THE CLOCK: a drop on every grid line it crosses, while the input sounds.
 		const int64_t step = static_cast<int64_t>(std::floor(beats_ / div));
+		const bool sounding = std::max(onsetFast_, std::fabs(mid)) > kClockFloor;
 		if (step != lastStep_) {
 			lastStep_ = step;
-			if (clockFeed && std::max(onsetFast_, std::fabs(mid)) > kClockFloor) {
+			if (clockFeed && !poisson && sounding) {
 				dropNow = true;
 			}
+		}
+		// UNDER POISSON the clock's drops fall at random, exponential gaps averaging Rate's step (`dsp::RandomEvents`).
+		if (clockFeed && poisson && poisson_.next(poissonSettings) != 0.0f && sounding) {
+			dropNow = true;
 		}
 		beats_ += beatsPerSample;
 		if (trigPending_) {
@@ -554,8 +583,8 @@ void MarbleRun::processFrames(float* left, float* right, int frames, bool mono) 
 					p->on = false;
 				}
 			}
-			// THE CLACK'S TWO PARTIALS, each a phasor struck into its real part and heard from its imaginary.
-			for (size_t c = 0; c < 4; c += 2) {
+			// THE CLACK'S PARTIALS, each a phasor struck into its real part and heard from its imaginary.
+			for (size_t c = 0; c < s.clack.size(); c += 2) {
 				const float a = s.clack[c];
 				const float b = s.clack[c + 1];
 				if (a == 0.0f && b == 0.0f) {

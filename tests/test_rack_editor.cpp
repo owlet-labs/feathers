@@ -8675,8 +8675,8 @@ TEST_CASE("Marble Run's card: inside itself, nothing overlapping, under every Fe
 				CHECK(bounce->height() == doctest::Approx(view->height()));
 				CHECK(bounce->x() >= view->x() + view->width());
 				for (const mbl::Param p : { mbl::Param::Feed, mbl::Param::Trig, mbl::Param::Levels, mbl::Param::Spin,
-				                            mbl::Param::Wobble, mbl::Param::Rumble, mbl::Param::Clack, mbl::Param::Width,
-				                            mbl::Param::Mix }) {
+				                            mbl::Param::Wobble, mbl::Param::BounceVar, mbl::Param::Rumble, mbl::Param::Clack,
+				                            mbl::Param::ClackZone, mbl::Param::ClackVar, mbl::Param::Mix }) {
 					CAPTURE(static_cast<int>(p));
 					CHECK(card->widgetForTest(p)->isVisible());
 				}
@@ -8716,7 +8716,7 @@ TEST_CASE("Marble Run's window: every control, inside it, nothing overlapping, R
 				visage::Frame* w = window.widgetForTest(param);
 				REQUIRE(w != nullptr);
 				bool shown = true;
-				if (param == mbl::Param::Rate) {
+				if (param == mbl::Param::Rate || param == mbl::Param::Poisson) {
 					shown = feed == 1 || feed == 2; // Clock, Both
 				}
 				else if (param == mbl::Param::Height) {

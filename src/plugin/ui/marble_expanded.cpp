@@ -21,6 +21,7 @@
 
 #include "plugin/ui/marble_expanded.h"
 
+#include "plugin/ui/generic_card.h"
 #include "plugin/ui/marble_card.h"
 #include "plugin/ui/plot_grid.h"
 #include "plugin/ui/theme.h"
@@ -45,11 +46,13 @@ MarbleExpanded::MarbleExpanded(backplane::DeviceHost& host, WidgetRegistry& regi
 	                                  [&host, id](uint32_t& fires) { return marbleTrigFires(host, id, fires); });
 	feed_ = std::make_unique<SegmentedControl>(control(mbl::Param::Feed), registry, mbl::kFeedNames, notifier_);
 	rate_ = std::make_unique<ValueBox>(control(mbl::Param::Rate), "Rate");
+	poisson_ = std::make_unique<SwitchChip>(control(mbl::Param::Poisson), "Poisson");
 	size_ = knob(mbl::Param::Size, "Size");
 	sync_ = std::make_unique<SwitchChip>(control(mbl::Param::Sync), "Sync");
 	height_ = std::make_unique<ValueBox>(control(mbl::Param::Height), "Height");
 	heightBeats_ = std::make_unique<ValueBox>(control(mbl::Param::HeightBeats), "Height");
 	bounce_ = knob(mbl::Param::Bounce, "Bounce");
+	bounceVar_ = knob(mbl::Param::BounceVar, "B. Var");
 	spin_ = knob(mbl::Param::Spin, "Spin");
 	wobble_ = knob(mbl::Param::Wobble, "Wobble");
 	levels_ = std::make_unique<ValueBox>(control(mbl::Param::Levels), "Levels");
@@ -57,14 +60,19 @@ MarbleExpanded::MarbleExpanded(backplane::DeviceHost& host, WidgetRegistry& regi
 	rumble_ = knob(mbl::Param::Rumble, "Rumble");
 	width_ = knob(mbl::Param::Width, "Width");
 	clack_ = knob(mbl::Param::Clack, "Clack");
+	clackZone_ = std::make_unique<ZoneCoordCell>(control(mbl::Param::ClackZone), "Zone",
+	                                             GenericCard::zoneNamesFor(mbl::kParamDescs[static_cast<size_t>(mbl::Param::ClackZone)]),
+	                                             ZoneSelect::kCoordinatePerLap);
+	clackZone_->setFaceDiameter(kKnobDiameter);
+	clackVar_ = knob(mbl::Param::ClackVar, "C. Var");
 	seed_ = std::make_unique<ValueBox>(control(mbl::Param::Seed), "Seed");
 	mix_ = knob(mbl::Param::Mix, "Mix");
 	hp_ = std::make_unique<WetHighpassControl>(control(mbl::Param::HpWet), nullptr, control(mbl::Param::SubThru), notifier_,
 	                                           kKnobDiameter);
 	for (visage::Frame* f : std::initializer_list<visage::Frame*> {
-	         view_.get(), trig_.get(), feed_.get(), rate_.get(), size_.get(), sync_.get(), height_.get(), heightBeats_.get(),
-	         bounce_.get(), spin_.get(), wobble_.get(), levels_.get(), slope_.get(), rumble_.get(), width_.get(), clack_.get(),
-	         seed_.get(), mix_.get() }) {
+	         view_.get(), trig_.get(), feed_.get(), rate_.get(), poisson_.get(), size_.get(), sync_.get(), height_.get(),
+	         heightBeats_.get(), bounce_.get(), bounceVar_.get(), spin_.get(), wobble_.get(), levels_.get(), slope_.get(),
+	         rumble_.get(), width_.get(), clack_.get(), clackZone_.get(), clackVar_.get(), seed_.get(), mix_.get() }) {
 		addChild(f);
 	}
 	hp_->addTo(*this);
@@ -87,12 +95,12 @@ bool MarbleExpanded::isLive(mbl::Param p) const {
 }
 
 int MarbleExpanded::stateKey() const {
-	return (isLive(mbl::Param::Rate) ? 1 : 0) | (isLive(mbl::Param::HeightBeats) ? 2 : 0);
+	return (isLive(mbl::Param::Rate) ? 1 : 0) | (isLive(mbl::Param::HeightBeats) ? 2 : 0);  // Poisson's gate is Rate's
 }
 
 void MarbleExpanded::modulationBound(ModState* mod, EditHistory* history) {
-	for (Knob* k : { size_.get(), bounce_.get(), spin_.get(), wobble_.get(), slope_.get(), rumble_.get(), width_.get(),
-	                 clack_.get(), mix_.get() }) {
+	for (Knob* k : { size_.get(), bounce_.get(), bounceVar_.get(), spin_.get(), wobble_.get(), slope_.get(), rumble_.get(),
+	                 width_.get(), clack_.get(), clackVar_.get(), mix_.get() }) {
 		k->setModulation(mod, history);
 	}
 	hp_->setModulation(mod, history);
@@ -103,7 +111,7 @@ void MarbleExpanded::modulationBound(ModState* mod, EditHistory* history) {
 }
 
 visage::Point MarbleExpanded::minimumSize() const {
-	const float h = kPad + kPictureHeight + kRowGap + 2.0f * (kLabelHeight + kCellHeight + kRowGap) + kCellHeight + kPad;
+	const float h = kPad + kPictureHeight + kRowGap + 3.0f * (kLabelHeight + kCellHeight + kRowGap) + kCellHeight + kPad;
 	return { kPad * 2.0f + kContentWidth, h };
 }
 
@@ -125,7 +133,7 @@ void MarbleExpanded::layOut() {
 	float y = kPad;
 
 	// THE HERO, as wide as the window and as tall as the rows below leave it.
-	const float below = kRowGap + 2.0f * (kLabelHeight + kCellHeight + kRowGap) + kCellHeight + kPad;
+	const float below = kRowGap + 3.0f * (kLabelHeight + kCellHeight + kRowGap) + kCellHeight + kPad;
 	const float pictureHeight = std::max(kPictureHeight, height() - y - below);
 	view_->setBounds(left, y, width, pictureHeight);
 	y += pictureHeight + kRowGap;
@@ -141,11 +149,13 @@ void MarbleExpanded::layOut() {
 	feed_->setBounds(left + kCell, y + (kCellHeight - kSegmentHeight) * 0.5f, 3.0f * kCell - 6.0f, kSegmentHeight);
 	rate_->setBounds(left + 4.0f * kCell, boxY, kCell - 6.0f, ValueBox::kHeight);
 	rate_->setVisible(isLive(mbl::Param::Rate));
-	size_->setBounds(left + 5.0f * kCell, y, kCell, kCellHeight);
-	sync_->setBounds(left + 6.0f * kCell + 4.0f, chipY, kCell - 8.0f, SwitchChip::kHeight);
+	poisson_->setBounds(left + 5.0f * kCell + 4.0f, chipY, kCell - 8.0f, SwitchChip::kHeight);
+	poisson_->setVisible(isLive(mbl::Param::Poisson));
+	size_->setBounds(left + 6.0f * kCell, y, kCell, kCellHeight);
+	sync_->setBounds(left + 7.0f * kCell + 4.0f, chipY, kCell - 8.0f, SwitchChip::kHeight);
 	const bool synced = isLive(mbl::Param::HeightBeats);
-	height_->setBounds(left + 7.0f * kCell, boxY, kCell - 6.0f, ValueBox::kHeight);
-	heightBeats_->setBounds(left + 7.0f * kCell, boxY, kCell - 6.0f, ValueBox::kHeight);
+	height_->setBounds(left + 8.0f * kCell, boxY, kCell - 6.0f, ValueBox::kHeight);
+	heightBeats_->setBounds(left + 8.0f * kCell, boxY, kCell - 6.0f, ValueBox::kHeight);
 	height_->setVisible(!synced);
 	heightBeats_->setVisible(synced);
 	y += kCellHeight + kRowGap;
@@ -156,14 +166,23 @@ void MarbleExpanded::layOut() {
 	y += kLabelHeight;
 	const float rowBoxY = y + (kCellHeight - ValueBox::kHeight) * 0.5f;
 	bounce_->setBounds(left, y, kCell, kCellHeight);
-	spin_->setBounds(left + kCell, y, kCell, kCellHeight);
-	wobble_->setBounds(left + 2.0f * kCell, y, kCell, kCellHeight);
-	trackX_ = left + 3.0f * kCell + kGroupGap;
+	bounceVar_->setBounds(left + kCell, y, kCell, kCellHeight);
+	spin_->setBounds(left + 2.0f * kCell, y, kCell, kCellHeight);
+	wobble_->setBounds(left + 3.0f * kCell, y, kCell, kCellHeight);
+	trackX_ = left + 4.0f * kCell + kGroupGap;
 	levels_->setBounds(trackX_, rowBoxY, kCell - 6.0f, ValueBox::kHeight);
 	slope_->setBounds(trackX_ + kCell, y, kCell, kCellHeight);
 	rumble_->setBounds(trackX_ + 2.0f * kCell, y, kCell, kCellHeight);
 	width_->setBounds(trackX_ + 3.0f * kCell, y, kCell, kCellHeight);
-	clack_->setBounds(trackX_ + 4.0f * kCell, y, kCell, kCellHeight);
+	y += kCellHeight + kRowGap;
+
+	// CLACK: how loud the meetings are, what the marbles are made of (the material, its parameter, the lap's colour), and
+	// how alike their ticks are.
+	clackY_ = y;
+	y += kLabelHeight;
+	clack_->setBounds(left, y, kCell, kCellHeight);
+	clackZone_->setBounds(left + kCell, y, kCell, kCellHeight);
+	clackVar_->setBounds(left + 2.0f * kCell, y, kCell, kCellHeight);
 	y += kCellHeight + kRowGap;
 
 	// THE MASTER STRIP: Seed on the left; Mix — the one reached for most — last; HP Wet and Sub Thru beside it.
@@ -213,7 +232,8 @@ void MarbleExpanded::draw(visage::Canvas& canvas) {
 	const visage::Font label = font(kKnobLabelSize);
 	canvas.text("DROP", label, visage::Font::kLeft, kPad, dropY_, 8.0f * kCell, kLabelHeight);
 	canvas.text("BOUNCE", label, visage::Font::kLeft, kPad, bounceY_, 3.0f * kCell, kLabelHeight);
-	canvas.text("TRACK", label, visage::Font::kLeft, trackX_, bounceY_, 5.0f * kCell, kLabelHeight);
+	canvas.text("TRACK", label, visage::Font::kLeft, trackX_, bounceY_, 4.0f * kCell, kLabelHeight);
+	canvas.text("CLACK", label, visage::Font::kLeft, kPad, clackY_, 3.0f * kCell, kLabelHeight);
 	canvas.setColor(withAlpha(kLine, plot::kCoarseAlpha));
 	canvas.segment(kPad, stripY_, width() - kPad, stripY_, plot::kLineWidth, true);
 }
@@ -223,11 +243,13 @@ visage::Frame* MarbleExpanded::widgetForTest(mbl::Param p) const {
 	case mbl::Param::Feed: return feed_.get();
 	case mbl::Param::Trig: return trig_.get();
 	case mbl::Param::Rate: return rate_.get();
+	case mbl::Param::Poisson: return poisson_.get();
 	case mbl::Param::Size: return size_.get();
 	case mbl::Param::Sync: return sync_.get();
 	case mbl::Param::Height: return height_.get();
 	case mbl::Param::HeightBeats: return heightBeats_.get();
 	case mbl::Param::Bounce: return bounce_.get();
+	case mbl::Param::BounceVar: return bounceVar_.get();
 	case mbl::Param::Spin: return spin_.get();
 	case mbl::Param::Wobble: return wobble_.get();
 	case mbl::Param::Levels: return levels_.get();
@@ -235,6 +257,8 @@ visage::Frame* MarbleExpanded::widgetForTest(mbl::Param p) const {
 	case mbl::Param::Rumble: return rumble_.get();
 	case mbl::Param::Width: return width_.get();
 	case mbl::Param::Clack: return clack_.get();
+	case mbl::Param::ClackZone: return clackZone_.get();
+	case mbl::Param::ClackVar: return clackVar_.get();
 	case mbl::Param::HpWet: return hp_->hertz();
 	case mbl::Param::SubThru: return hp_->subThru();
 	case mbl::Param::Mix: return mix_.get();

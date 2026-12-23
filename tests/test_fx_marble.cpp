@@ -795,6 +795,284 @@ TEST_CASE("marbles meet only when the one behind is the faster, bouncing or not,
 	CHECK(moving >= 1); // and the bouncing-meets-rolling road was exercised
 }
 
+//--------------------------------------------------------------------------------------------------//
+// THE CLACK'S MATERIALS, THE VARS AND POISSON.                                                      //
+//--------------------------------------------------------------------------------------------------//
+
+TEST_CASE("Clack Zone: eight materials a lap, each its own parameter across its zone, every one as loud as Glass's centre") {
+	using K = marble::ClackKind;
+	// THE DECODE: the zone is the lap's eighth, the place the position inside it; it laps, and below zero too
+	CHECK(marble::decodeClackZone(marble::kClackZoneDefault).kind == K::Glass);
+	CHECK(marble::decodeClackZone(marble::kClackZoneDefault).position == doctest::Approx(0.5));
+	CHECK(marble::decodeClackZone(1.0625f).kind == K::Glass);
+	CHECK(marble::decodeClackZone(0.9f).kind == K::Tin);
+	CHECK(marble::decodeClackZone(0.9f).position == doctest::Approx(0.2).epsilon(1e-5));
+	CHECK(marble::decodeClackZone(-0.05f).kind == K::Tin);
+	CHECK(marble::decodeClackZone(-0.05f).position == doctest::Approx(0.6).epsilon(1e-5));
+	CHECK(marble::decodeClackZone(0.3f).kind == K::Wood); // 2.4 eighths
+	// GLASS AT ITS CENTRE IS THE FIRST TICK THIS DEVICE HAD: the base and kClackRatio above, half as loud, a 45 ms T60
+	const marble::ClackRecipe glass = marble::clackRecipe(marble::kClackZoneDefault, 2600.0, 0.0, 0.0, 48000.0);
+	CHECK(glass[0].hz == doctest::Approx(2600.0));
+	CHECK(glass[1].hz == doctest::Approx(2600.0 * marble::kClackRatio));
+	CHECK(glass[0].amp == doctest::Approx(1.0));
+	CHECK(glass[1].amp == doctest::Approx(0.5));
+	CHECK(glass[2].amp == 0.0);
+	CHECK(glass[0].t60 == doctest::Approx(marble::kClackT60));
+	// EVERY MATERIAL, EVERY PLACE, THE SAME ENERGY (sum of a^2 T60): Clack is the loudness, the zone the colour
+	const double reference = 1.0 * 1.0 * marble::kClackT60 + 0.5 * 0.5 * marble::kClackT60;
+	for (int z = 0; z < static_cast<int>(marble::kClackZones); ++z) {
+		for (const double place : { 0.0, 0.3, 0.5, 1.0 }) {
+			CAPTURE(z);
+			CAPTURE(place);
+			const float coord = static_cast<float>((z + std::min(place, 0.999)) / 8.0);
+			const marble::ClackRecipe r = marble::clackRecipe(coord, 1000.0, 0.0, 0.0, 1.0e9);
+			CHECK(marble::clackEnergy(r) == doctest::Approx(reference).epsilon(1e-9));
+		}
+	}
+	// EACH ONE'S PARAMETER, restated at its ends: Glass's and Tin's pitch an octave either way, Steel's ring 40 .. 320 ms,
+	// Chime's beat, Wood's and Stone's ring
+	const auto at = [](K k, double place) { return marble::clackPartials({ k, place }, 1000.0); };
+	CHECK(at(K::Glass, 0.0)[0].hz == doctest::Approx(500.0));
+	CHECK(at(K::Glass, 1.0)[0].hz == doctest::Approx(2000.0));
+	CHECK(at(K::Tin, 1.0)[2].hz == doctest::Approx(2000.0 * 2.14));
+	CHECK(at(K::Steel, 0.0)[0].t60 == doctest::Approx(0.040));
+	CHECK(at(K::Steel, 1.0)[0].t60 == doctest::Approx(0.320));
+	CHECK(at(K::Chime, 0.0)[1].hz / at(K::Chime, 0.0)[0].hz == doctest::Approx(1.003));
+	CHECK(at(K::Chime, 1.0)[1].hz / at(K::Chime, 1.0)[0].hz == doctest::Approx(1.053));
+	CHECK(at(K::Wood, 1.0)[0].t60 > at(K::Wood, 0.0)[0].t60);
+	CHECK(at(K::Stone, 0.5)[0].hz == doctest::Approx(180.0));
+	CHECK(at(K::Click, 0.5)[1].amp == 0.0);
+	// A PARTIAL ABOVE THE CEILING IS DROPPED
+	CHECK(marble::clackRecipe(0.9f, 20000.0, 0.0, 0.0, 48000.0)[2].amp == 0.0);
+}
+
+TEST_CASE("Clack Zone's colour: four phi triangles bend every material, neutral at the default and never the same twice") {
+	// AT THE DEFAULT every triangle reads its middle: no bend, so Glass's centre is the first tick exactly
+	const marble::ClackColour none = marble::clackColour(marble::kClackZoneDefault);
+	CHECK(none.bright == 0.0);
+	CHECK(none.stretch == 0.0);
+	CHECK(none.ring == 0.0);
+	CHECK(none.tune == 0.0);
+	// THE BANK, restated: triangle i at (c - c0) x rate_i + 1/4, bipolar
+	const auto tri = [](double x) {
+		const double f = x - std::floor(x);
+		return 2.0 * (1.0 - std::fabs(2.0 * f - 1.0)) - 1.0;
+	};
+	const double rates[] = { std::pow(1.618033988749895, -0.5), std::pow(1.618033988749895, 0.5), 1.618033988749895,
+		                     std::pow(1.618033988749895, 1.5) };
+	for (const float c : { 0.2f, 1.0625f, 3.7f, -2.3f, 517.4f }) {
+		CAPTURE(c);
+		const marble::ClackColour k = marble::clackColour(c);
+		const double d = static_cast<double>(c) - static_cast<double>(marble::kClackZoneDefault);
+		CHECK(k.bright == doctest::Approx(tri(d * rates[0] + 0.25)).epsilon(1e-9));
+		CHECK(k.stretch == doctest::Approx(tri(d * rates[1] + 0.25)).epsilon(1e-9));
+		CHECK(k.ring == doctest::Approx(tri(d * rates[2] + 0.25)).epsilon(1e-9));
+		CHECK(k.tune == doctest::Approx(tri(d * rates[3] + 0.25)).epsilon(1e-9));
+	}
+	// THE BENDS ON A TICK, restated: Steel at its centre with the bank at full tilt one way
+	marble::ClackColour full { 1.0, 1.0, 1.0, 1.0 };
+	const marble::ClackRecipe plain = marble::clackPartials({ marble::ClackKind::Steel, 0.5 }, 1000.0);
+	const marble::ClackRecipe bent = marble::coloured(plain, full);
+	const double tune = std::exp2(marble::kClackTuneOctaves);
+	CHECK(bent[0].hz == doctest::Approx(1000.0 * tune));
+	CHECK(bent[1].hz == doctest::Approx(1000.0 * std::pow(2.76, 1.0 + marble::kClackStretch) * tune));
+	CHECK(bent[2].amp == doctest::Approx(plain[2].amp * std::exp2(marble::kClackBrightOctaves)));
+	CHECK(bent[0].amp == doctest::Approx(plain[0].amp)); // the first partial is the tick's body: never brightened
+	CHECK(bent[1].t60 == doctest::Approx(plain[1].t60 * std::exp2(marble::kClackRingOctaves)));
+	// THE SAME MATERIAL AND PLACE ON ANOTHER LAP IS ANOTHER TICK, and as loud
+	const marble::ClackRecipe lap0 = marble::clackRecipe(marble::kClackZoneDefault, 2600.0, 0.0, 0.0, 1.0e9);
+	const marble::ClackRecipe lap1 = marble::clackRecipe(marble::kClackZoneDefault + 1.0f, 2600.0, 0.0, 0.0, 1.0e9);
+	CHECK(marble::decodeClackZone(marble::kClackZoneDefault + 1.0f).kind == marble::ClackKind::Glass);
+	CHECK(lap1[0].hz != doctest::Approx(lap0[0].hz));
+	CHECK(marble::clackEnergy(lap1) == doctest::Approx(marble::clackEnergy(lap0)).epsilon(1e-9));
+}
+
+namespace {
+
+/// TWO MARBLES 40 ms APART ON A SLOW RAMP, so the second lands on the first and they clack (the Clack case's setup).
+std::vector<float> twoHits() {
+	std::vector<float> in = hitAt(static_cast<size_t>(0.5 * kSampleRate), 1000);
+	const std::vector<float> second = hitAt(in.size(), 1000 + 1920);
+	for (size_t i = 0; i < in.size(); ++i) {
+		in[i] += second[i];
+	}
+	return in;
+}
+
+marble::Settings clacking() {
+	marble::Settings s = allWet();
+	s.levels = 1;
+	s.bounce = 1.0f;
+	s.slope = 0.0f;
+	s.clack = 1.0f;
+	return s;
+}
+
+double peakOfSlice(const Engine& e, int slot) {
+	double peak = 0.0;
+	for (int i = 0; i < e.sliceLengthForTest(slot); ++i) {
+		peak = std::max(peak, static_cast<double>(std::fabs(e.sliceForTest(slot, i))));
+	}
+	return peak;
+}
+
+} // namespace
+
+TEST_CASE("a clack rings the zone's material: its partials' pitches, rings and amplitudes are the recipe's") {
+	for (const float coord : { marble::kClackZoneDefault, 1.25f / 8.0f, 3.9f / 8.0f, 6.5f / 8.0f }) {
+		CAPTURE(coord);
+		marble::Settings s = clacking();
+		s.clackZone = coord;
+		Engine e;
+		prepared(e, s);
+		(void)render(e, twoHits());
+		REQUIRE(e.clacksForTest() == 1);
+		const marble::ClackRecipe r = marble::clackRecipe(coord, marble::clackHzOf(std::exp2(s.size)), 0.0, 0.0, kSampleRate);
+		for (int slot = 0; slot < 2; ++slot) {
+			// THE AMPLITUDE: Clack x kClackGain x the ramp's gain x how loud its slice is, x the partial's own
+			const double loud = std::min(1.0, peakOfSlice(e, slot) / 0.25);
+			for (int i = 0; i < marble::kClackPartials; ++i) {
+				CAPTURE(slot);
+				CAPTURE(i);
+				const auto q = r[static_cast<size_t>(i)];
+				CHECK(e.clackStruckForTest(slot, i) == doctest::Approx(marble::kClackGain * loud * q.amp).epsilon(1e-9));
+				if (q.amp > 0.0) {
+					CHECK(e.clackHzForTest(slot, i) == doctest::Approx(q.hz).epsilon(1e-4));
+					CHECK(e.clackT60ForTest(slot, i) == doctest::Approx(q.t60).epsilon(1e-3));
+				}
+			}
+		}
+	}
+}
+
+TEST_CASE("Clack Var 0 gives every marble the same tick whatever the seed; raised, each its own, within its reach") {
+	const auto ticks = [](float var, int seed) {
+		marble::Settings s = clacking();
+		s.clackVar = var;
+		s.seed = seed;
+		Engine e;
+		prepared(e, s);
+		(void)render(e, twoHits());
+		REQUIRE(e.clacksForTest() == 1);
+		std::array<double, 4> out { e.clackHzForTest(0, 0), e.clackHzForTest(1, 0), e.clackT60ForTest(0, 0),
+			                         e.clackT60ForTest(1, 0) };
+		return out;
+	};
+	const auto still = ticks(0.0f, 1);
+	CHECK(still == ticks(0.0f, 77));
+	CHECK(still[0] == doctest::Approx(still[1]));
+	const auto varied = ticks(1.0f, 1);
+	CHECK(varied == ticks(1.0f, 1));
+	CHECK(varied != ticks(1.0f, 77));
+	CHECK(std::fabs(std::log2(varied[0] / varied[1])) > 0.01); // the two marbles' ticks differ
+	for (int m = 0; m < 2; ++m) {
+		const double octaves = std::log2(varied[static_cast<size_t>(m)] / still[0]);
+		const double ring = std::log2(varied[static_cast<size_t>(2 + m)] / still[2]);
+		CHECK(std::fabs(octaves) <= marble::kClackVarOctaves + 1e-6);
+		CHECK(std::fabs(ring) <= marble::kClackVarRing + 1e-3);
+	}
+}
+
+TEST_CASE("Bounce Var 0 gives every marble the knob's springiness; raised, each its own, within its reach") {
+	const auto springs = [](float var, int seed) {
+		marble::Settings s = allWet();
+		s.feed = static_cast<int>(marble::Feed::Clock);
+		s.rate = 6; // 1/16
+		s.levels = 6;
+		s.slope = 0.0f;
+		s.bounceVar = var;
+		s.seed = seed;
+		Engine e;
+		prepared(e, s);
+		(void)render(e, noise(static_cast<size_t>(0.9 * kSampleRate), 0.2f));
+		std::vector<double> out;
+		for (int slot = 0; slot < marble::kSlots; ++slot) {
+			if (e.phaseForTest(slot) != Engine::Phase::Free) {
+				out.push_back(e.restitutionForTest(slot));
+			}
+		}
+		return out;
+	};
+	const std::vector<double> alike = springs(0.0f, 1);
+	REQUIRE(alike.size() >= 6);
+	for (const double r : alike) {
+		CHECK(r == marble::restitutionOf(0.5f));
+	}
+	CHECK(alike == springs(0.0f, 99));
+	const std::vector<double> own = springs(1.0f, 1);
+	CHECK(own == springs(1.0f, 1));
+	CHECK(own != springs(1.0f, 99));
+	double lo = 1.0;
+	double hi = 0.0;
+	for (const double r : own) {
+		CHECK(r >= marble::restitutionOf(0.0f) - 1e-12);
+		CHECK(r <= marble::restitutionOf(1.0f) + 1e-12);
+		lo = std::min(lo, r);
+		hi = std::max(hi, r);
+	}
+	CHECK(hi - lo > 0.1); // and they spread
+	CHECK(marble::bounceOf(0.5f, 1.0f, 1.0) == doctest::Approx(1.0));
+	CHECK(marble::bounceOf(0.5f, 0.4f, -1.0) == doctest::Approx(0.3));
+	CHECK(marble::bounceOf(0.5f, 0.0f, -1.0) == 0.5f);
+}
+
+TEST_CASE("Poisson drops the clock's marbles at random, Rate apart on average, off the grid; off, every drop is on it") {
+	const auto dropTimes = [](bool poisson, int seed) {
+		marble::Settings s = allWet();
+		s.feed = static_cast<int>(marble::Feed::Clock);
+		s.rate = 6; // 1/16: 6000 samples at the fallback tempo
+		s.levels = 1;
+		s.slope = 1.0f;
+		s.poisson = poisson;
+		s.seed = seed;
+		Engine e;
+		prepared(e, s);
+		const std::vector<float> in = noise(static_cast<size_t>(12.0 * kSampleRate), 0.2f);
+		std::vector<uint64_t> drops;
+		uint64_t seen = 0;
+		for (size_t i = 0; i < in.size(); i += 32) {
+			std::vector<float> l(in.begin() + static_cast<long>(i), in.begin() + static_cast<long>(i + 32));
+			std::vector<float> r = l;
+			e.processStereo(l.data(), r.data(), 32);
+			if (e.dropsForTest() != seen) {
+				seen = e.dropsForTest();
+				drops.push_back(e.lastDropAtForTest());
+			}
+		}
+		return drops;
+	};
+	const std::vector<uint64_t> grid = dropTimes(false, 1);
+	REQUIRE(grid.size() == 96);
+	for (const uint64_t t : grid) {
+		CHECK((t % 6000 <= 1 || t % 6000 == 5999)); // the free clock's beat is a sum of floats: within a sample of the line
+	}
+	const std::vector<uint64_t> rain = dropTimes(true, 1);
+	// ON AVERAGE RATE APART: 96 expected in 12 s, a Poisson count's spread is its root (about 10): within four of them
+	CAPTURE(rain.size());
+	CHECK(rain.size() >= 56);
+	CHECK(rain.size() <= 136);
+	int offGrid = 0;
+	for (const uint64_t t : rain) {
+		offGrid += (t % 6000 > 32 && t % 6000 < 6000 - 32) ? 1 : 0;
+	}
+	CHECK(offGrid > static_cast<int>(rain.size()) / 2);
+	// THE GAPS ARE EXPONENTIAL: their spread is about their mean (a grid's is 0)
+	double mean = 0.0;
+	double sq = 0.0;
+	for (size_t i = 1; i < rain.size(); ++i) {
+		const double g = static_cast<double>(rain[i] - rain[i - 1]);
+		mean += g;
+		sq += g * g;
+	}
+	mean /= static_cast<double>(rain.size() - 1);
+	const double sd = std::sqrt(sq / static_cast<double>(rain.size() - 1) - mean * mean);
+	CHECK(sd / mean > 0.6);
+	CHECK(sd / mean < 1.4);
+	// THE SEED DECIDES THEM: the same seed falls the same way
+	CHECK(rain == dropTimes(true, 1));
+	CHECK(rain != dropTimes(true, 2));
+}
+
 TEST_CASE("Mix 0 is the dry signal to the bit, whatever the marbles do") {
 	marble::Settings s {};
 	s.mix = 0.0f;

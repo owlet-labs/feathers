@@ -3209,6 +3209,12 @@ std::vector<std::string> honestyExpected() {
 	// the code could drop. Asserted by value in `test_fx_pond.cpp`'s "Rain 0 drops nothing; Rain drops at the rate the input's level
 	// sets, and none on silence".
 	expected.push_back("Pond :: Pond Rain");
+	// **MARBLE RUN'S CLACK ZONE IS HEARD ONLY WHERE TWO MARBLES MEET**, with Clack up: it is the material of the tick a meeting
+	// rings, and this sweep's probe drops its marbles where none meets another before the window ends. A fixture limit, not a
+	// gate the code could drop. Asserted by value in `test_fx_marble.cpp`'s "a clack rings the zone's material: its partials'
+	// pitches, rings and amplitudes are the recipe's", "Clack Zone: eight materials a lap..." and "Clack Zone's colour: four
+	// phi triangles bend every material...".
+	expected.push_back("Marble Run :: Marble Run Clack Zone");
 	expected.push_back("Sidechain Inject :: Inject Gain");
 	// **AN OSCILLATOR'S WARPS ARE ROUTES FROM ANOTHER FM LANE, AND THIS SWEEP RUNS THE DEVICE ALONE**: only the FM holder renders them, so type, amount and input are silent here by construction. Their claim is asserted by value in
 	// `test_fm_source` ("warp slots become the voice's routes"), `test_fm_rack` (a warp equals the voice's route to the bit) and `test_root_chain`'s zipper and per-voice cases. The VARIATION is stored for a warp type that will read it: none does yet,

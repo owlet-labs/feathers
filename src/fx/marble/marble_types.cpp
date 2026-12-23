@@ -54,11 +54,13 @@ Row rowOf(const State& state) {
 	put(Param::Feed, static_cast<float>(s.feed));
 	put(Param::Trig, s.trig);
 	put(Param::Rate, static_cast<float>(s.rate));
+	put(Param::Poisson, s.poisson ? 1.0f : 0.0f);
 	put(Param::Size, s.size);
 	put(Param::Sync, s.sync ? 1.0f : 0.0f);
 	put(Param::Height, s.height);
 	put(Param::HeightBeats, static_cast<float>(s.heightBeats));
 	put(Param::Bounce, s.bounce);
+	put(Param::BounceVar, s.bounceVar);
 	put(Param::Spin, s.spin);
 	put(Param::Wobble, s.wobble);
 	put(Param::Levels, static_cast<float>(s.levels));
@@ -66,6 +68,8 @@ Row rowOf(const State& state) {
 	put(Param::Rumble, s.rumble);
 	put(Param::Width, s.width);
 	put(Param::Clack, s.clack);
+	put(Param::ClackZone, s.clackZone);
+	put(Param::ClackVar, s.clackVar);
 	put(Param::HpWet, s.hpWet);
 	put(Param::SubThru, s.subThru ? 1.0f : 0.0f);
 	put(Param::Mix, s.mix);
@@ -89,11 +93,13 @@ State stateOf(const Row& row, size_t fieldsPresent) {
 	s.feed = std::clamp(readInt(Param::Feed), 0, static_cast<int>(Feed::kCount) - 1);
 	s.trig = read(Param::Trig);
 	s.rate = std::clamp(readInt(Param::Rate), 0, static_cast<int>(device::kDivisionCount) - 1);
+	s.poisson = read(Param::Poisson) >= 0.5f;
 	s.size = read(Param::Size);
 	s.sync = read(Param::Sync) >= 0.5f;
 	s.height = read(Param::Height);
 	s.heightBeats = std::clamp(readInt(Param::HeightBeats), 0, static_cast<int>(kHeightDivisionCount) - 1);
 	s.bounce = read(Param::Bounce);
+	s.bounceVar = read(Param::BounceVar);
 	s.spin = read(Param::Spin);
 	s.wobble = read(Param::Wobble);
 	s.levels = std::clamp(readInt(Param::Levels), 1, kMaxLevels);
@@ -101,6 +107,8 @@ State stateOf(const Row& row, size_t fieldsPresent) {
 	s.rumble = read(Param::Rumble);
 	s.width = read(Param::Width);
 	s.clack = read(Param::Clack);
+	s.clackZone = read(Param::ClackZone);
+	s.clackVar = read(Param::ClackVar);
 	s.hpWet = read(Param::HpWet);
 	s.subThru = read(Param::SubThru) >= 0.5f;
 	s.mix = read(Param::Mix);

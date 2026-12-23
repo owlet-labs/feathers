@@ -62,11 +62,13 @@ enum class Param : int {
 	Feed,        ///< what drops a marble: Hits, Clock, Both, or the Trig alone (`Feed`)
 	Trig,        ///< the house Trig (`mod/trig.h`): a rise drops a marble, whatever Feed says
 	Rate,        ///< the clock's step, a musical division (Clock and Both only)
+	Poisson,     ///< Off/On: the clock's drops fall at random, Rate's step their average gap (Clock and Both only)
 	Size,        ///< log2(seconds): how long a slice each marble carries
 	Sync,        ///< Off/On: Height is a musical division instead of a time
 	Height,      ///< log2(seconds): the fall onto each ramp, drop to first landing (Sync off)
 	HeightBeats, ///< the fall as a musical division (Sync on)
 	Bounce,      ///< 0..1: the restitution, kMinRestitution .. kMaxRestitution
+	BounceVar,   ///< 0..1: how far each marble's own springiness strays from Bounce, fixed at its drop
 	Spin,        ///< cents per landing, -kMaxSpinCents .. kMaxSpinCents
 	Wobble,      ///< 0..1: how unevenly the marbles bounce and roll
 	Levels,      ///< 1..kMaxLevels ramps
@@ -74,6 +76,8 @@ enum class Param : int {
 	Rumble,      ///< 0..1: how loud a rolling marble chatters
 	Width,       ///< 0..1: how far the ramps reach across the stereo field
 	Clack,       ///< 0..1: how loud marbles that meet are; at 0 they pass through each other
+	ClackZone,   ///< a zoned coordinate: its zone is the tick's material (`ClackKind`), its place in the zone that one's parameter
+	ClackVar,    ///< 0..1: how far each marble's own tick strays in pitch and ring, fixed at its drop
 	HpWet,       ///< log2(Hz): the marbles' highpass, after them and inside the mix (`fx/wet_highpass.h`); bottom off
 	SubThru,     ///< Off/On: give back from the dry what HP Wet took
 	Mix,         ///< dry to marbles, 0..1
@@ -166,9 +170,10 @@ inline constexpr double kRumbleGain = 0.5;
 inline constexpr double kAttackSeconds = 0.0015;
 inline constexpr double kReleaseSeconds = 0.004;
 
-/// CLACK: two marbles on one ramp nearer than kMarbleWidth (of the ramp) and closing meet. Each rings a glassy tick: two
-/// decaying partials, kClackHz x (kSizeReference / Size)^kClackSizeExponent and kClackRatio above, a T60 of
-/// kClackT60, at Clack x kClackGain x the ramp's gain.
+/// CLACK: two marbles on one ramp nearer than kMarbleWidth (of the ramp) and closing meet. Each rings a tick of up to
+/// kClackPartials decaying partials — the material Clack Zone names (`clackRecipe`) — over a base pitch of
+/// kClackHz x (kSizeReference / Size)^kClackSizeExponent, at Clack x kClackGain x the ramp's gain. Glass at the centre of
+/// its zone is the first tick this device had: kClackRatio and a T60 of kClackT60.
 inline constexpr double kMarbleWidth = 0.04;
 inline constexpr double kClackHz = 2600.0;
 inline constexpr double kSizeReference = 0.080;
@@ -176,6 +181,13 @@ inline constexpr double kClackSizeExponent = 0.25;
 inline constexpr double kClackRatio = 2.756;
 inline constexpr double kClackT60 = 0.045;
 inline constexpr double kClackGain = 0.35;
+inline constexpr int kClackPartials = 3;
+/// CLACK VAR: at full Var each marble's tick is up to kClackVarOctaves higher or lower, and rings up to
+/// kClackVarRing (in octaves of its T60) longer or shorter.
+inline constexpr double kClackVarOctaves = 1.0;
+inline constexpr double kClackVarRing = 0.7;
+/// BOUNCE VAR: at full Var each marble's Bounce is up to kBounceVarReach (of Bounce's span) above or below the knob's.
+inline constexpr double kBounceVarReach = 0.5;
 /// A PAIR THAT HAS MET is not counted again for this long.
 inline constexpr double kClackCooldownSeconds = 0.060;
 /// A KNOCKED MARBLE rolls off at this share of its ramp's speed.
@@ -286,9 +298,215 @@ struct PanGains {
 	return std::min(whole, filled / (rate - 1.0));
 }
 
-/// A CLACK's FIRST PARTIAL for a slice of `sizeSeconds`.
+/// A CLACK's BASE PITCH for a slice of `sizeSeconds`.
 [[nodiscard]] inline double clackHzOf(double sizeSeconds) noexcept {
 	return kClackHz * std::pow(kSizeReference / std::max(0.001, sizeSeconds), kClackSizeExponent);
+}
+
+//--------------------------------------------------------------------------------------------------//
+// THE CLACK'S MATERIALS — Clack Zone's eight zones, each with a parameter of its own.                //
+//--------------------------------------------------------------------------------------------------//
+
+/// CLACK ZONE IS A ZONED COORDINATE (the house's, as Eroder's and Delay's): one lap of 1.0 holds kClackZones zones; the
+/// zone is the material, the place inside it (0..1) that material's own parameter. It keeps turning, lap after lap.
+inline constexpr uint32_t kClackZones = 8;
+inline constexpr double kClackOneZone = 1.0 / static_cast<double>(kClackZones);
+/// The centre of zone 0 (Glass): the default, and Glass's centre is the first tick this device had.
+inline constexpr float kClackZoneDefault = 0.5f / static_cast<float>(kClackZones);
+inline constexpr double kClackZoneMax = 8388608.0;
+
+enum class ClackKind : int { Glass, Steel, Wood, Bell, Click, Chime, Stone, Tin, kCount };
+inline constexpr device::ZoneName kClackZoneNames[] = {
+	{ "Glass", "A glassy tick, two partials: lower to higher in pitch across the zone" },
+	{ "Steel", "Ball bearings: three bright inharmonic partials, ringing short to long across the zone" },
+	{ "Wood", "A dull knock, low and quickly damped: soft to hard across the zone" },
+	{ "Bell", "A small bell, low and long: its overtones stretch from harmonic to clangorous across the zone" },
+	{ "Click", "One high, very short partial: a dry click, lower to higher across the zone" },
+	{ "Chime", "Two partials almost in tune, beating: slow to fast beats across the zone" },
+	{ "Stone", "A low thump, pebbles knocking: short to long across the zone" },
+	{ "Tin", "A tinny rattle, three crowded partials: lower to higher across the zone" },
+};
+static_assert(std::size(kClackZoneNames) == static_cast<size_t>(ClackKind::kCount));
+static_assert(std::size(kClackZoneNames) == kClackZones);
+
+/// A COORDINATE DECODED: its material and the place inside its zone, 0..1.
+struct ClackZone {
+	ClackKind kind = ClackKind::Glass;
+	double position = 0.5;
+};
+[[nodiscard]] inline ClackZone decodeClackZone(float coord) noexcept {
+	if (!std::isfinite(coord)) {
+		return {};
+	}
+	const double c = static_cast<double>(coord);
+	const double scaled = (c - std::floor(c)) * static_cast<double>(kClackZones);
+	const int zone = std::clamp(static_cast<int>(std::floor(scaled)), 0, static_cast<int>(kClackZones) - 1);
+	return { static_cast<ClackKind>(zone), std::clamp(scaled - static_cast<double>(zone), 0.0, 1.0) };
+}
+
+/// ONE TICK'S RECIPE: up to kClackPartials partials, each its pitch, amplitude and T60. Unused partials have amp 0.
+struct ClackPartial {
+	double hz = 0.0;
+	double amp = 0.0;
+	double t60 = kClackT60;
+};
+using ClackRecipe = std::array<ClackPartial, kClackPartials>;
+
+/// THE MATERIAL's PARTIALS over `baseHz`, before the level's normalisation.
+[[nodiscard]] inline ClackRecipe clackPartials(ClackZone z, double baseHz) noexcept {
+	const double p = std::clamp(z.position, 0.0, 1.0);
+	const double octave = std::exp2(2.0 * (p - 0.5)); // one octave down to one up across the zone
+	ClackRecipe r {};
+	const auto set = [&](size_t i, double ratio, double amp, double t60) { r[i] = { baseHz * ratio, amp, t60 }; };
+	switch (z.kind) {
+	case ClackKind::Glass:
+		set(0, octave, 1.0, kClackT60);
+		set(1, octave * kClackRatio, 0.5, kClackT60);
+		break;
+	case ClackKind::Steel: {
+		const double ring = 0.040 * std::exp2(3.0 * p); // 40 .. 320 ms
+		set(0, 1.0, 1.0, ring);
+		set(1, 2.76, 0.6, 0.8 * ring);
+		set(2, 5.40, 0.35, 0.6 * ring);
+		break;
+	}
+	case ClackKind::Wood:
+		set(0, 0.35, 1.0, 0.008 + 0.022 * p);
+		set(1, 0.35 * 2.4, 0.1 + 0.5 * p, 0.006 + 0.012 * p);
+		break;
+	case ClackKind::Bell:
+		set(0, 0.6, 1.0, 0.25);
+		set(1, 0.6 * (2.0 + 0.4 * p), 0.5, 0.2);
+		set(2, 0.6 * (3.0 + 1.2 * p), 0.3, 0.15);
+		break;
+	case ClackKind::Click:
+		set(0, 2.2 * octave, 1.0, 0.003);
+		break;
+	case ClackKind::Chime: {
+		const double beat = 0.003 + 0.05 * p; // the second partial's mistuning, as a ratio over 1
+		set(0, 0.8, 1.0, 0.18);
+		set(1, 0.8 * (1.0 + beat), 1.0, 0.18);
+		break;
+	}
+	case ClackKind::Stone:
+		set(0, 0.18, 1.0, 0.015 + 0.045 * p);
+		set(1, 0.18 * 1.6, 0.4, 0.010 + 0.030 * p);
+		break;
+	case ClackKind::Tin:
+		set(0, octave, 1.0, 0.025);
+		set(1, octave * 1.59, 0.7, 0.025);
+		set(2, octave * 2.14, 0.5, 0.025);
+		break;
+	case ClackKind::kCount:
+		break;
+	}
+	return r;
+}
+
+/// **THE COLOUR — A BANK OF PHI TRIANGLES BEHIND THE ONE NUMBER** (the house's zone idiom: Featherverb's Character,
+/// Murmuration's motion). Four triangles at φ^-½, φ^½, φ and φ^1.5 of the coordinate, rates whose peaks never line up,
+/// bend every material: its upper partials brighter or darker, stretched or squeezed, its ring longer or shorter, its
+/// pitch a little up or down. So the zone is the material, the place in it that material's parameter, and the lap the
+/// colour — every lap of the knob comes back to the same eight materials and never to the same tick. Each triangle is
+/// offset to sit at its middle (no bend) at kClackZoneDefault, so Glass's centre is the first tick this device had.
+inline constexpr std::array<double, 4> kClackColourRates { 0.7861513777574233, 1.272019649514069, 1.618033988749895,
+	                                                        2.058171027271492 };
+/// HOW FAR EACH BENDS at its triangle's peak or trough.
+inline constexpr double kClackBrightOctaves = 1.2;   ///< the upper partials' level, in octaves of amplitude
+inline constexpr double kClackStretch = 0.12;        ///< the upper partials' ratios raised to 1 +- this
+inline constexpr double kClackRingOctaves = 0.8;     ///< every partial's T60
+inline constexpr double kClackTuneOctaves = 0.25;    ///< the whole tick's pitch (three semitones)
+
+/// A TRIANGLE, 0..1..0 over one unit — the phi bank's wave, restated in double as Murmuration's `unitTriangle` is, so an
+/// unbounded coordinate keeps its fraction out to 2^23.
+[[nodiscard]] inline double clackTriangle(double x) noexcept {
+	const double f = x - std::floor(x);
+	return 1.0 - std::fabs(2.0 * f - 1.0);
+}
+
+/// THE BANK AT A COORDINATE, each bend -1..1: 0 at kClackZoneDefault (where every triangle reads its middle).
+struct ClackColour {
+	double bright = 0.0;
+	double stretch = 0.0;
+	double ring = 0.0;
+	double tune = 0.0;
+};
+[[nodiscard]] inline ClackColour clackColour(float coord) noexcept {
+	if (!std::isfinite(coord)) {
+		return {};
+	}
+	const double c = static_cast<double>(coord);
+	const double c0 = static_cast<double>(kClackZoneDefault);
+	std::array<double, 4> bend {};
+	for (size_t i = 0; i < bend.size(); ++i) {
+		// A QUARTER CYCLE IN AT THE DEFAULT, where the triangle is at its middle and rising.
+		bend[i] = 2.0 * clackTriangle((c - c0) * kClackColourRates[i] + 0.25) - 1.0;
+	}
+	return { bend[0], bend[1], bend[2], bend[3] };
+}
+
+/// THE COLOUR ON A RECIPE: partials past the first brightened and stretched, every one's ring and the pitch bent.
+[[nodiscard]] inline ClackRecipe coloured(ClackRecipe r, const ClackColour& k) noexcept {
+	if (r[0].hz <= 0.0) {
+		return r;
+	}
+	const double base = r[0].hz;
+	const double tune = std::exp2(kClackTuneOctaves * k.tune);
+	const double ring = std::exp2(kClackRingOctaves * k.ring);
+	const double bright = std::exp2(kClackBrightOctaves * k.bright);
+	const double stretch = 1.0 + kClackStretch * k.stretch;
+	for (size_t i = 0; i < r.size(); ++i) {
+		ClackPartial& q = r[i];
+		if (q.amp <= 0.0) {
+			continue;
+		}
+		if (i > 0) {
+			q.hz = base * std::pow(q.hz / base, stretch);
+			q.amp *= bright;
+		}
+		q.hz *= tune;
+		q.t60 *= ring;
+	}
+	return r;
+}
+
+/// A TICK'S ENERGY, the sum of a^2 T60 over its partials (a decaying partial's energy goes as its amplitude squared and
+/// its decay time) — what the level's normalisation divides by.
+[[nodiscard]] inline double clackEnergy(const ClackRecipe& r) noexcept {
+	double e = 0.0;
+	for (const ClackPartial& q : r) {
+		e += q.amp * q.amp * q.t60;
+	}
+	return e;
+}
+
+/// **THE TICK, AS RUNG**: the material's partials over `baseHz`, coloured by the bank (`clackColour`), each marble's own
+/// Var applied (`pitchOctaves` up or down,
+/// `ringOctaves` longer or shorter), then scaled so every material and place gives Glass's centre's energy — Clack sets
+/// the loudness, the zone only the colour. Partials above kCeilingHz x the sample rate are dropped.
+inline constexpr double kClackCeiling = 0.45;
+[[nodiscard]] inline ClackRecipe clackRecipe(float coord, double baseHz, double pitchOctaves, double ringOctaves,
+                                             double sampleRate) noexcept {
+	ClackRecipe r = coloured(clackPartials(decodeClackZone(coord), baseHz * std::exp2(pitchOctaves)), clackColour(coord));
+	const double reference = clackEnergy(clackPartials({ ClackKind::Glass, 0.5 }, 1.0));
+	for (ClackPartial& q : r) {
+		q.t60 *= std::exp2(ringOctaves);
+	}
+	const double e = clackEnergy(r);
+	const double scale = e > 0.0 ? std::sqrt(reference / e) : 0.0;
+	for (ClackPartial& q : r) {
+		q.amp *= scale;
+		if (q.hz >= kClackCeiling * sampleRate) {
+			q.amp = 0.0;
+		}
+	}
+	return r;
+}
+
+/// A MARBLE's OWN BOUNCE under Bounce Var: the knob's, moved by `u` (-1..1, drawn at its drop) x Var x kBounceVarReach.
+[[nodiscard]] inline float bounceOf(float bounce, float var, double u) noexcept {
+	const double b = static_cast<double>(bounce) + static_cast<double>(std::clamp(var, 0.0f, 1.0f)) * kBounceVarReach * u;
+	return static_cast<float>(std::clamp(b, 0.0, 1.0));
 }
 
 /// THE FALL IN SECONDS: Height's time, or with Sync on its division at the tempo; within [kMinHeightSeconds,
@@ -343,6 +561,11 @@ inline constexpr fx::ParamDesc kParamDescs[] = {
 	 .modulatable = false, .offsetsMayLeaveRange = false,
 	 .tooltip = "How often the clock drops a marble, on the song's grid",
 	 .gateControl = kFeedControl, .gateMask = kClockFeeds, .shortName = "Rate"},
+	{.key = "marble_poisson", .name = "Marble Run Poisson",
+	 .min = 0.0, .max = 1.0, .def = 0.0, .stepped = true, .unit = fx::ParamUnit::Choice, .names = kOffOnNames,
+	 .modulatable = false, .offsetsMayLeaveRange = false,
+	 .tooltip = "Drop the clock's marbles at random rather than on the grid, Rate apart on average — a scattered rain of "
+	            "them", .gateControl = kFeedControl, .gateMask = kClockFeeds, .shortName = "Poisson"},
 	{.key = "marble_size", .name = "Marble Run Size",
 	 .min = kSizeLog2Min, .max = kSizeLog2Max, .def = kSizeLog2Default, .stepped = false,
 	 .unit = fx::ParamUnit::LogSeconds, .names = {},
@@ -369,6 +592,11 @@ inline constexpr fx::ParamDesc kParamDescs[] = {
 	 .min = 0.0, .max = 1.0, .def = 0.5, .stepped = false, .unit = fx::ParamUnit::Percent, .names = {},
 	 .modulatable = true, .offsetsMayLeaveRange = false,
 	 .tooltip = "How springy the marbles are — low thuds twice and stops, high chatters down a long quickening train"},
+	{.key = "marble_bounce_var", .name = "Marble Run Bounce Var",
+	 .min = 0.0, .max = 1.0, .def = 0.0, .stepped = false, .unit = fx::ParamUnit::Percent, .names = {},
+	 .modulatable = true, .offsetsMayLeaveRange = false,
+	 .tooltip = "How different each marble's springiness is: every marble gets its own Bounce, some springier and some "
+	            "deader, fixed when it drops. 0: every marble alike", .shortName = "B. Var"},
 	{.key = "marble_spin", .name = "Marble Run Spin",
 	 .min = -kMaxSpinCents, .max = kMaxSpinCents, .def = 0.0, .stepped = false, .unit = fx::ParamUnit::Number,
 	 .names = {}, .modulatable = true, .offsetsMayLeaveRange = false,
@@ -398,8 +626,21 @@ inline constexpr fx::ParamDesc kParamDescs[] = {
 	{.key = "marble_clack", .name = "Marble Run Clack",
 	 .min = 0.0, .max = 1.0, .def = 0.0, .stepped = false, .unit = fx::ParamUnit::Percent, .names = {},
 	 .modulatable = true, .offsetsMayLeaveRange = false,
-	 .tooltip = "How loud marbles are when they meet — a glassy tick, and each knocks the other on. 0: they pass through "
-	            "each other"},
+	 .tooltip = "How loud marbles are when they meet — a tick in Clack Zone's material, and each knocks the other on. 0: "
+	            "they pass through each other"},
+	{.key = "marble_clack_zone", .name = "Marble Run Clack Zone",
+	 .min = -kClackZoneMax, .max = kClackZoneMax, .def = static_cast<double>(kClackZoneDefault), .stepped = false,
+	 .unit = fx::ParamUnit::Number, .names = {},
+	 .modulatable = true, .offsetsMayLeaveRange = false,
+	 .tooltip = "What the marbles are made of when they meet. Its zone is the material — Glass, Steel, Wood, Bell, Click, "
+	            "Chime, Stone, Tin — and turning within it shapes that one. It keeps turning, and every lap colours the "
+	            "eight differently: brighter or darker, stretched, ringing longer, a little higher or lower",
+	 .zones = kClackZones, .modSpan = kClackOneZone, .zoneNames = kClackZoneNames, .shortName = "Zone"},
+	{.key = "marble_clack_var", .name = "Marble Run Clack Var",
+	 .min = 0.0, .max = 1.0, .def = 0.0, .stepped = false, .unit = fx::ParamUnit::Percent, .names = {},
+	 .modulatable = true, .offsetsMayLeaveRange = false,
+	 .tooltip = "How different each marble's tick is: higher or lower and ringing longer or shorter, fixed when it drops, "
+	            "so a pile-up is a scatter of tones. 0: every marble alike", .shortName = "C. Var"},
 	{.key = "marble_hp_wet", .name = "Marble Run HP Wet",
 	 .min = fx::kWetHighpassLog2Min, .max = fx::kWetHighpassLog2Max, .def = fx::kWetHighpassLog2Min, .stepped = false,
 	 .unit = fx::ParamUnit::LogHertz, .names = {},
@@ -432,11 +673,13 @@ struct Settings {
 	int feed = static_cast<int>(Feed::Hits);
 	float trig = 0.0f;
 	int rate = static_cast<int>(kDefaultRate);
+	bool poisson = false;
 	float size = static_cast<float>(kSizeLog2Default);
 	bool sync = false;
 	float height = static_cast<float>(kHeightLog2Default);
 	int heightBeats = static_cast<int>(kDefaultHeightDivision);
 	float bounce = 0.5f;
+	float bounceVar = 0.0f;
 	float spin = 0.0f;
 	float wobble = 0.0f;
 	int levels = 3;
@@ -444,6 +687,8 @@ struct Settings {
 	float rumble = 0.0f;
 	float width = 0.7f;
 	float clack = 0.0f;
+	float clackZone = kClackZoneDefault;
+	float clackVar = 0.0f;
 	float hpWet = static_cast<float>(fx::kWetHighpassLog2Min);
 	bool subThru = false;
 	float mix = 0.35f;

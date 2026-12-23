@@ -21,6 +21,7 @@
 
 #include "plugin/ui/marble_card.h"
 
+#include "plugin/ui/generic_card.h"
 #include "plugin/ui/theme.h"
 
 #include <algorithm>
@@ -63,13 +64,18 @@ MarbleCard::MarbleCard(backplane::DeviceHost& host, WidgetRegistry& registry, De
 	};
 	spin_ = knob(mbl::Param::Spin, "Spin");
 	wobble_ = knob(mbl::Param::Wobble, "Wobble");
+	bounceVar_ = knob(mbl::Param::BounceVar, "B. Var");
 	rumble_ = knob(mbl::Param::Rumble, "Rumble");
 	clack_ = knob(mbl::Param::Clack, "Clack");
-	width_ = knob(mbl::Param::Width, "Width");
+	clackZone_ = std::make_unique<ZoneCoordCell>(control(mbl::Param::ClackZone), "Zone",
+	                                             GenericCard::zoneNamesFor(mbl::kParamDescs[static_cast<size_t>(mbl::Param::ClackZone)]),
+	                                             ZoneSelect::kCoordinatePerLap);
+	clackZone_->setFaceDiameter(kKnobDiameter);
+	clackVar_ = knob(mbl::Param::ClackVar, "C. Var");
 	mix_ = knob(mbl::Param::Mix, "Mix");
-	for (visage::Frame* f : std::initializer_list<visage::Frame*> { trig_.get(), feed_.get(), levels_.get(), view_.get(),
-	                                                                bounce_.get(), spin_.get(), wobble_.get(), rumble_.get(),
-	                                                                clack_.get(), width_.get(), mix_.get() }) {
+	for (visage::Frame* f : std::initializer_list<visage::Frame*> {
+	         trig_.get(), feed_.get(), levels_.get(), view_.get(), bounce_.get(), spin_.get(), wobble_.get(), bounceVar_.get(),
+	         rumble_.get(), clack_.get(), clackZone_.get(), clackVar_.get(), mix_.get() }) {
 		addChild(f);
 	}
 
@@ -106,7 +112,7 @@ bool MarbleCard::headEnabled() const {
 void MarbleCard::setModulation(ModState* mod, EditHistory* history) {
 	mod_ = mod;
 	history_ = history;
-	for (Knob* k : { spin_.get(), wobble_.get(), rumble_.get(), clack_.get(), width_.get(), mix_.get() }) {
+	for (Knob* k : { spin_.get(), wobble_.get(), bounceVar_.get(), rumble_.get(), clack_.get(), clackVar_.get(), mix_.get() }) {
 		k->setModulation(mod, history);
 	}
 	for (size_t i = 0; i < static_cast<size_t>(mbl::Param::kCount); ++i) {
@@ -152,7 +158,8 @@ void MarbleCard::layOut() {
 	view_->setBounds(left, y, std::max(0.0f, width - kFaderWidth - kRowGap), pictureHeight);
 	bounce_->setBounds(left + width - kFaderWidth, y, kFaderWidth, pictureHeight);
 	const float cell = width / static_cast<float>(kCells);
-	Knob* rows[2][kCells] = { { spin_.get(), wobble_.get(), rumble_.get() }, { clack_.get(), width_.get(), mix_.get() } };
+	visage::Frame* rows[2][kCells] = { { spin_.get(), wobble_.get(), bounceVar_.get(), rumble_.get() },
+		                               { clack_.get(), clackZone_.get(), clackVar_.get(), mix_.get() } };
 	for (size_t r = 0; r < 2; ++r) {
 		for (size_t i = 0; i < kCells; ++i) {
 			rows[r][i]->setBounds(left + cell * static_cast<float>(i), r == 0 ? row1 : row2, cell, kCellHeight);
@@ -197,9 +204,11 @@ visage::Frame* MarbleCard::widgetForTest(mbl::Param p) const {
 	case mbl::Param::Bounce: return bounce_.get();
 	case mbl::Param::Spin: return spin_.get();
 	case mbl::Param::Wobble: return wobble_.get();
+	case mbl::Param::BounceVar: return bounceVar_.get();
 	case mbl::Param::Rumble: return rumble_.get();
 	case mbl::Param::Clack: return clack_.get();
-	case mbl::Param::Width: return width_.get();
+	case mbl::Param::ClackZone: return clackZone_.get();
+	case mbl::Param::ClackVar: return clackVar_.get();
 	case mbl::Param::Mix: return mix_.get();
 	default: return nullptr;
 	}

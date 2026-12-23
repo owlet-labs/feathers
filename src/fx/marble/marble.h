@@ -21,6 +21,7 @@
 
 #pragma once
 
+#include "dsp/random_events.h"
 #include "fx/dyn/meter_ramp.h"
 #include "fx/marble/marble_types.h"
 
@@ -96,6 +97,24 @@ public:
 	[[nodiscard]] int levelForTest(int slot) const noexcept { return slots_[static_cast<size_t>(slot)].level; }
 	[[nodiscard]] double alongForTest(int slot) const noexcept { return slots_[static_cast<size_t>(slot)].x; }
 	[[nodiscard]] double panForTest(int slot) const noexcept { return slots_[static_cast<size_t>(slot)].pan; }
+	/// THE RESTITUTION THIS RAMP's TRAIN WAS TAKEN WITH.
+	[[nodiscard]] double restitutionForTest(int slot) const noexcept { return slots_[static_cast<size_t>(slot)].e; }
+	/// A CLACK PARTIAL's PITCH AND T60 as last rung, read back from its rotation.
+	[[nodiscard]] double clackHzForTest(int slot, int partial) const noexcept {
+		const Slot& s = slots_[static_cast<size_t>(slot)];
+		const auto i = static_cast<size_t>(2 * partial);
+		return std::atan2(static_cast<double>(s.clackCoef[i + 1]), static_cast<double>(s.clackCoef[i])) * sampleRate_ / kTwoPi;
+	}
+	[[nodiscard]] double clackT60ForTest(int slot, int partial) const noexcept {
+		const Slot& s = slots_[static_cast<size_t>(slot)];
+		const auto i = static_cast<size_t>(2 * partial);
+		const double r = std::hypot(static_cast<double>(s.clackCoef[i]), static_cast<double>(s.clackCoef[i + 1]));
+		return r > 0.0 && r < 1.0 ? -6.907755278982137 / (std::log(r) * sampleRate_) : 0.0;
+	}
+	/// THE AMPLITUDE THE LAST CLACK STRUCK EACH PARTIAL WITH.
+	[[nodiscard]] double clackStruckForTest(int slot, int partial) const noexcept {
+		return slots_[static_cast<size_t>(slot)].struck[static_cast<size_t>(partial)];
+	}
 	[[nodiscard]] int onTrackForTest() const noexcept;
 	[[nodiscard]] double normForTest() const noexcept { return norm_; }
 	[[nodiscard]] bool hpWetOnForTest() const noexcept { return hp_.on(); }
@@ -133,8 +152,15 @@ private:
 		double pan = 0.0;
 		PanGains gains {};
 		int clackHold = 0;      ///< ticks before it may clack again
-		std::array<float, 4> clack {}; ///< two partials, re and im each
-		std::array<float, 4> clackCoef {}; ///< r cos w, r sin w for each
+		std::array<float, 2 * kClackPartials> clack {};     ///< each partial's re and im
+		std::array<float, 2 * kClackPartials> clackCoef {}; ///< each partial's r cos w, r sin w, set when it is rung
+		double clackBase = kClackHz; ///< its tick's base pitch, from its Size
+		// ITS OWN DRAWS, -1..1, taken at the drop only while their Var is up (so at 0 the seed changes nothing) and scaled
+		// by the Var as it is when used.
+		double bounceU = 0.0;
+		double pitchU = 0.0;
+		double ringU = 0.0;
+		std::array<double, kClackPartials> struck {}; ///< the last clack's amplitudes, for the test
 		Playhead cur {};
 		Playhead old {};
 	};
@@ -216,7 +242,7 @@ private:
 	double rollSamples_ = 1.0; ///< a ramp's roll at the ramp's own speed, samples (Slope, latched on the tick)
 	int attackSamples_ = 1;
 	int releaseSamples_ = 1;
-	float clackRadius_ = 0.0f;
+	dsp::RandomEvents poisson_ {}; ///< the clock's drops under Poisson, its own stream from the seed
 	int clackHoldTicks_ = 1;
 
 	uint64_t sampleCount_ = 0;

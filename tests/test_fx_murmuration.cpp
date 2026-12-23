@@ -1506,7 +1506,12 @@ TEST_CASE("Linger keeps a scattered cloud alive past the buffer, and lets it die
 		const Run lit = render(e, burst, 256, &burst);
 		(void)lit;
 		std::vector<float> silence(static_cast<size_t>(8.0 * kSampleRate), 0.0f);
-		return std::make_pair(render(e, silence, 256), e.feedbackForTest());
+		// THE TAIL FIRST, THEN THE FEEDBACK AT ITS END — as two statements. As two arguments of one call their order is
+		// unspecified, and a compiler that evaluates right to left reads the feedback BEFORE the silence is rendered:
+		// the value just after the scatter, not the settled one this case asserts.
+		Run tail = render(e, silence, 256);
+		const double feedbackAtEnd = e.feedbackForTest();
+		return std::make_pair(std::move(tail), feedbackAtEnd);
 	};
 	const auto [dry, dryFb] = tailAfter(0.0f);
 	const auto [lingering, endFb] = tailAfter(1.0f);

@@ -471,7 +471,6 @@ float FmSourceCard::openHeightFor(int kind) const {
 		h += 2.0f * (kBoxHeight + kRowGap);                         // [Start | Loop Start | Loop End | End], [Fade In | Crossfade | Fade Out]
 		h += kRowGap + kBoxHeight;                                  // [Root | Loop | Poly]
 		h += kRowGap + 2.0f * kBoxHeight + kBoxGap;                 // [Oct | Semi | n : d], [Coarse | Fine]
-		h += kBoxGap + kSwitchHeight;                               // [Keyed | Fixed | Raw]
 	}
 	{
 		h += kRowGap + static_cast<float>(fsrc::kWarpSlots) * kWarpCellHeight + static_cast<float>(fsrc::kWarpSlots - 1) * kBoxGap; // the warps, under the controls
@@ -657,19 +656,20 @@ void FmSourceCard::layOut() {
 		y += kSwitchHeight;
 	}
 	else if (sample) {
-		const float each = std::floor((width - 2.0f * kBoxGap) / 3.0f);
-		pitchCell_[0]->setBounds(left, y, 2.0f * each + kBoxGap, kBoxHeight);
-		if (ratioCell_ != nullptr) {
-			ratioCell_->setBounds(left + 2.0f * (each + kBoxGap), y, width - 2.0f * (each + kBoxGap), kBoxHeight);
-		}
+		// THE SAMPLE'S PITCH IN TWO ROWS, the same height as the Basic kinds' pair: [Oct | Semi | Coarse | Fine] (two joined cells side by side, about 46 px a box), then the play style
+		// that decides which of them are heard, with the harmonic ratio beside it: [Keyed | Fixed | Raw | n : d].
+		const float half = std::floor((width - kBoxGap) * 0.5f);
+		pitchCell_[0]->setBounds(left, y, half, kBoxHeight);
+		pitchCell_[1]->setBounds(left + half + kBoxGap, y, width - half - kBoxGap, kBoxHeight);
 		y += kBoxHeight + kBoxGap;
-		pitchCell_[1]->setBounds(left, y, width, kBoxHeight);
-		y += kBoxHeight;
+		const float styleWidth = std::floor((width - kBoxGap) * 0.58f);
 		if (sampleStyle_ != nullptr) {
-			y += kBoxGap;
-			sampleStyle_->setBounds(left, y, width, kSwitchHeight); // Keyed | Fixed | Raw, under the pitch it decides
-			y += kSwitchHeight;
+			sampleStyle_->setBounds(left, y, styleWidth, kBoxHeight);
 		}
+		if (ratioCell_ != nullptr) {
+			ratioCell_->setBounds(left + styleWidth + kBoxGap, y, width - styleWidth - kBoxGap, kBoxHeight);
+		}
+		y += kBoxHeight;
 	}
 	layOutWarps(open, y + kRowGap);
 }

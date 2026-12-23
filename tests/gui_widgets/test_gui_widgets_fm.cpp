@@ -20,6 +20,7 @@
 // provisioning does, so the stage reads what it reads in the editor.
 
 #include "fixtures.h"
+#include "layout_check.h"
 
 #include "fx/fmrack/fm_rack_types.h"
 #include "fx/fmsource/fm_source_types.h"
@@ -3589,6 +3590,56 @@ TEST_CASE("fm card: the Sample's Play style greys what it does not use, with a r
 	}
 }
 
+TEST_CASE("fm card: in the rack the Sample's pitch row of four and its play style row hold their values unclipped at the longest values, in every style, at 1x and 1.75x, and the card stays inside the unit's 336") {
+	visage::ApplicationEditor editor;
+	editor.setBounds(0.0f, 0.0f, 400.0f, 700.0f);
+	FmFixture f;
+	f.kind(0, static_cast<int>(fs::Kind::Sample) + 1);
+	feathers::ui::FmSourceCard* card = f.card(0);
+	visage::Frame* home = card->parent();
+	editor.addChild(card);
+	card->setPlace(-1, feathers::ui::FmLaneSends {});
+	card->setLaneAxis(feathers::ui::FxCard::LaneAxis::Horizontal);
+	// THE LONGEST VALUES OF THE PITCH CELLS: the widest numbers and signs each box can print.
+	f.head.setSource(0, fs::Param::PitchOct, -2.0);
+	f.head.setSource(0, fs::Param::PitchSemi, -11.0);
+	f.head.setSource(0, fs::Param::Coarse, -48.0);
+	f.head.setSource(0, fs::Param::Fine, -100.0);
+	f.head.setSource(0, fs::Param::RatioNum, 16.0);
+	f.head.setSource(0, fs::Param::RatioDen, 16.0);
+	for (const float scale : { 1.0f, 1.75f }) {
+		editor.setDpiScale(scale);
+		for (const double style : { 0.0, 1.0, 2.0 }) {
+			CAPTURE(scale);
+			CAPTURE(style);
+			f.head.setSource(0, fs::Param::SamplePlayStyle, style);
+			card->setBounds(10.0f, 10.0f, card->laneExtent(feathers::ui::kCardUnitHeight), feathers::ui::kCardUnitHeight);
+			card->resized();
+			(void)card->updateContent();
+			CHECK(card->laneHeightAt(card->width()) <= feathers::ui::kCardUnitHeight);
+			for (size_t i = 0; i < 4; ++i) {
+				feathers::ui::ValueBox* box = card->pitchBoxForTest(i);
+				REQUIRE(box != nullptr);
+				CAPTURE(i);
+				CHECK(layout_check::textFault(*box).empty());
+				CHECK(std::abs(static_cast<float>(box->nativeWidth()) - scale * box->width()) <= 1.0f); // native width, as a scale change leaves it
+			}
+			for (size_t i = 0; i < 2; ++i) {
+				feathers::ui::ValueBox* box = card->ratioBoxForTest(i);
+				REQUIRE(box != nullptr);
+				CHECK(layout_check::textFault(*box).empty());
+			}
+			feathers::ui::SegmentedControl* seg = card->sampleStyleForTest();
+			REQUIRE(seg != nullptr);
+			CHECK(seg->isVisible());
+			CHECK(layout_check::textFault(*seg).empty());
+			// THE STYLE ROW STANDS UNDER THE PITCH ROW, none of the boxes over another.
+			CHECK(seg->y() >= card->pitchBoxForTest(0)->parent()->bottom() - 0.5f);
+		}
+	}
+	home->addChild(card);
+}
+
 TEST_CASE("fm card: Loop is an index (0 Off, 1 Forward, 2 Ping-pong): the strip shows the loop's markers for 1 and 2 and not for 0, and is told at each change") {
 	SamplePictureRig r;
 	const std::string a = SamplePictureRig::fileIn("fm_redraw_loop", "loop.wav", 3.0);
@@ -3948,9 +3999,11 @@ TEST_CASE("fm card: captures of a Sample oscillator's card: open with a file in 
 		int loop;
 		bool folded;
 		bool rack;
+		int style = 0; ///< the Play style: 0 Keyed, 1 Fixed, 2 Raw
 	};
 	for (const Shot s : { Shot { "fm_sample_loop_off", true, 0, false, false }, Shot { "fm_sample_loop_forward", true, 1, false, false }, Shot { "fm_sample_loop_pingpong", true, 2, false, false },
-	                      Shot { "fm_sample_folded", true, 1, true, false }, Shot { "fm_sample_rack", true, 1, false, true }, Shot { "fm_sample_nofile", false, 0, false, false } }) {
+	                      Shot { "fm_sample_folded", true, 1, true, false }, Shot { "fm_sample_rack", true, 1, false, true }, Shot { "fm_sample_nofile", false, 0, false, false },
+	                      Shot { "fm_sample_rack_raw", true, 1, false, true, 2 }, Shot { "fm_sample_rack_fixed", true, 1, false, true, 1 } }) {
 		visage::ApplicationEditor editor;
 		const float w = 320.0f, h = 640.0f;
 		editor.setBounds(0.0f, 0.0f, w, h);
@@ -3974,6 +4027,7 @@ TEST_CASE("fm card: captures of a Sample oscillator's card: open with a file in 
 		f.head.setSource(0, fs::Param::SampleStart, 0.1);
 		f.head.setSource(0, fs::Param::SampleEnd, 0.9);
 		f.head.setSource(0, fs::Param::SampleLoop, s.loop);
+		f.head.setSource(0, fs::Param::SamplePlayStyle, s.style);
 		f.head.setSource(0, fs::Param::SampleLoopStart, 0.3);
 		f.head.setSource(0, fs::Param::SampleLoopEnd, 0.7);
 		f.head.setSource(0, fs::Param::SampleCrossfade, 0.2); // a seam drawn for Forward, none for Ping-pong

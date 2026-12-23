@@ -373,6 +373,15 @@ private:
 	std::array<LR4CrossoverFast, 2> lr4fast_; // Type 6 — LR4 Fast
 	std::array<LR4CrossoverFull, 2> lr4full_; // Type 7 — LR4 Full
 	std::array<LR8CrossoverFull, 2> lr8full_; // Type 14 — LR8 Full (48 dB/oct)
+	/// **SUB THRU'S OWN ALIGNMENT IN THE LR MODES**: the low end HP Wet took passes these crossovers' `alignDry` (and
+	/// nothing else), so it joins the bands in their phase — the bands sum to an allpass, and a sub added raw beside
+	/// them cancelled against the Blend's dry round the corners (measured on the model: -9 dB at 394 Hz, HP Wet 400 Hz,
+	/// Blend 50%, the low corner 200 Hz). Only `alignDry` is called on them.
+	std::array<LR2CrossoverFast, 2> lr2fastSub_;
+	std::array<LR2CrossoverFull, 2> lr2fullSub_;
+	std::array<LR4CrossoverFast, 2> lr4fastSub_;
+	std::array<LR4CrossoverFull, 2> lr4fullSub_;
+	std::array<LR8CrossoverFull, 2> lr8fullSub_;
 	std::array<AllpassCrossoverTwist3, 2> twist3_; // Type 9 — Twist3
 	// Type 8 (Inverted) reuses ap1_ with swapped low/high bands in the render loop.
 
@@ -538,6 +547,10 @@ private:
 	/// takes are held back by the latency the bands run with (the Linear crossover's plus the lookahead's) in `subRing_` and added to the band sum, so they arrive
 	/// with the bands and uncompressed. All of it idle, and nothing run, while HP Wet is at its bottom.
 	fx::WetHighpass hp_ {};
+	/// **WHAT EACH BAND'S DETECTORS HEAR WHILE HP WET RUNS**: the band through the same 24 dB/oct highpass — the
+	/// crossovers are linear, so this is the band of a high-passed input, and the low end HP Wet takes never drives a
+	/// gain. The audio itself is split whole; HP Wet is applied after the effect, inside the Blend.
+	std::array<fx::WetHighpass, 3> detectHp_ {};
 	fx::HighpassSettings hpLatched_ {};
 	bool subThru_ = false;
 	std::array<std::vector<float>, 2> subRing_;

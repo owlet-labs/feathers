@@ -79,6 +79,9 @@
 #include "plugin/ui/device_preset_menu.h"
 #include "plugin/ui/lane_selection.h"
 #include "plugin/ui/text_field.h"
+#include "plugin/ui/murmuration_card.h"
+#include "plugin/ui/murmuration_expanded.h"
+#include "fx/murmuration/murmuration_types.h"
 #include "rack/rack_bridge.h"
 #include "rack/rack_engine.h"
 
@@ -7982,4 +7985,217 @@ TEST_CASE("value popup sweep: a drag on a plot or handle that writes a control p
 	}
 	INFO("plots whose handle drag said nothing: " << list);
 	CHECK(silent.empty());
+}
+
+
+//--------------------------------------------------------------------------------------------------//
+// MURMURATION — the card and window geometry the UI guide asks for, in every state that changes what is drawn.       //
+//--------------------------------------------------------------------------------------------------//
+
+namespace {
+
+/// EVERY VISIBLE CHILD INSIDE ITS PARENT, AND NO TWO VISIBLE CHILDREN OVERLAPPING — `docs/design/device-ui.md`'s
+/// clipping check, over one frame's direct children. Returns the number of findings, each CAPTUREd as it is found.
+int geometryFindings(const visage::Frame& parent, float parentWidth, float parentHeight) {
+	int findings = 0;
+	std::vector<const visage::Frame*> shown;
+	for (const visage::Frame* child : parent.children()) {
+		if (child == nullptr || !child->isVisible() || child->width() <= 0.0f || child->height() <= 0.0f) {
+			continue;
+		}
+		shown.push_back(child);
+		const bool inside = child->x() >= -0.01f && child->y() >= -0.01f && child->x() + child->width() <= parentWidth + 0.01f &&
+		                    child->y() + child->height() <= parentHeight + 0.01f;
+		if (!inside) {
+			MESSAGE("outside its parent: x " << child->x() << " y " << child->y() << " w " << child->width() << " h "
+			                                 << child->height() << " in " << parentWidth << "x" << parentHeight);
+			++findings;
+		}
+	}
+	for (size_t i = 0; i < shown.size(); ++i) {
+		for (size_t j = i + 1; j < shown.size(); ++j) {
+			const visage::Frame& a = *shown[i];
+			const visage::Frame& b = *shown[j];
+			const float w = std::min(a.x() + a.width(), b.x() + b.width()) - std::max(a.x(), b.x());
+			const float h = std::min(a.y() + a.height(), b.y() + b.height()) - std::max(a.y(), b.y());
+			if (w > 0.5f && h > 0.5f) {
+				MESSAGE("overlap: (" << a.x() << "," << a.y() << " " << a.width() << "x" << a.height() << ") and (" << b.x() << ","
+				                     << b.y() << " " << b.width() << "x" << b.height() << ")");
+				++findings;
+			}
+		}
+	}
+	return findings;
+}
+
+} // namespace
+
+TEST_CASE("Murmuration's card: inside itself, nothing overlapping, the grain controls only in Grains, folded or open") {
+	namespace mur = fx::murmuration;
+	for (const int mode : { static_cast<int>(mur::Mode::Grains), static_cast<int>(mur::Mode::Taps) }) {
+		for (const bool fold : { false, true }) {
+			CAPTURE(mode);
+			CAPTURE(fold);
+			Fixture f;
+			const DeviceInstanceId id = f.add(mur::kTraits.tag);
+			REQUIRE(id != kNoInstance);
+			f.bridge.setField(id, static_cast<size_t>(mur::Param::Mode), static_cast<float>(mode));
+			f.bridge.drain();
+			f.editor.syncCards();
+			f.editor.setBounds(0, 0, rack::RackEditor::kWidth, kEditorHeight);
+			f.editor.resized();
+			ui::MurmurationCard* card = nullptr;
+			for (ui::FxCard* c : f.editor.cardsForTest()) {
+				if (auto* m = dynamic_cast<ui::MurmurationCard*>(c); m != nullptr) {
+					card = m;
+				}
+			}
+			REQUIRE(card != nullptr);
+			if (fold) {
+				card->setFolded(true);
+			}
+			card->updateContent();
+			card->resized();
+			CHECK(geometryFindings(*card, card->width(), card->height()) == 0);
+			if (fold) {
+				continue;
+			}
+			// THE HERO IS THE BIGGEST THING ON THE CARD.
+			const visage::Frame* view = card->viewForTest();
+			REQUIRE(view != nullptr);
+			for (const visage::Frame* child : card->children()) {
+				if (child != view && child->isVisible()) {
+					CHECK(child->width() * child->height() < view->width() * view->height());
+				}
+			}
+			const bool grains = mode == static_cast<int>(mur::Mode::Grains);
+			CHECK(card->widgetForTest(mur::Param::GrainSize)->isVisible() == grains);
+			CHECK(card->widgetForTest(mur::Param::Regen)->isVisible()); // the echo, in both modes
+			CHECK(card->widgetForTest(mur::Param::Envelope) == nullptr); // the window's
+			CHECK(view->height() >= 120.0f);
+		}
+	}
+}
+
+TEST_CASE("Murmuration's window: every control the card offers and Flock and Seed, inside it, nothing overlapping") {
+	// (and a synced loop hides Rate: checked below the mode loop)
+	namespace mur = fx::murmuration;
+	for (const int mode : { static_cast<int>(mur::Mode::Grains), static_cast<int>(mur::Mode::Taps) }) {
+		CAPTURE(mode);
+		Fixture f;
+		const DeviceInstanceId id = f.add(mur::kTraits.tag);
+		REQUIRE(id != kNoInstance);
+		f.bridge.setField(id, static_cast<size_t>(mur::Param::Mode), static_cast<float>(mode));
+		f.bridge.drain();
+		ui::WidgetRegistry registry;
+		ui::MurmurationExpanded window(f.bridge, registry, id);
+		const visage::Point size = window.minimumSize();
+		window.setBounds(0, 0, size.x, size.y);
+		window.resized();
+		CHECK(geometryFindings(window, size.x, size.y) == 0);
+		// THE WINDOW IS A SUPERSET OF THE CARD: every control has a widget here, in this mode.
+		const bool grains = mode == static_cast<int>(mur::Mode::Grains);
+		for (size_t p = 0; p < static_cast<size_t>(mur::Param::kCount); ++p) {
+			const auto param = static_cast<mur::Param>(p);
+			if (param == mur::Param::Enabled) {
+				continue; // the window header's chip, not the body (the guide)
+			}
+			CAPTURE(p);
+			visage::Frame* w = window.widgetForTest(param);
+			REQUIRE(w != nullptr);
+			if (param == mur::Param::TwinSemis) {
+				CHECK_FALSE(w->isVisible()); // Pitch's cell is Semis only while Twin Key is on (off by default)
+				continue;
+			}
+			const bool gated = param == mur::Param::GrainSize || param == mur::Param::Envelope ||
+			                   param == mur::Param::Steps || param == mur::Param::Reverse || param == mur::Param::Harmonics ||
+			                   param == mur::Param::Swoop || param == mur::Param::Ratchet ||
+			                   param == mur::Param::GrainVar || param == mur::Param::TwinVar;
+			CHECK(w->isVisible() == (!gated || grains)); // Rate is shown: Sync's default is Free
+		}
+		// MIX IS THE LAST SLOT of the master strip: the strip is the bottom row, and Mix is right of everything in it.
+		const visage::Frame* mix = window.widgetForTest(mur::Param::Mix);
+		for (const visage::Frame* child : window.children()) {
+			if (child == mix || !child->isVisible()) {
+				continue;
+			}
+			CHECK(child->y() < mix->y() + mix->height()); // nothing starts below the strip
+			const bool sameRow = child->y() < mix->y() + mix->height() && child->y() + child->height() > mix->y();
+			if (sameRow) {
+				CHECK(child->x() + child->width() <= mix->x() + 0.01f);
+			}
+		}
+	}
+}
+
+TEST_CASE("Murmuration's window hides Rate while the loop is synced, and lays out clean either way") {
+	namespace mur = fx::murmuration;
+	for (const int sync : { static_cast<int>(mur::Sync::Free), static_cast<int>(mur::Sync::D16) }) {
+		CAPTURE(sync);
+		Fixture f;
+		const DeviceInstanceId id = f.add(mur::kTraits.tag);
+		REQUIRE(id != kNoInstance);
+		f.bridge.setField(id, static_cast<size_t>(mur::Param::Sync), static_cast<float>(sync));
+		f.bridge.drain();
+		ui::WidgetRegistry registry;
+		ui::MurmurationExpanded window(f.bridge, registry, id);
+		const visage::Point size = window.minimumSize();
+		window.setBounds(0, 0, size.x, size.y);
+		window.resized();
+		CHECK(geometryFindings(window, size.x, size.y) == 0);
+		CHECK(window.widgetForTest(mur::Param::Rate)->isVisible() == (sync == static_cast<int>(mur::Sync::Free)));
+		CHECK(window.widgetForTest(mur::Param::ArpKind)->isVisible());
+		CHECK(window.widgetForTest(mur::Param::MotionKind)->isVisible());
+	}
+}
+
+TEST_CASE("Murmuration's Arp and Motion are mode cells: short names on the face, and the chosen kind's own box") {
+	namespace mur = fx::murmuration;
+	Fixture f;
+	const DeviceInstanceId id = f.add(mur::kTraits.tag);
+	REQUIRE(id != kNoInstance);
+	f.bridge.setField(id, static_cast<size_t>(mur::Param::MotionKind), static_cast<float>(mur::MotionKind::Flutter));
+	f.bridge.setField(id, static_cast<size_t>(mur::Param::ArpKind), static_cast<float>(mur::ArpKind::Minor));
+	f.bridge.drain();
+	ui::WidgetRegistry registry;
+	ui::MurmurationExpanded window(f.bridge, registry, id);
+	window.setBounds(0, 0, window.minimumSize().x, window.minimumSize().y);
+	(void)window.updateContent();
+	struct Expect {
+		mur::Param mode;
+		mur::Param shown;
+		std::span<const char* const> names;
+		std::span<const char* const> faces;
+		std::span<const mur::Param> followers;
+	};
+	for (const Expect& x : { Expect { mur::Param::ArpKind, mur::Param::ArpMinor, mur::kArpKindNames, mur::kArpKindFaceNames,
+	                                  mur::kArpValueParams },
+	                         Expect { mur::Param::MotionKind, mur::Param::Flutter, mur::kMotionKindNames,
+	                                  mur::kMotionKindFaceNames, mur::kMotionValueParams } }) {
+		CAPTURE(static_cast<int>(x.mode));
+		auto* cell = dynamic_cast<ui::ModeValueCell*>(window.widgetForTest(x.mode));
+		REQUIRE(cell != nullptr);
+		// THE FACE PRINTS THE SHORT NAME; THE MENU KEEPS THE FULL ONE (the Eroder's Type menu).
+		for (size_t i = 0; i < x.names.size(); ++i) {
+			CHECK(cell->select().faceOf(i) == x.faces[i]);
+			CHECK(cell->select().captionOf(i) == x.names[i]);
+		}
+		// EVERY KIND HAS ITS OWN BOX, AND ONLY THE CHOSEN KIND'S IS SHOWN.
+		CHECK(cell->followerParams().size() == x.followers.size());
+		CHECK(cell->activeParam() == static_cast<long>(x.shown));
+		for (const mur::Param p : x.followers) {
+			ui::ValueBox* box = cell->boxFor(static_cast<size_t>(p));
+			REQUIRE(box != nullptr);
+			CHECK(box->isVisible() == (p == x.shown));
+		}
+	}
+	// SWITCHING KIND SHOWS THAT KIND'S BOX, its value its own.
+	f.bridge.setField(id, static_cast<size_t>(mur::Param::Glint), 7.5f);
+	f.bridge.setField(id, static_cast<size_t>(mur::Param::MotionKind), static_cast<float>(mur::MotionKind::Glint));
+	f.bridge.drain();
+	(void)window.updateContent();
+	auto* motion = dynamic_cast<ui::ModeValueCell*>(window.widgetForTest(mur::Param::MotionKind));
+	REQUIRE(motion != nullptr);
+	CHECK(motion->activeParam() == static_cast<long>(mur::Param::Glint));
+	CHECK(motion->boxFor(static_cast<size_t>(mur::Param::Glint))->control().value() == doctest::Approx(7.5));
 }

@@ -21,6 +21,7 @@
 
 #include "plugin/ui/marble_view.h"
 
+#include "plugin/ui/mod_route_menu.h"
 #include "plugin/ui/theme.h"
 #include "plugin/ui/value_announce.h"
 
@@ -241,6 +242,15 @@ std::string MarbleView::labelOf(int handle, bool withValue) const {
 	return std::string(name) + " " + controlOf(handle).text();
 }
 
+void MarbleView::refreshWatch() {
+	ModState* state = routingStateOf(*controls_[0]);
+	if (state == watched_) {
+		return;
+	}
+	watched_ = state;
+	watch_ = state != nullptr ? state->watch(this) : Watch {};
+}
+
 void MarbleView::offeredControls(std::vector<Offered>& out) const {
 	for (int h = 0; h < kHandles; ++h) {
 		if (handleShown(h)) {
@@ -266,6 +276,7 @@ const char* MarbleView::tooltipAt(visage::Point local) const {
 //--------------------------------------------------------------------------------------------------//
 
 bool MarbleView::refresh() {
+	refreshWatch(); // a state installed after the card or window bound one is found here
 	const size_t count = host_.readingCountAt(device_);
 	if (count < static_cast<size_t>(mbl::Reading::kCount)) {
 		const bool had = model_.live;

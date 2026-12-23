@@ -24,7 +24,9 @@
 #include "backplane/device_host.h"
 #include "device/modulatable.h"
 #include "fx/marble/marble_types.h"
+#include "plugin/ui/frame_watchers.h"
 #include "plugin/ui/mod_handle.h"
+#include "plugin/ui/mod_state.h"
 #include "plugin/ui/tooltip.h"
 
 #include <visage/ui.h>
@@ -57,6 +59,14 @@ public:
 
 	/// READ THE LATEST READINGS. Answers whether anything drawn moved.
 	bool refresh();
+	/// **THE PICTURE WATCHES THE MODULATION STATE**, as every knob and box does (`PondView::refreshWatch`'s shape): arming or
+	/// disarming a source notifies the state's watchers, and a frame that is not one repaints only when something else asks —
+	/// so the handles' halo would wait for a mouse move. Found through the nest-aware `routingStateOf` of the handles' own
+	/// controls; the card and the window call it once they have handed those controls the state, and `refresh` again (a
+	/// state installed after that is found there).
+	void refreshWatch();
+	/// WHAT A HANDLE'S MODULATION WILL PAINT (`ModHandle::plan`): the halo, the stroke and the dot.
+	[[nodiscard]] ModHandlePlan modPlanOf(int handle) const { return mods_[static_cast<size_t>(handle)].plan(); }
 	void draw(visage::Canvas& canvas) override;
 
 	void offeredControls(std::vector<Offered>& out) const override;
@@ -129,6 +139,8 @@ private:
 	bool gestureOpen_ = false;
 	Model model_ {};
 	int lastClackSeq_ = -1;
+	Watch watch_;
+	const ModState* watched_ = nullptr;
 };
 
 } // namespace feathers::ui

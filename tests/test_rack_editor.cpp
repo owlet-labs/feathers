@@ -8627,6 +8627,8 @@ TEST_CASE("Pond's window: the picture is on the modulation state's watchers and 
 	(void)f.mod.arm(true);
 	CHECK(view->modPlanOf(ui::PondView::Left).halo);
 	CHECK(view->modPlanOf(ui::PondView::Stone).halo);
+}
+
 //--------------------------------------------------------------------------------------------------//
 // MARBLE RUN — the card and window geometry the UI guide asks for, in every state that changes what is drawn, and the //
 // track's handles from their values to the picture and back.                                                         //
@@ -8837,4 +8839,77 @@ TEST_CASE("Marble Run's card: dragging the fall on the picture moves it and says
 	std::vector<ui::TooltipSource::Offered> offered;
 	view->offeredControls(offered);
 	CHECK(offered.size() == 1); // Slope's alone
+}
+
+TEST_CASE("Marble Run's card: the fall and the tilt are modulation targets - an arm lights them and an armed press routes one") {
+	namespace mbl = fx::marble;
+	Fixture f;
+	f.editor.setBounds(0, 0, rack::RackEditor::kWidth, kEditorHeight);
+	const DeviceInstanceId id = f.add(mbl::kTraits.tag);
+	REQUIRE(id != kNoInstance);
+	f.editor.syncCards();
+	f.editor.resized();
+	auto* card = dynamic_cast<ui::MarbleCard*>(f.editor.cardOfDeviceForTest(id));
+	REQUIRE(card != nullptr);
+	ui::MarbleView* view = card->viewForTest();
+	REQUIRE(view != nullptr);
+	using H = ui::MarbleView::Handle;
+	// THE PICTURE IS ON THE MODULATION STATE'S WATCHERS (`PondView`'s rule): an arm or disarm repaints it.
+	CHECK(f.mod.watches(view));
+	for (const int h : { static_cast<int>(H::Height), static_cast<int>(H::Slope) }) {
+		CAPTURE(h);
+		const ui::ModHandlePlan quiet = view->modPlanOf(h);
+		REQUIRE(quiet.axes.size() == 1);
+		CHECK(quiet.axes[0].offered);
+		CHECK_FALSE(quiet.halo);
+		CHECK_FALSE(quiet.axes[0].hasStroke);
+	}
+	const backplane::Source macro = backplane::Source::core(0);
+	const auto dest = [&](mbl::Param p) { return backplane::Destination::control(id, static_cast<size_t>(p)); };
+	f.mod.focus(macro);
+	(void)f.mod.arm(true);
+	REQUIRE(f.mod.armed());
+	CHECK(view->modPlanOf(H::Height).halo);
+	CHECK(view->modPlanOf(H::Slope).halo);
+	const auto at = [](visage::Point p) {
+		visage::MouseEvent e;
+		e.position = p;
+		return e;
+	};
+	// AN ARMED PRESS ON THE TILT routes Slope; more Slope is lower on the picture (steeper), so the amount follows the axis
+	// and a drag DOWN 20 is more. The value does not move, and the stroke is drawn.
+	const visage::Point c = view->handleCentre(H::Slope);
+	const float s0 = f.bridge.fieldAt(id, static_cast<size_t>(mbl::Param::Slope));
+	view->onMouseDown().callback(at(c));
+	view->onMouseDrag().callback(at({ c.x, c.y + 20.0f }));
+	view->onMouseUp().callback(at({ c.x, c.y + 20.0f }));
+	f.bridge.drain();
+	CHECK(f.bridge.routeAmount(macro, dest(mbl::Param::Slope))
+	      == doctest::Approx(ui::Knob::kRouteSeedAmount + 20.0f / ui::Knob::kRouteDragRange));
+	CHECK(f.bridge.routeAmount(macro, dest(mbl::Param::Height)) == 0.0f);
+	CHECK(f.bridge.fieldAt(id, static_cast<size_t>(mbl::Param::Slope)) == s0);
+	CHECK(view->modPlanOf(H::Slope).axes[0].hasStroke);
+	CHECK_FALSE(view->modPlanOf(H::Height).axes[0].hasStroke);
+	(void)f.mod.arm(false);
+	CHECK_FALSE(view->modPlanOf(H::Slope).halo);
+}
+
+TEST_CASE("Marble Run's window: the picture is on the modulation state's watchers and its handles light when a source is armed") {
+	namespace mbl = fx::marble;
+	Fixture f;
+	const DeviceInstanceId id = f.add(mbl::kTraits.tag);
+	REQUIRE(id != kNoInstance);
+	ui::WidgetRegistry registry;
+	ui::MarbleExpanded window(f.bridge, registry, id);
+	window.setBounds(0, 0, window.minimumSize().x, window.minimumSize().y);
+	window.resized();
+	window.setModulation(&f.mod, &f.history);
+	ui::MarbleView* view = window.viewForTest();
+	REQUIRE(view != nullptr);
+	CHECK(f.mod.watches(view));
+	CHECK_FALSE(view->modPlanOf(ui::MarbleView::Height).halo);
+	f.mod.focus(backplane::Source::core(0));
+	(void)f.mod.arm(true);
+	CHECK(view->modPlanOf(ui::MarbleView::Height).halo);
+	CHECK(view->modPlanOf(ui::MarbleView::Slope).halo);
 }

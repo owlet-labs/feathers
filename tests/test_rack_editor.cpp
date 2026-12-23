@@ -8103,9 +8103,14 @@ TEST_CASE("Murmuration's window: every control the card offers and Flock and See
 			CAPTURE(p);
 			visage::Frame* w = window.widgetForTest(param);
 			REQUIRE(w != nullptr);
+			if (param == mur::Param::TwinSemis) {
+				CHECK_FALSE(w->isVisible()); // Pitch's cell is Semis only while Twin Key is on (off by default)
+				continue;
+			}
 			const bool gated = param == mur::Param::GrainSize || param == mur::Param::Envelope ||
 			                   param == mur::Param::Steps || param == mur::Param::Reverse || param == mur::Param::Harmonics ||
-			                   param == mur::Param::Swoop || param == mur::Param::Ratchet;
+			                   param == mur::Param::Swoop || param == mur::Param::Ratchet ||
+			                   param == mur::Param::GrainVar || param == mur::Param::TwinVar;
 			CHECK(w->isVisible() == (!gated || grains)); // Rate is shown: Sync's default is Free
 		}
 		// MIX IS THE LAST SLOT of the master strip: the strip is the bottom row, and Mix is right of everything in it.

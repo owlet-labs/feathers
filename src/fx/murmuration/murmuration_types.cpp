@@ -53,6 +53,7 @@ Row rowOf(const State& state) {
 	row[static_cast<size_t>(Param::Flock)] = static_cast<float>(s.flock);
 	row[static_cast<size_t>(Param::Mode)] = static_cast<float>(s.mode);
 	row[static_cast<size_t>(Param::GrainSize)] = s.grainSize;
+	row[static_cast<size_t>(Param::GrainVar)] = s.grainVar;
 	row[static_cast<size_t>(Param::Envelope)] = s.envelope;
 	row[static_cast<size_t>(Param::Steps)] = static_cast<float>(s.steps);
 	row[static_cast<size_t>(Param::Reverse)] = s.reverse;
@@ -84,7 +85,10 @@ Row rowOf(const State& state) {
 	row[static_cast<size_t>(Param::MotionDepth)] = s.motionDepth;
 	row[static_cast<size_t>(Param::Twin)] = s.twin;
 	row[static_cast<size_t>(Param::TwinPitch)] = s.twinPitch;
+	row[static_cast<size_t>(Param::TwinKey)] = s.twinKey ? 1.0f : 0.0f;
+	row[static_cast<size_t>(Param::TwinSemis)] = s.twinSemis;
 	row[static_cast<size_t>(Param::TwinSpread)] = s.twinSpread;
+	row[static_cast<size_t>(Param::TwinVar)] = s.twinVar;
 	row[static_cast<size_t>(Param::Roost)] = s.roost ? 1.0f : 0.0f;
 	row[static_cast<size_t>(Param::HpWet)] = s.hpWet;
 	row[static_cast<size_t>(Param::SubThru)] = s.subThru ? 1.0f : 0.0f;
@@ -108,6 +112,7 @@ State stateOf(const Row& row, size_t fieldsPresent) {
 	s.flock = static_cast<int>(std::lround(read(Param::Flock)));
 	s.mode = static_cast<int>(std::lround(read(Param::Mode)));
 	s.grainSize = read(Param::GrainSize);
+	s.grainVar = read(Param::GrainVar);
 	s.envelope = read(Param::Envelope);
 	s.steps = static_cast<int>(std::lround(read(Param::Steps)));
 	s.reverse = read(Param::Reverse);
@@ -139,7 +144,10 @@ State stateOf(const Row& row, size_t fieldsPresent) {
 	s.motionDepth = read(Param::MotionDepth);
 	s.twin = read(Param::Twin);
 	s.twinPitch = read(Param::TwinPitch);
+	s.twinKey = read(Param::TwinKey) >= 0.5f;
+	s.twinSemis = read(Param::TwinSemis);
 	s.twinSpread = read(Param::TwinSpread);
+	s.twinVar = read(Param::TwinVar);
 	s.roost = read(Param::Roost) >= 0.5f;
 	s.hpWet = read(Param::HpWet);
 	s.subThru = read(Param::SubThru) >= 0.5f;

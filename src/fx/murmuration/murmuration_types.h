@@ -95,6 +95,7 @@ enum class Param : int {
 	Flock,    ///< how many birds, kMinBirds..kMaxBirds
 	Mode,     ///< Grains or Taps (`Mode`)
 	GrainSize, ///< log2(seconds): each grain's length, Grains only
+	GrainVar, ///< 0..1: how far each grain's length strays from Grain Size, a log-Laplace spread; Grains only
 	Envelope, ///< a grain's shape, 0..1 centred: swell, bell, pluck; Grains only
 	Steps,    ///< how a bird's height becomes pitch: Free, Semitones, Fifths & Octaves; Grains only
 	Reverse,  ///< the share of grains played backwards, 0..1; Grains only
@@ -129,8 +130,11 @@ enum class Param : int {
 	MotionRate, ///< log2(Hz): the Motion's base rate; each bird runs a little off it
 	MotionDepth, ///< 0..1: how much of the Motion is heard — every bird's movement scaled, whatever the kind
 	Twin,     ///< 0..1: each bird's twin, a moment behind it and singing back into itself — a comb on what it reads
-	TwinPitch, ///< log2(Hz): the twins' note, the comb's fundamental
+	TwinPitch, ///< log2(Hz): the twins' note, the comb's fundamental (while Twin Key is off)
+	TwinKey,  ///< Off/On: the twins ring at the played note, Twin Semis from it, instead of at Twin Pitch
+	TwinSemis, ///< semitones from the played note while Twin Key is on, -24..+24
 	TwinSpread, ///< 0..1: how far apart the birds' twins are tuned, up to ±kTwinSpreadOctaves (golden sequence)
+	TwinVar,  ///< 0..1: how far each grain retunes its bird's twin, a log-Laplace spread; Grains only
 	Roost,    ///< freeze the buffer (Off/On)
 	HpWet,    ///< log2(Hz): the flock's highpass, after the effect and inside the mix (`fx/wet_highpass.h`); bottom off
 	SubThru,  ///< give back from the dry what HP Wet took (Off/On), so the low end stays whole at any Mix
@@ -193,6 +197,12 @@ inline constexpr double kRegroupLog2Default = -0.736965594166206; // log2(0.6)
 inline constexpr double kOnsetHighPassHz = 30.0;
 inline constexpr double kOnsetFastSeconds = 0.001;
 inline constexpr double kOnsetSlowSeconds = 0.100;
+/// THE SLOW FOLLOWER READS THE FAST ONE'S ENVELOPE, rising over kOnsetSlowSeconds and FALLING over kOnsetSlowFallSeconds:
+/// as a hit dies away it follows the tail down, so the next hit is measured against what is still ringing, not against
+/// the last one's peak — and a sustained note, which does not die away, keeps it level with itself and never retriggers.
+/// It was a symmetric 100 ms follower of |x|, and close hits that rang were missed (measured: hits ringing ~125 ms, 100 ms
+/// apart, 2 of 19 heard; now all). A lower kOnsetRatio heard more of the most overlapped hits but fired on a held tone.
+inline constexpr double kOnsetSlowFallSeconds = 0.025;
 inline constexpr float kOnsetRatio = 2.0f;  // +6 dB over the slow level
 inline constexpr float kRearmRatio = 1.25f;
 /// A HIT MUST BE AUDIBLE: under -50 dBFS nothing counts, however sharp. The detector compares two followers of the same
@@ -539,6 +549,21 @@ inline constexpr double kTwinLowestHz = 18.0;
 	const double x = static_cast<double>(bird + 1) * (kInvPhi * kInvPhi);
 	return 2.0 * (x - std::floor(x)) - 1.0;
 }
+/// TWIN KEY: the twins follow the played note — the note a held key latched, held after the release (the Phaser's
+/// and OWLTT's rule), middle C before any — at Twin Semis from it, in Twin Pitch's place. Its range is Pitch's.
+inline constexpr double kTwinSemisMin = -24.0;
+inline constexpr double kTwinSemisMax = 24.0;
+inline constexpr double kTwinNoteBeforeAny = 60.0;
+/// THE TWINS' NOTE IN log2(Hz): Twin Pitch, or with Twin Key the played note at Twin Semis from it, held to Pitch's range.
+[[nodiscard]] inline float twinNoteLog2(bool key, float pitchLog2, double noteSemitones, float semis) noexcept {
+	if (!key) {
+		return pitchLog2;
+	}
+	const double p = std::isfinite(noteSemitones) ? std::clamp(noteSemitones, -60.0, 200.0) : kTwinNoteBeforeAny;
+	const double s = std::clamp(static_cast<double>(semis), kTwinSemisMin, kTwinSemisMax);
+	const double log2Hz = std::log2(440.0) + (p - 69.0 + s) / 12.0;
+	return static_cast<float>(std::clamp(log2Hz, kTwinHzLog2Min, kTwinHzLog2Max));
+}
 /// BIRD k's RIGHT TWIN, in octaves off its left, at a Spread and Twin: ±kTwinStereoOctaves·Spread·Twin², its sign and
 /// size its own golden fraction (k/φ³).
 [[nodiscard]] inline double twinStereoOctaves(int bird, float spread, double twin) noexcept {
@@ -716,6 +741,37 @@ struct GrainRatchet {
 		g = std::min(g, static_cast<double>(r.slice - 1 - k) / fade);
 	}
 	return std::clamp(g, 0.0, 1.0);
+}
+
+//--------------------------------------------------------------------------------------------------//
+// VARIATION BY GRAIN — Size Var and Twin Var.                                                       //
+//--------------------------------------------------------------------------------------------------//
+// Each grain draws an offset IN OCTAVES from a Laplace distribution — the quantile of its own point in a low-discrepancy
+// sequence over its bird's grain count — so on the frequency or the length it is a LOG-Laplace spread: most grains
+// near the setting, a few far from it, as many above as below. The knob is the spread's scale (`kGrainVarOctaves`,
+// `kTwinVarOctaves` at full; the median grain strays ln 2 of it), the tails held at kVarTail scales. AT 0 EVERY OFFSET
+// IS EXACTLY 0 and nothing is drawn into the render: the device as it was, to the bit.
+inline constexpr double kGrainVarOctaves = 1.0; ///< at full Size Var, the scale: a typical grain ×/÷2, the furthest ×/÷8
+inline constexpr double kTwinVarOctaves = 0.5;  ///< at full Twin Var: a typical grain's twin ±½ octave, the furthest ±1.5
+inline constexpr double kVarTail = 3.0;
+inline constexpr double kRoot3Less1 = 0.7320508075688772; // √3 - 1
+inline constexpr double kRoot7Less2 = 0.6457513110645907; // √7 - 2
+/// THE LAPLACE QUANTILE at u in 0..1, in scales: sign(u - ½)·-ln(1 - 2|u - ½|), held at ±kVarTail.
+[[nodiscard]] inline double laplaceQuantile(double u) noexcept {
+	const double d = std::clamp(u, 0.0, 1.0) - 0.5;
+	const double tail = 1.0 - 2.0 * std::fabs(d);
+	const double q = tail > 0.0 ? -std::log(tail) : kVarTail;
+	return std::copysign(std::min(q, kVarTail), d);
+}
+/// BIRD k's n-th GRAIN'S LENGTH OFFSET, in octaves, at a Size Var.
+[[nodiscard]] inline double grainSizeOffset(int bird, uint32_t grain, float var) noexcept {
+	const double v = static_cast<double>(std::clamp(var, 0.0f, 1.0f));
+	return v > 0.0 ? v * kGrainVarOctaves * laplaceQuantile(grainDraw(bird, grain, kRoot7Less2)) : 0.0;
+}
+/// BIRD k's n-th GRAIN'S TWIN OFFSET, in octaves, at a Twin Var.
+[[nodiscard]] inline double grainTwinOffset(int bird, uint32_t grain, float var) noexcept {
+	const double v = static_cast<double>(std::clamp(var, 0.0f, 1.0f));
+	return v > 0.0 ? v * kTwinVarOctaves * laplaceQuantile(grainDraw(bird, grain, kRoot3Less1)) : 0.0;
 }
 
 /// THE GRAINS' NORMALISATION FLOOR: the reads are divided by the windows' sum, but never by less than this, so a
@@ -964,6 +1020,11 @@ inline constexpr fx::ParamDesc kParamDescs[] = {
 	 .modulatable = true, .offsetsMayLeaveRange = false,
 	 .tooltip = "How long each grain is — short buzzes and smears, long ones replay whole phrases",
 	 .gateControl = kModeControl, .gateMask = kGrainsOnly},
+	{.key = "murm_grain_var", .name = "Murmuration Size Var",
+	 .min = 0.0, .max = 1.0, .def = 0.0, .stepped = false, .unit = fx::ParamUnit::Percent, .names = {},
+	 .modulatable = true, .offsetsMayLeaveRange = false,
+	 .tooltip = "How far each grain's length strays from Grain Size — most near it, a few far shorter or longer. 0 is every "
+	            "grain the same length", .gateControl = kModeControl, .gateMask = kGrainsOnly, .shortName = "Size Var"},
 	{.key = "murm_envelope", .name = "Murmuration Envelope",
 	 .min = 0.0, .max = 1.0, .def = 0.5, .stepped = false, .unit = fx::ParamUnit::Percent, .names = {},
 	 .modulatable = true, .offsetsMayLeaveRange = false,
@@ -1170,12 +1231,30 @@ inline constexpr fx::ParamDesc kParamDescs[] = {
 	 .min = kTwinHzLog2Min, .max = kTwinHzLog2Max, .def = kTwinHzLog2Default, .stepped = false,
 	 .unit = fx::ParamUnit::LogHertz, .names = {},
 	 .modulatable = true, .offsetsMayLeaveRange = false,
-	 .tooltip = "The note the twins ring at — each bird's a little off it, as far as Spread lets it", .shortName = "Pitch"},
+	 .tooltip = "The note the twins ring at — each bird's a little off it, as far as Spread lets it. With Key on, the played "
+	            "note sets it instead", .shortName = "Pitch",
+	 .gateControl = static_cast<int16_t>(Param::TwinKey), .gateMask = 1u << 0},
+	{.key = "murm_twin_key", .name = "Murmuration Twin Key",
+	 .min = 0.0, .max = 1.0, .def = 0.0, .stepped = true, .unit = fx::ParamUnit::Choice, .names = kOffOnNames,
+	 .modulatable = false, .offsetsMayLeaveRange = false,
+	 .tooltip = "Tune the twins to the note you play: the last note held sets them, Semis from it, and they keep it after "
+	            "you let go", .shortName = "Key"},
+	{.key = "murm_twin_semis", .name = "Murmuration Twin Semitones",
+	 .min = kTwinSemisMin, .max = kTwinSemisMax, .def = 0.0, .stepped = false,
+	 .unit = fx::ParamUnit::Number, .names = {},
+	 .modulatable = true, .offsetsMayLeaveRange = false,
+	 .tooltip = "With Key on, how far from the played note the twins ring: 0 is the note itself, 12 an octave above, -12 below",
+	 .gateControl = static_cast<int16_t>(Param::TwinKey), .gateMask = 1u << 1, .shortName = "Semis", .suffix = "st"},
 	{.key = "murm_twin_spread", .name = "Murmuration Twin Spread",
 	 .min = 0.0, .max = 1.0, .def = 0.5, .stepped = false,
 	 .unit = fx::ParamUnit::Percent, .names = {},
 	 .modulatable = true, .offsetsMayLeaveRange = false,
 	 .tooltip = "How far apart the birds' twins are tuned: 0 all on one note, full up to an octave either side", .shortName = "Spread"},
+	{.key = "murm_twin_var", .name = "Murmuration Twin Var",
+	 .min = 0.0, .max = 1.0, .def = 0.0, .stepped = false, .unit = fx::ParamUnit::Percent, .names = {},
+	 .modulatable = true, .offsetsMayLeaveRange = false,
+	 .tooltip = "How far each grain retunes its bird's twin — most near the bird's note, a few far above or below. 0 keeps "
+	            "each bird's twin on its note", .gateControl = kModeControl, .gateMask = kGrainsOnly, .shortName = "Var"},
 	{.key = "murm_roost", .name = "Murmuration Roost",
 	 .min = 0.0, .max = 1.0, .def = 0.0, .stepped = true, .unit = fx::ParamUnit::Choice, .names = kOffOnNames,
 	 .modulatable = true, .offsetsMayLeaveRange = false,
@@ -1211,6 +1290,7 @@ struct Settings {
 	int flock = 16;
 	int mode = static_cast<int>(Mode::Grains);
 	float grainSize = static_cast<float>(kGrainLog2Default);
+	float grainVar = 0.0f;
 	float envelope = 0.5f;
 	int steps = static_cast<int>(Steps::Free);
 	float reverse = 0.0f;
@@ -1238,7 +1318,10 @@ struct Settings {
 	float motionDepth = 1.0f;
 	float twin = 0.0f;
 	float twinPitch = static_cast<float>(kTwinHzLog2Default);
+	bool twinKey = false;
+	float twinSemis = 0.0f;
 	float twinSpread = 0.5f;
+	float twinVar = 0.0f;
 	bool roost = false;
 	float hpWet = static_cast<float>(fx::kWetHighpassLog2Min);
 	bool subThru = false;

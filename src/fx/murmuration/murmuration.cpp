@@ -86,6 +86,7 @@ void Murmuration::prepare(double sampleRate) {
 	onsetHighPassStep_ = 1.0 - std::exp(-2.0 * 3.141592653589793 * kOnsetHighPassHz / sampleRate_);
 	fastDown_ = stepFor(0.020, sampleRate_);
 	slowStep_ = stepFor(kOnsetSlowSeconds, sampleRate_);
+	slowFall_ = stepFor(kOnsetSlowFallSeconds, sampleRate_);
 	minHitSamples_ = static_cast<uint64_t>(std::max(1L, std::lround(kMinHitSeconds * sampleRate_)));
 	tapGlide_ = 1.0 - std::exp(-1.0 / std::max(1.0, kTapGlideSeconds * sampleRate_));
 	feedbackGlide_ = 1.0 - std::exp(-1.0 / std::max(1.0, kFeedbackGlideSeconds * sampleRate_));
@@ -116,6 +117,7 @@ void Murmuration::reset() noexcept {
 	motionOn_ = false;
 	heatDc_ = {};
 	grainCount_ = {};
+	twinGrainOctaves_ = {};
 	hp_.reset();
 	latchHpWet();
 	twins_ = {};
@@ -233,7 +235,13 @@ void Murmuration::startGrain(int bird) noexcept {
 	// turning Harmonics up later heats the same grains the same way however long it sat at 0).
 	const uint32_t n = grainCount_[static_cast<size_t>(bird)]++;
 	g.heat = grainHeat(bird, n, target_.harmonics);
-	const double seconds = grainSeconds(target_.grainSize);
+	// SIZE VAR: this grain's length strayed from Grain Size by its own draw, held to the knob's range (so the buffer
+	// still covers it). At 0 the offset is exactly 0 and the length is Grain Size's, to the bit.
+	const double sizeOffset = grainSizeOffset(bird, n, target_.grainVar);
+	const double seconds = sizeOffset == 0.0 ? grainSeconds(target_.grainSize)
+	                                         : grainSeconds(static_cast<float>(static_cast<double>(target_.grainSize) + sizeOffset));
+	// TWIN VAR: this grain retunes its bird's twin, from the next tick (`advanceTwin` glides it there).
+	twinGrainOctaves_[static_cast<size_t>(bird)] = grainTwinOffset(bird, n, target_.twinVar);
 	g.length = std::max(2, static_cast<int>(std::lround(seconds * sampleRate_)));
 	// THE LAG IS A WHOLE NUMBER OF SAMPLES: at the centre (ratio 1, lag 0) every read lands on the newest sample exactly,
 	// which is what makes a gathered flock the input itself.
@@ -340,8 +348,10 @@ void Murmuration::scatter() noexcept {
 	// passes' timing runs on (a synced step stays on its grid).
 	pass_ = 0;
 	passRatio_ = std::exp2(arpShift(target_.arpKind, arpValueNow(), 0) / 12.0);
+	std::array<std::array<float, 3>, kMaxBirds> kicks {};
+	std::array<float, 3> mean {};
 	for (int k = 0; k < birdCount_; ++k) {
-		Bird& b = birds_[static_cast<size_t>(k)];
+		const Bird& b = birds_[static_cast<size_t>(k)];
 		std::array<float, 3> dir {};
 		float len = 0.0f;
 		for (size_t a = 0; a < 3; ++a) {
@@ -352,8 +362,20 @@ void Murmuration::scatter() noexcept {
 		len = std::sqrt(len);
 		if (len > 1.0e-6f) {
 			for (size_t a = 0; a < 3; ++a) {
-				b.vel[a] += kick * dir[a] / len;
+				kicks[static_cast<size_t>(k)][a] = kick * dir[a] / len;
+				mean[a] += kicks[static_cast<size_t>(k)][a];
 			}
+		}
+	}
+	// THE FLOCK BURSTS, IT DOES NOT LURCH: the kicks' mean is taken out, so the birds fan out round where the flock is
+	// and the flock as a whole is not thrown anywhere. The stream's share of each direction did not cancel — a gathered
+	// flock's kicks are all stream — and every hit threw the whole cloud a little to one side (heard as a stereo lurch).
+	for (float& m : mean) {
+		m /= static_cast<float>(birdCount_);
+	}
+	for (int k = 0; k < birdCount_; ++k) {
+		for (size_t a = 0; a < 3; ++a) {
+			birds_[static_cast<size_t>(k)].vel[a] += kicks[static_cast<size_t>(k)][a] - mean[a];
 		}
 	}
 }
@@ -528,7 +550,11 @@ void Murmuration::advanceTwin() noexcept {
 		TwinState& t = twins_[static_cast<size_t>(k)];
 		t.delayFrom = t.delayTo;
 		t.delayFromR = t.delayToR;
-		const double hz = twinHz(k, target_.twinPitch, target_.twinSpread);
+		// TWIN VAR: the bird's current grain's retuning (Grains only — a tap has no grains — and exactly 0 at Twin Var 0).
+		const double grainOct = tapsMode_ ? 0.0 : twinGrainOctaves_[static_cast<size_t>(k)];
+		const float note = twinNoteLog2(target_.twinKey, target_.twinPitch, noteSemitones_, target_.twinSemis);
+		const double hz = grainOct == 0.0 ? twinHz(k, note, target_.twinSpread)
+		                                  : twinHz(k, note, target_.twinSpread) * std::exp2(grainOct);
 		t.delayTo = std::clamp(sampleRate_ / hz, 2.0, longest);
 		t.delayToR = std::clamp(sampleRate_ / (hz * std::exp2(twinStereoOctaves(k, target_.twinSpread, twinTo_))), 2.0, longest);
 		if (wasOff) {
@@ -715,7 +741,7 @@ void Murmuration::processFrames(float* left, float* right, int frames, bool mono
 		}
 		const float level = static_cast<float>(std::max(std::fabs(hearL - onsetLowL_), std::fabs(hearR - onsetLowR_)));
 		onsetFast_ = floored(onsetFast_ + (level - onsetFast_) * (level > onsetFast_ ? fastUp_ : fastDown_));
-		onsetSlow_ = floored(onsetSlow_ + (level - onsetSlow_) * slowStep_);
+		onsetSlow_ = floored(onsetSlow_ + (onsetFast_ - onsetSlow_) * (onsetFast_ > onsetSlow_ ? slowStep_ : slowFall_));
 		++sinceHit_;
 		if (armed_ && sinceHit_ >= minHitSamples_ && onsetFast_ > kOnsetFloor && onsetFast_ > kOnsetRatio * onsetSlow_) {
 			armed_ = false;
@@ -1040,6 +1066,7 @@ const device::AudioOps kAudioOps {
 	    [](void* storage, const float* fields, size_t fieldsPresent) {
 		    asMurmuration(storage)->setFields(fields, fieldsPresent);
 	    },
+	.setNoteContext = [](void* storage, const device::NoteContext& note) { asMurmuration(storage)->engine.setNoteContext(note); },
 	.setTransportClock = [](void* storage, const device::TransportClock& clock) {
 		asMurmuration(storage)->engine.setTransportClock(clock);
 	},

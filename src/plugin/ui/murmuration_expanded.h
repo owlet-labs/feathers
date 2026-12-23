@@ -49,8 +49,9 @@
 //   [Flock] (◯)Cohesion [Regroup] [Seed]   (◯)Depth (◯)Distance   [Grain] (◯)Envelope [Steps ▾] (◯)Reverse (◯)Harmonics
 //   LINGER                                  REGEN                        MOTION
 //   (◯)Linger [Arp ▾] [Sync ▾] (◯)Rate      (◯)Regen (◯)Tone [Startle]   [Motion ▾] (◯)Rate (◯)Depth
-//   TWIN                       SWARM
-//   (◯)Twin (◯)Pitch (◯)Spread   (◯)Swoop (◯)Ratchet   (Swarm hidden in Taps, with the grain group)
+//   TWIN                                     SWARM
+//   (◯)Twin (◯)Pitch [Key] (◯)Spread (◯)Var   (◯)Size Var (◯)Swoop (◯)Ratchet   (Var and Swarm hidden in Taps;
+//   with Key on, Semis takes Pitch's cell)
 //   (Linger's Rate in Free only. Arp and Motion are mode cells: the dropdown is the kind, and each kind keeps a value of
 //   its own — an arp's -1..1, a motion's unbounded coordinate.)
 //   ─────────────────────────────────────────────────────────────────
@@ -136,6 +137,11 @@ private:
 	std::unique_ptr<Knob> twin_;
 	std::unique_ptr<Knob> twinPitch_;
 	std::unique_ptr<Knob> twinSpread_;
+	std::unique_ptr<Knob> twinVar_;
+	std::unique_ptr<Knob> twinSemis_;
+	std::unique_ptr<SwitchChip> twinKey_;
+	int laidOutTwinKey_ = -1;
+	std::unique_ptr<Knob> grainVar_;
 	float twinY_ = 0.0f; ///< where the Twin group's label sits
 	std::unique_ptr<SwitchChip> roost_;
 	std::unique_ptr<Knob> linger_;

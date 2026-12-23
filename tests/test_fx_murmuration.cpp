@@ -2276,3 +2276,226 @@ TEST_CASE("a ratcheting grain plays its first slice again: a gathered flock's ou
 		REQUIRE(std::isfinite(v));
 	}
 }
+
+//--------------------------------------------------------------------------------------------------//
+// VARIATION BY GRAIN.                                                                                //
+//--------------------------------------------------------------------------------------------------//
+
+TEST_CASE("Size Var and Twin Var draw a log-Laplace spread: most grains near, a few far, as many above as below") {
+	CHECK(mur::laplaceQuantile(0.5) == 0.0);
+	CHECK(mur::laplaceQuantile(0.0) == -mur::kVarTail);
+	CHECK(mur::laplaceQuantile(1.0) == mur::kVarTail);
+	CHECK(mur::laplaceQuantile(0.2) == doctest::Approx(-mur::laplaceQuantile(0.8)));
+	CHECK(mur::grainSizeOffset(3, 11, 0.0f) == 0.0);
+	CHECK(mur::grainTwinOffset(3, 11, 0.0f) == 0.0);
+	for (const bool size : { true, false }) {
+		CAPTURE(size);
+		const double scale = size ? mur::kGrainVarOctaves : mur::kTwinVarOctaves;
+		std::vector<double> offsets;
+		for (int k = 0; k < 16; ++k) {
+			for (uint32_t n = 0; n < 200; ++n) {
+				offsets.push_back(size ? mur::grainSizeOffset(k, n, 1.0f) : mur::grainTwinOffset(k, n, 1.0f));
+			}
+		}
+		double mean = 0.0;
+		double beyond = 0.0;
+		std::vector<double> mags;
+		for (const double o : offsets) {
+			mean += o;
+			mags.push_back(std::fabs(o));
+			beyond += std::fabs(o) > scale ? 1.0 : 0.0;
+			CHECK(std::fabs(o) <= mur::kVarTail * scale + 1e-12);
+		}
+		mean /= static_cast<double>(offsets.size());
+		std::nth_element(mags.begin(), mags.begin() + static_cast<long>(mags.size() / 2), mags.end());
+		const double median = mags[mags.size() / 2];
+		CHECK(std::fabs(mean) < 0.05 * scale);                                    // as many above as below
+		CHECK(median == doctest::Approx(std::log(2.0) * scale).epsilon(0.08));     // the Laplace's median |q| is ln 2
+		CHECK(beyond / static_cast<double>(offsets.size()) == doctest::Approx(std::exp(-1.0)).epsilon(0.1)); // P(|q| > 1)
+		// AND HALF THE KNOB IS HALF THE SPREAD, grain for grain.
+		CHECK((size ? mur::grainSizeOffset(5, 7, 0.5f) : mur::grainTwinOffset(5, 7, 0.5f)) ==
+		      doctest::Approx(0.5 * (size ? mur::grainSizeOffset(5, 7, 1.0f) : mur::grainTwinOffset(5, 7, 1.0f))));
+	}
+}
+
+TEST_CASE("Size Var sets each grain's own length, and Twin Var each grain's twin; Taps ignores both, to the bit") {
+	mur::Settings s {};
+	s.grainVar = 1.0f;
+	s.twin = 0.5f;
+	s.twinVar = 1.0f;
+	mur::Murmuration e;
+	e.prepare(kSampleRate);
+	e.setTarget(s);
+	std::vector<int> lengths;
+	int retuned = 0;
+	int seen = 0;
+	for (int block = 0; block < 400; ++block) {
+		settle(e, 0.005);
+		for (int k = 0; k < e.birdCount(); ++k) {
+			lengths.push_back(e.grainLengthForTest(k));
+			++seen;
+			retuned += std::fabs(std::log2(e.twinHzForTest(k) / mur::twinHz(k, s.twinPitch, s.twinSpread))) > 0.01 ? 1 : 0;
+		}
+	}
+	const auto [lo, hi] = std::minmax_element(lengths.begin(), lengths.end());
+	const double base = mur::grainSeconds(s.grainSize) * kSampleRate;
+	CHECK(*lo < 0.5 * base);
+	CHECK(*hi > 2.0 * base);
+	CHECK(*lo >= static_cast<int>(mur::grainSeconds(static_cast<float>(mur::kGrainLog2Min)) * kSampleRate) - 1);
+	CHECK(*hi <= static_cast<int>(mur::kMaxGrainSeconds * kSampleRate) + 1);
+	CHECK(retuned > seen / 2);
+	// TAPS: no grains, so neither does anything — the device with them at 0.
+	std::vector<float> in = sine(static_cast<size_t>(0.5 * kSampleRate), 330.0, 0.4f, 0);
+	const auto taps = [&](float var) {
+		mur::Settings t {};
+		t.mode = static_cast<int>(mur::Mode::Taps);
+		t.twin = 0.7f;
+		t.grainVar = var;
+		t.twinVar = var;
+		t.mix = 1.0f;
+		mur::Murmuration m;
+		m.prepare(kSampleRate);
+		m.setTarget(t);
+		return render(m, in, 256, &in).left;
+	};
+	CHECK(taps(1.0f) == taps(0.0f));
+}
+
+TEST_CASE("the predator hears close hits as hits, and a sustained note as one") {
+	// HITS: decaying noise bursts at the same level, a gap apart. Each must startle the flock — the slow follower falls
+	// with the decay rather than remembering the last hit's peak (it did: at 150 ms apart only the first counted).
+	const auto hitsFor = [](const std::vector<float>& in) {
+		mur::Settings s {};
+		mur::Murmuration e;
+		e.prepare(kSampleRate);
+		e.setTarget(s);
+		(void)render(e, in, 256, &in);
+		return e.hitsForTest();
+	};
+	// (decay rate per second, gap): short hits close together, and hits that RING — 70 ms and 125 ms time constants —
+	// still ringing when the next arrives. The old detector heard 3 of 19 and 2 of 13 of the last two.
+	struct Case {
+		double decay, gap;
+		bool tonal;
+	};
+	for (const Case c : { Case { 40.0, 0.08, false }, Case { 40.0, 0.15, false }, Case { 15.0, 0.10, false },
+	                      Case { 15.0, 0.10, true }, Case { 8.0, 0.15, false }, Case { 8.0, 0.15, true }, Case { 4.0, 0.25, true } }) {
+		CAPTURE(c.decay);
+		CAPTURE(c.gap);
+		CAPTURE(c.tonal);
+		std::vector<float> in(static_cast<size_t>(2.2 * kSampleRate), 0.0f);
+		uint32_t r = 99;
+		int bursts = 0;
+		int note = 0;
+		for (double at = 0.1; at + 0.05 < 2.0; at += c.gap) {
+			++bursts;
+			const double hz = 220.0 * std::pow(2.0, (note++ % 5) * 2.0 / 12.0);
+			const auto from = static_cast<size_t>(at * kSampleRate);
+			for (size_t i = from; i < in.size(); ++i) {
+				r = r * 1664525u + 1013904223u;
+				const double t = static_cast<double>(i - from) / kSampleRate;
+				const double src = c.tonal ? std::sin(2.0 * kPi * hz * t) : (static_cast<double>(r >> 8) / 8388608.0 - 1.0);
+				in[i] += static_cast<float>(0.3 * std::exp(-t * c.decay) * src);
+			}
+		}
+		CHECK(hitsFor(in) == static_cast<uint64_t>(bursts));
+	}
+	// SUSTAIN: a note that starts and holds for two seconds — with a slow 4 Hz wobble of ±2 dB — is one hit.
+	std::vector<float> held(static_cast<size_t>(2.2 * kSampleRate), 0.0f);
+	for (size_t i = static_cast<size_t>(0.1 * kSampleRate); i < held.size(); ++i) {
+		const double t = static_cast<double>(i) / kSampleRate;
+		const double wobble = std::pow(10.0, 2.0 / 20.0 * std::sin(2.0 * kPi * 4.0 * t));
+		held[i] = static_cast<float>(0.3 * wobble * std::sin(2.0 * kPi * 220.0 * t));
+	}
+	CHECK(hitsFor(held) == 1);
+}
+
+TEST_CASE("a startle bursts the flock round where it is: no hit throws the whole flock to one side") {
+	// EVERY HIT, gathered or mid-settle: the kicks sum to nothing, so the flock's mean velocity does not move — the cloud
+	// fans out, it does not lurch (before, the stream's share of every kick summed to a push, heard as a stereo shift).
+	mur::Settings s {};
+	s.reaction = 1.0f;
+	mur::Murmuration e;
+	e.prepare(kSampleRate);
+	e.setTarget(s);
+	const auto meanVel = [&] {
+		std::array<double, 3> m {};
+		for (int k = 0; k < e.birdCount(); ++k) {
+			for (size_t a = 0; a < 3; ++a) {
+				m[a] += e.birdsForTest()[static_cast<size_t>(k)].vel[a];
+			}
+		}
+		for (double& v : m) {
+			v /= e.birdCount();
+		}
+		return m;
+	};
+	std::vector<float> click(256, 0.0f);
+	click[0] = 0.8f;
+	std::vector<float> rest(static_cast<size_t>(0.15 * kSampleRate), 0.0f);
+	double worstShift = 0.0;
+	double spreadAfter = 0.0;
+	for (int hit = 0; hit < 30; ++hit) {
+		const auto before = meanVel();
+		const uint64_t hits = e.hitsForTest();
+		// THE HIT AND ITS TICK: a block holds the click; the velocities are read before the spring's next step moves them.
+		std::vector<float> l = click;
+		std::vector<float> r = click;
+		e.processStereo(l.data(), r.data(), 1);
+		REQUIRE(e.hitsForTest() == hits + 1);
+		const auto after = meanVel();
+		for (size_t a = 0; a < 3; ++a) {
+			worstShift = std::max(worstShift, std::fabs(after[a] - before[a]));
+		}
+		double spread = 0.0;
+		for (int k = 0; k < e.birdCount(); ++k) {
+			spread += std::fabs(e.birdsForTest()[static_cast<size_t>(k)].vel[0] - after[0]);
+		}
+		spreadAfter = std::max(spreadAfter, spread);
+		(void)render(e, rest, 256);
+	}
+	// THE BOUND, against a bird's own throw (the mean |kick|): the spring's one step in the same sample is all that moves
+	// the mean — measured 0.0024 against throws of ~10, and 3.3 with the kicks left uncentred.
+	const double throwSize = spreadAfter / static_cast<double>(e.birdCount());
+	CHECK(throwSize > 1.0); // not vacuous: the birds were really thrown, apart
+	CHECK(worstShift < 1.0e-3 * throwSize);
+}
+
+TEST_CASE("Twin Key: the twins ring at the played note, Semis from it, and keep it after the release; Pitch has no say") {
+	CHECK(mur::twinNoteLog2(false, 9.0f, 69.0, 12.0f) == 9.0f);
+	CHECK(mur::twinNoteLog2(true, 9.0f, 69.0, 0.0f) == doctest::Approx(std::log2(440.0)));
+	CHECK(mur::twinNoteLog2(true, 9.0f, 69.0, 12.0f) == doctest::Approx(std::log2(880.0)));
+	CHECK(mur::twinNoteLog2(true, 9.0f, 69.0, -12.0f) == doctest::Approx(std::log2(220.0)));
+	CHECK(mur::twinNoteLog2(true, 9.0f, 0.0, -24.0f) == static_cast<float>(mur::kTwinHzLog2Min)); // held to Pitch's range
+	mur::Settings s {};
+	s.twin = 0.6f;
+	s.twinSpread = 0.0f; // every twin on the one note
+	s.twinKey = true;
+	s.twinSemis = 7.0f;
+	s.twinPitch = static_cast<float>(mur::kTwinHzLog2Max); // ignored while Key is on
+	mur::Murmuration e;
+	e.prepare(kSampleRate);
+	e.setTarget(s);
+	settle(e, 0.05);
+	const double c = 440.0 * std::exp2((60.0 - 69.0) / 12.0);
+	CHECK(e.twinHzForTest(0) == doctest::Approx(c * std::exp2(7.0 / 12.0)).epsilon(1e-4)); // middle C before any note
+	device::NoteContext held;
+	held.pitchSemitones = 57.0f; // A3
+	held.gate = true;
+	e.setNoteContext(held);
+	settle(e, 0.05);
+	CHECK(e.twinHzForTest(3) == doctest::Approx(220.0 * std::exp2(7.0 / 12.0)).epsilon(1e-4));
+	device::NoteContext released = held;
+	released.gate = false;
+	released.pitchSemitones = 80.0f; // a release tail's pitch is not latched
+	e.setNoteContext(released);
+	settle(e, 0.05);
+	CHECK(e.twinHzForTest(3) == doctest::Approx(220.0 * std::exp2(7.0 / 12.0)).epsilon(1e-4));
+	// KEY OFF: Pitch again, whatever is played.
+	mur::Settings off = s;
+	off.twinKey = false;
+	off.twinPitch = static_cast<float>(std::log2(300.0));
+	e.setTarget(off);
+	settle(e, 0.05);
+	CHECK(e.twinHzForTest(3) == doctest::Approx(300.0).epsilon(1e-4));
+}

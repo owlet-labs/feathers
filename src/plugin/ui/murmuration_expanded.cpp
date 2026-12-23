@@ -66,6 +66,10 @@ MurmurationExpanded::MurmurationExpanded(backplane::DeviceHost& host, WidgetRegi
 	twin_ = knob(mur::Param::Twin, "Twin");
 	twinPitch_ = knob(mur::Param::TwinPitch, "Pitch");
 	twinSpread_ = knob(mur::Param::TwinSpread, "Spread");
+	twinVar_ = knob(mur::Param::TwinVar, "Var");
+	twinSemis_ = knob(mur::Param::TwinSemis, "Semis");
+	twinKey_ = std::make_unique<SwitchChip>(control(mur::Param::TwinKey), "Key");
+	grainVar_ = knob(mur::Param::GrainVar, "Size Var");
 	roost_ = std::make_unique<SwitchChip>(control(mur::Param::Roost), "Roost");
 	linger_ = knob(mur::Param::Linger, "Linger");
 	// ARP AND MOTION: A KIND, AND EACH KIND ITS OWN VALUE — mode cells (Shaper's Colour), the dropdown printing the short
@@ -99,7 +103,7 @@ MurmurationExpanded::MurmurationExpanded(backplane::DeviceHost& host, WidgetRegi
 	                                           kKnobDiameter);
 	for (visage::Frame* f : std::initializer_list<visage::Frame*> { mode_.get(), view_.get(), flock_.get(), cohesion_.get(),
 	                                                                regroup_.get(), seed_.get(), depth_.get(), distance_.get(), grain_.get(),
-	                                                                envelope_.get(), steps_.get(), reverse_.get(), harmonics_.get(), swoop_.get(), ratchet_.get(), regen_.get(), tone_.get(), startle_.get(), motion_.get(), motionRate_.get(), motionDepth_.get(), twin_.get(), twinPitch_.get(), twinSpread_.get(), roost_.get(), linger_.get(), arp_.get(), sync_.get(), rate_.get(),
+	                                                                envelope_.get(), steps_.get(), reverse_.get(), harmonics_.get(), swoop_.get(), ratchet_.get(), regen_.get(), tone_.get(), startle_.get(), motion_.get(), motionRate_.get(), motionDepth_.get(), twin_.get(), twinPitch_.get(), twinSpread_.get(), twinVar_.get(), twinSemis_.get(), twinKey_.get(), grainVar_.get(), roost_.get(), linger_.get(), arp_.get(), sync_.get(), rate_.get(),
 	                                                                mix_.get() }) {
 		addChild(f);
 	}
@@ -124,7 +128,7 @@ bool MurmurationExpanded::isLive(mur::Param p) const {
 
 void MurmurationExpanded::modulationBound(ModState* mod, EditHistory* history) {
 	for (Knob* k : { cohesion_.get(), depth_.get(), distance_.get(), envelope_.get(), reverse_.get(), harmonics_.get(), swoop_.get(), ratchet_.get(), linger_.get(),
-	                 rate_.get(), regen_.get(), tone_.get(), motionRate_.get(), motionDepth_.get(), twin_.get(), twinPitch_.get(), twinSpread_.get(), mix_.get() }) {
+	                 rate_.get(), regen_.get(), tone_.get(), motionRate_.get(), motionDepth_.get(), twin_.get(), twinPitch_.get(), twinSpread_.get(), twinVar_.get(), twinSemis_.get(), grainVar_.get(), mix_.get() }) {
 		k->setModulation(mod, history);
 	}
 	hp_->setModulation(mod, history);
@@ -216,14 +220,28 @@ void MurmurationExpanded::layOut() {
 	twinY_ = y;
 	y += kLabelHeight;
 	twin_->setBounds(left, y, kCell, kCellHeight);
+	// PITCH OR SEMIS IN ONE CELL: with Key on the played note sets the twins, and Semis is the distance from it (the
+	// honesty rule: the one that means nothing is hidden, not greyed). Then the Key chip.
+	const bool keyed = !isLive(mur::Param::TwinPitch);
 	twinPitch_->setBounds(left + kCell, y, kCell, kCellHeight);
-	twinSpread_->setBounds(left + 2.0f * kCell, y, kCell, kCellHeight);
-	// THE SWARM GROUP, beside it: how each grain travels — its pitch bending, its first slice stuttering. Grains only.
-	swarmX_ = left + 3.0f * kCell + kGroupGap;
-	swoop_->setBounds(swarmX_, y, kCell, kCellHeight);
-	ratchet_->setBounds(swarmX_ + kCell, y, kCell, kCellHeight);
-	swoop_->setVisible(grainsShown_);
-	ratchet_->setVisible(grainsShown_);
+	twinSemis_->setBounds(left + kCell, y, kCell, kCellHeight);
+	twinPitch_->setVisible(!keyed);
+	twinSemis_->setVisible(keyed);
+	twinKey_->setBounds(left + 2.0f * kCell + 4.0f, y + (kCellHeight - SwitchChip::kHeight) * 0.5f, kCell - 8.0f,
+	                    SwitchChip::kHeight);
+	laidOutTwinKey_ = keyed ? 1 : 0;
+	twinSpread_->setBounds(left + 3.0f * kCell, y, kCell, kCellHeight);
+	twinVar_->setBounds(left + 4.0f * kCell, y, kCell, kCellHeight); // each grain's retuning: Grains only
+	twinVar_->setVisible(grainsShown_);
+	// THE SWARM GROUP, beside it: how each grain differs and travels — its length strayed, its pitch bending, its first
+	// slice stuttering. Grains only.
+	swarmX_ = left + 5.0f * kCell + kGroupGap;
+	grainVar_->setBounds(swarmX_, y, kCell, kCellHeight);
+	swoop_->setBounds(swarmX_ + kCell, y, kCell, kCellHeight);
+	ratchet_->setBounds(swarmX_ + 2.0f * kCell, y, kCell, kCellHeight);
+	for (visage::Frame* f : std::initializer_list<visage::Frame*> { grainVar_.get(), swoop_.get(), ratchet_.get() }) {
+		f->setVisible(grainsShown_);
+	}
 	y += kCellHeight + kRowGap;
 
 	// THE MASTER STRIP: Roost on the left; Mix — the one reached for most — last.
@@ -246,7 +264,8 @@ void MurmurationExpanded::refreshHp() {
 
 bool MurmurationExpanded::updateContent() {
 	if (static_cast<int>(std::lround(host_.fieldAt(device_, static_cast<size_t>(mur::Param::Mode)))) != laidOutMode_ ||
-	    static_cast<int>(std::lround(host_.fieldAt(device_, static_cast<size_t>(mur::Param::Sync)))) != laidOutSync_) {
+	    static_cast<int>(std::lround(host_.fieldAt(device_, static_cast<size_t>(mur::Param::Sync)))) != laidOutSync_ ||
+	    (isLive(mur::Param::TwinPitch) ? 0 : 1) != laidOutTwinKey_) {
 		layOut();
 		redraw();
 	}
@@ -283,9 +302,9 @@ void MurmurationExpanded::draw(visage::Canvas& canvas) {
 	canvas.text("LINGER", label, visage::Font::kLeft, kPad, lingerY_, 4.0f * kCell, kLabelHeight);
 	canvas.text("REGEN", label, visage::Font::kLeft, regenX_, lingerY_, 3.0f * kCell, kLabelHeight);
 	canvas.text("MOTION", label, visage::Font::kLeft, motionX_, lingerY_, 3.0f * kCell, kLabelHeight);
-	canvas.text("TWIN", label, visage::Font::kLeft, kPad, twinY_, 3.0f * kCell, kLabelHeight);
+	canvas.text("TWIN", label, visage::Font::kLeft, kPad, twinY_, 5.0f * kCell, kLabelHeight);
 	if (grainsShown_) {
-		canvas.text("SWARM", label, visage::Font::kLeft, swarmX_, twinY_, 2.0f * kCell, kLabelHeight);
+		canvas.text("SWARM", label, visage::Font::kLeft, swarmX_, twinY_, 3.0f * kCell, kLabelHeight);
 	}
 	canvas.setColor(withAlpha(kLine, plot::kCoarseAlpha));
 	canvas.segment(kPad, stripY_, width() - kPad, stripY_, plot::kLineWidth, true);
@@ -324,6 +343,10 @@ visage::Frame* MurmurationExpanded::widgetForTest(mur::Param p) const {
 	case mur::Param::Twin: return twin_.get();
 	case mur::Param::TwinPitch: return twinPitch_.get();
 	case mur::Param::TwinSpread: return twinSpread_.get();
+	case mur::Param::TwinVar: return twinVar_.get();
+	case mur::Param::TwinKey: return twinKey_.get();
+	case mur::Param::TwinSemis: return twinSemis_.get();
+	case mur::Param::GrainVar: return grainVar_.get();
 	case mur::Param::Roost: return roost_.get();
 	case mur::Param::Linger: return linger_.get();
 	case mur::Param::ArpKind:

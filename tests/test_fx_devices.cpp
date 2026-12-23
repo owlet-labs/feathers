@@ -1415,6 +1415,17 @@ TEST_CASE("EVERY device with a NOTE road: fields and notes may arrive in either 
 			// **AND THE OSCILLATOR'S TABLE BACK ON A BUILT-IN** (Kind at its ceiling is Wavetable, and Table at its ceiling is "Imported": silence until a table is imported).
 			row.field[static_cast<size_t>(fx::fmsource::Param::Table)] = 0.0f;
 		}
+		if (device::sameTag(desc->traits.tag, fx::murmuration::kTraits.tag)) {
+			// **AND MURMURATION'S TWIN UP, ON ONE NOTE, ALL WET, AND NOT ROOSTING.** The note reaches its sound through Twin Key (on at its ceiling)
+			// — the twins' comb tuned to the played note — and Twin's own default is 0, no twin at all, so the note would tune a
+			// comb that is not there. Twin up, Spread 0 (every twin on the note), Mix full: four octaves move every comb.
+			row.field[static_cast<size_t>(fx::murmuration::Param::Twin)] = 0.8f;
+			row.field[static_cast<size_t>(fx::murmuration::Param::TwinSpread)] = 0.0f;
+			row.field[static_cast<size_t>(fx::murmuration::Param::TwinSemis)] = 0.0f;
+			row.field[static_cast<size_t>(fx::murmuration::Param::Mix)] = 1.0f;
+			// AND ROOST OFF: at its ceiling it freezes the buffer before anything is written, so the flock plays silence.
+			row.field[static_cast<size_t>(fx::murmuration::Param::Roost)] = 0.0f;
+		}
 		CAPTURE(amplitude);
 		const std::vector<float> probe = probeSignal(kFrames, amplitude, 0x0d0e0d0eu);
 
@@ -3163,8 +3174,11 @@ std::vector<std::string> honestyExpected() {
 	// spread echo is ~150 samples after a bird's first read — which, with the flock's own lag, lands past this 256-frame
 	// window (Pitch is heard because its top puts the echo 23 samples behind). Asserted by value: "Spread tunes every bird's
 	// twin apart; Pitch moves them together" and "Twin's laws".
+	// TWIN SEMITONES AND TWIN VAR act only with Twin up — Semis with Twin Key on too — and one control moved per arrangement
+	// never pairs them with it (Twin's own default is 0). Asserted by value: "Twin Key: the twins ring at the played note…"
+	// and "Size Var sets each grain's own length, and Twin Var each grain's twin…".
 	for (const char* control : { "Arp", "Shimmer", "Octaves", "Fifths", "Major", "Minor", "Sync", "Rate", "Regen", "Tone",
-	                             "Startle", "Twin Spread" }) {
+	                             "Startle", "Twin Spread", "Twin Semitones", "Twin Var" }) {
 		expected.push_back(std::string("Murmuration :: Murmuration ") + control);
 	}
 	// **SIDECHAIN INJECT'S GAIN (backlog NW) SCALES THE SIDECHAIN, WHICH THIS SWEEP NEVER HANDS IT**: the fixture runs devices

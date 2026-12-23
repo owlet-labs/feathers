@@ -15,7 +15,9 @@ pitch, distance in depth is delay. A gathered flock is the dry sound; a scattere
   free, in semitones, or in fifths and octaves), Reverse (how many grains play backwards) and Harmonics (each grain
   heated through a saturator of its own — every grain a different drive and odd/even tilt, so the cloud glitters
   rather than distorts as one), Swoop (each grain's pitch bending over its life, up or down, every grain its own) and
-  Ratchet (a share of grains stuttering their first slice before playing on).
+  Ratchet (a share of grains stuttering their first slice before playing on), Size Var (how far each grain's length
+  strays from Grain Size) and Twin Var (how far each grain retunes its bird's twin) — both a log-Laplace spread: most
+  grains near the setting, a few far from it.
 - **What only shapes the result**: Linger (how long the cloud lives on while the flock is in the air — it feeds
   itself until the birds settle) and what each pass round that loop does to the pitch: Arp (a Shimmer interval, or a
   little arpeggio climbing or falling from each hit — each family keeping its own value) at Sync's division of the
@@ -26,7 +28,7 @@ pitch, distance in depth is delay. A gathered flock is the dry sound; a scattere
   triangles through how much the birds move, how far out of step, how unlike each other, and the wave's shape; every
   bird at its own golden-ratio place in that, so no two sound alike) and its Rate and Depth; Twin (every bird's twin,
   a moment behind it and singing back into itself — a comb, so each bird rings at a note of its own) with its Pitch
-  (the twins' note) and Spread (how far apart the birds' notes are tuned, each at its golden-ratio place within an
+  (the twins' note — or with Key on, the note you play, Semis from it) and Spread (how far apart the birds' notes are tuned, each at its golden-ratio place within an
   octave either side); HP Wet and Sub Thru (the house's highpass on the flock, after it and inside the mix — Sub
   Thru gives the dry's own low end back, so the kick stays whole at any Mix); Mix, Flock
   (how many birds), Seed (which flock).

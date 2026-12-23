@@ -56,6 +56,12 @@ public:
 
 	/// WHERE THE FLOCK IS PUBLISHED once a block (`Reading`), for the card's picture. A null `publish` publishes nothing.
 	void setReadingsSink(const device::ReadingsSink& sink) noexcept { sink_ = sink; }
+	/// THE PLAYED NOTE, for Twin Key: latched while a key is held, so the twins keep the last note after the release.
+	void setNoteContext(const device::NoteContext& note) noexcept {
+		if (note.gate && std::isfinite(note.pitchSemitones)) {
+			noteSemitones_ = static_cast<double>(note.pitchSemitones);
+		}
+	}
 	/// THE HOST'S TEMPO, for a synced loop step. Held, read per block.
 	void setTransportClock(const device::TransportClock& clock) noexcept { secondsPerBeat_ = clock.secondsPerBeat; }
 
@@ -141,6 +147,7 @@ private:
 	};
 	std::array<HeatDc, kMaxBirds> heatDc_ {};
 	std::array<uint32_t, kMaxBirds> grainCount_ {}; ///< grains each bird has started since reset: its heat's index
+	std::array<double, kMaxBirds> twinGrainOctaves_ {}; ///< Twin Var: each bird's current grain's retuning of its twin
 	double heatDcStep_ = 0.0;
 	/// ONE BIRD'S TAP (Taps): a read head and a pan that glide toward where the bird is. IN DOUBLE: a float one-pole
 	/// with a 20 ms step stalls ~6e-5 short of its target (the step falls under half an ulp), which left a gathered
@@ -259,6 +266,7 @@ private:
 	float fastUp_ = 1.0f;
 	float fastDown_ = 1.0f;
 	float slowStep_ = 1.0f;
+	float slowFall_ = 1.0f; ///< the slow follower's step DOWN: it follows a decaying hit's tail, not its old peak
 	uint64_t minHitSamples_ = 1;
 
 	/// LINGER'S LOOP: how unsettled the flock was at the last tick, the feedback gliding after it, the loop's damping
@@ -301,6 +309,7 @@ private:
 	double shifterPhase_ = 0.0;
 	double shifterWindow_ = 1.0; ///< kShifterWindowSeconds in samples
 	double secondsPerBeat_ = 0.0;
+	double noteSemitones_ = kTwinNoteBeforeAny; ///< Twin Key's note: the last one held (middle C before any)
 	/// SAMPLES SINCE ANYTHING NON-ZERO WAS WRITTEN into the buffer or the line — held still under Roost, where the buffer
 	/// is not written and what it holds stays readable. Starts "long ago": a fresh device holds nothing.
 	uint64_t sinceSound_ = UINT64_MAX / 2;

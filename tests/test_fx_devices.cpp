@@ -33,6 +33,7 @@
 #include "fx/comp/comp_types.h"
 #include "fx/delay/delay_types.h"
 #include "fx/murmuration/murmuration_types.h"
+#include "fx/pond/pond_types.h"
 #include "fx/pitch/pitch_types.h"
 #include "fx/harm/harm.h"
 #include "fx/harm/harm_types.h"
@@ -375,6 +376,12 @@ int framesFor(const device::Descriptor& desc, int base) {
 	if (device::sameTag(desc.traits.tag, fx::sklitter::kTraits.tag)) {
 		return std::max(base, 96000 + 9600);
 	}
+	// **POND'S RAIN FALLS AS THE INPUT'S LEVEL RISES**: its follower rises over `pond::kRainAttackSeconds` and the first drop
+	// waits for the stream's first threshold, so a 256-frame probe ends before any drop lands and Rain read as silent at every
+	// arrangement. MEASURED: silent at 512 frames, heard at 1024; 2400 (50 ms) is better than twice that.
+	if (device::sameTag(desc.traits.tag, fx::pond::kTraits.tag)) {
+		return std::max(base, 2400);
+	}
 	// **THE SAMPLER'S LOOP IS HEARD ONLY WHERE THE HEAD REACHES ITS END** (the fixture sample's 3000 frames, `sampler_fixture.h`): 1024 frames at the
 	// sweeps' note two octaves above the root read 4096 of them, so the head wraps (Loop on) or stops (off) inside the probe.
 	if (feathers::test::isSampler(desc)) {
@@ -499,6 +506,13 @@ int silentBlocksFor(const device::Descriptor& desc, int base) {
 	// full Linger (`test_fx_murmuration.cpp`, "Linger at its loosest never runs away").
 	if (device::sameTag(desc.traits.tag, fx::murmuration::kTraits.tag)) {
 		return std::max(base, 9600);
+	}
+	// **POND'S TAIL IS ITS LOWEST MODE RINGING DOWN** to `pond::kSnap`, where a mode is set to exact zero. MEASURED at
+	// `variedRowFor`'s settings (Decay 60% up its span: a 7.1 s T60 on the lowest mode): the last non-zero block is **1696**,
+	// 18.1 s, and `holdsTail` is false once it has gone. 4200 puts halfway at 2100, a 24% margin. Its own case bounds the tail
+	// for itself (`test_fx_pond.cpp`, "the tail reaches exact silence, and then the pond says it holds none").
+	if (device::sameTag(desc.traits.tag, fx::pond::kTraits.tag)) {
+		return std::max(base, 4200);
 	}
 	// **FEATHERVERB ENDS BY THE REFERENCE'S OWN GATE, AT 12 s** (`featherverb_types.h`, `kGateSeconds`): the
 	// engine stops a reverb 12 s after anything was last sent to it, once its level is under e^9. Its Owl
@@ -3231,6 +3245,8 @@ std::vector<std::string> honestyExpected() {
 	// controls are on this list for the same reason). Its claim is asserted as the number it is: test_fx_inject's "Inject at
 	// Mix 1 outputs the sidechain times Gain, to the bit" (Gain +6 dB read as `gainLinForTest` and as the output's value) and
 	// "Inject at Mix 50% is the two signals' average, and Gain scales only the sidechain's half".
+	// POND'S RAIN IS NOT ON THIS LIST: it was silent only because the probe ended before the first drop, and `framesFor` now
+	// gives Pond a probe long enough to be rained on.
 	expected.push_back("Sidechain Inject :: Inject Gain");
 	// **AN OSCILLATOR'S WARPS ARE ROUTES FROM ANOTHER FM LANE, AND THIS SWEEP RUNS THE DEVICE ALONE**: only the FM holder renders them, so type, amount and input are silent here by construction. Their claim is asserted by value in
 	// `test_fm_source` ("warp slots become the voice's routes"), `test_fm_rack` (a warp equals the voice's route to the bit) and `test_root_chain`'s zipper and per-voice cases. The VARIATION is stored for a warp type that will read it: none does yet,

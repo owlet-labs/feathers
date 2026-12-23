@@ -780,6 +780,9 @@ add_library(feathers-ui STATIC
 	src/plugin/ui/murmuration_card.cpp
 	src/plugin/ui/murmuration_expanded.cpp
 	src/plugin/ui/flock_view.cpp
+	src/plugin/ui/pond_card.cpp
+	src/plugin/ui/pond_expanded.cpp
+	src/plugin/ui/pond_view.cpp
 	src/plugin/ui/plugin_card.cpp
 	src/plugin/ui/knob_list.cpp
 	src/plugin/ui/hosted_window.cpp

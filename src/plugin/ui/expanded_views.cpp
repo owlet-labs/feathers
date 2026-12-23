@@ -58,6 +58,8 @@
 #include "plugin/ui/balance_expanded.h"
 #include "plugin/ui/murmuration_expanded.h"
 #include "fx/murmuration/murmuration_types.h"
+#include "plugin/ui/pond_expanded.h"
+#include "fx/pond/pond_types.h"
 #include "fx/balance/balance_types.h"
 
 #include <memory>
@@ -202,6 +204,12 @@ const Entry* entryFor(const device::Descriptor& desc) {
 		  [](backplane::DeviceHost& h, ParamBridge*, WidgetRegistry& r, DeviceInstanceId s, Notifier* n)
 		      -> std::unique_ptr<ExpandedView> {
 			  return std::make_unique<MurmurationExpanded>(h, r, s, n);
+		  } },
+		// POND'S WINDOW: the pond large with the stone and the floats, the controls in labelled groups, Mix last (`pond_expanded.h`).
+		{ fx::pond::kTraits.tag,
+		  [](backplane::DeviceHost& h, ParamBridge*, WidgetRegistry& r, DeviceInstanceId s, Notifier* n)
+		      -> std::unique_ptr<ExpandedView> {
+			  return std::make_unique<PondExpanded>(h, r, s, n);
 		  } },
 		// STEREO BALANCE'S WINDOW: the card's picture large, every control, HP Wet and Sub Thru (`balance_expanded.h`).
 		{ fx::balance::kTraits.tag,

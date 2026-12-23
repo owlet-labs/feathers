@@ -82,6 +82,9 @@
 #include "plugin/ui/murmuration_card.h"
 #include "plugin/ui/murmuration_expanded.h"
 #include "fx/murmuration/murmuration_types.h"
+#include "plugin/ui/pond_card.h"
+#include "plugin/ui/pond_expanded.h"
+#include "fx/pond/pond_types.h"
 #include "rack/rack_bridge.h"
 #include "rack/rack_engine.h"
 
@@ -8198,4 +8201,189 @@ TEST_CASE("Murmuration's Arp and Motion are mode cells: short names on the face,
 	REQUIRE(motion != nullptr);
 	CHECK(motion->activeParam() == static_cast<long>(mur::Param::Glint));
 	CHECK(motion->boxFor(static_cast<size_t>(mur::Param::Glint))->control().value() == doctest::Approx(7.5));
+}
+
+//--------------------------------------------------------------------------------------------------//
+// POND — the card and window geometry the UI guide asks for, in every state that changes what is drawn, and the       //
+// pond's map from its unit square to the picture and back.                                                           //
+//--------------------------------------------------------------------------------------------------//
+
+TEST_CASE("Pond's card: inside itself, nothing overlapping, Size or Semis by Key, on either shore, folded or open") {
+	namespace pnd = fx::pond;
+	for (const int shore : { 0, 1 }) {
+		for (const bool key : { false, true }) {
+			for (const bool fold : { false, true }) {
+				CAPTURE(shore);
+				CAPTURE(key);
+				CAPTURE(fold);
+				Fixture f;
+				const DeviceInstanceId id = f.add(pnd::kTraits.tag);
+				REQUIRE(id != kNoInstance);
+				f.bridge.setField(id, static_cast<size_t>(pnd::Param::Shore), static_cast<float>(shore));
+				f.bridge.setField(id, static_cast<size_t>(pnd::Param::Key), key ? 1.0f : 0.0f);
+				f.bridge.drain();
+				f.editor.syncCards();
+				f.editor.setBounds(0, 0, rack::RackEditor::kWidth, kEditorHeight);
+				f.editor.resized();
+				ui::PondCard* card = nullptr;
+				for (ui::FxCard* c : f.editor.cardsForTest()) {
+					if (auto* m = dynamic_cast<ui::PondCard*>(c); m != nullptr) {
+						card = m;
+					}
+				}
+				REQUIRE(card != nullptr);
+				if (fold) {
+					card->setFolded(true);
+				}
+				card->updateContent();
+				card->resized();
+				CHECK(geometryFindings(*card, card->width(), card->height()) == 0);
+				if (fold) {
+					continue;
+				}
+				// THE HERO IS THE BIGGEST THING ON THE CARD, and big: the layout picked was "big pond, one row".
+				const visage::Frame* view = card->viewForTest();
+				REQUIRE(view != nullptr);
+				for (const visage::Frame* child : card->children()) {
+					if (child != view && child->isVisible()) {
+						CHECK(child->width() * child->height() < view->width() * view->height());
+					}
+				}
+				CHECK(view->height() >= 150.0f);
+				CHECK(card->widgetForTest(pnd::Param::Size)->isVisible() == !key);
+				CHECK(card->widgetForTest(pnd::Param::Semis)->isVisible() == key);
+				for (const pnd::Param p : { pnd::Param::Decay, pnd::Param::Still, pnd::Param::Surface, pnd::Param::Murk,
+				                            pnd::Param::Rain, pnd::Param::Mix }) {
+					CHECK(card->widgetForTest(p)->isVisible());
+				}
+				CHECK(card->widgetForTest(pnd::Param::Throw) == nullptr); // the window's
+			}
+		}
+	}
+}
+
+TEST_CASE("Pond's window: every control, inside it, nothing overlapping, Semis by Key and Length on a Square pond only") {
+	namespace pnd = fx::pond;
+	for (const int shore : { 0, 1 }) {
+		for (const bool key : { false, true }) {
+			CAPTURE(shore);
+			CAPTURE(key);
+			Fixture f;
+			const DeviceInstanceId id = f.add(pnd::kTraits.tag);
+			REQUIRE(id != kNoInstance);
+			f.bridge.setField(id, static_cast<size_t>(pnd::Param::Shore), static_cast<float>(shore));
+			f.bridge.setField(id, static_cast<size_t>(pnd::Param::Key), key ? 1.0f : 0.0f);
+			f.bridge.drain();
+			ui::WidgetRegistry registry;
+			ui::PondExpanded window(f.bridge, registry, id);
+			const visage::Point size = window.minimumSize();
+			window.setBounds(0, 0, size.x, size.y);
+			window.resized();
+			CHECK(geometryFindings(window, size.x, size.y) == 0);
+			for (size_t p = 0; p < static_cast<size_t>(pnd::Param::kCount); ++p) {
+				const auto param = static_cast<pnd::Param>(p);
+				if (param == pnd::Param::Enabled) {
+					continue; // the window header's chip, not the body (the guide)
+				}
+				CAPTURE(p);
+				visage::Frame* w = window.widgetForTest(param);
+				REQUIRE(w != nullptr);
+				bool shown = true;
+				if (param == pnd::Param::Size) {
+					shown = !key;
+				}
+				else if (param == pnd::Param::Semis) {
+					shown = key;
+				}
+				else if (param == pnd::Param::Length) {
+					shown = shore == 0;
+				}
+				CHECK(w->isVisible() == shown);
+			}
+			// MIX IS THE LAST SLOT of the master strip.
+			const visage::Frame* mix = window.widgetForTest(pnd::Param::Mix);
+			for (const visage::Frame* child : window.children()) {
+				if (child == mix || !child->isVisible()) {
+					continue;
+				}
+				CHECK(child->y() < mix->y() + mix->height());
+				const bool sameRow = child->y() < mix->y() + mix->height() && child->y() + child->height() > mix->y();
+				if (sameRow) {
+					CHECK(child->x() + child->width() <= mix->x() + 0.01f);
+				}
+			}
+		}
+	}
+}
+
+TEST_CASE("Pond's picture: a point of the pond goes to the view and back, on either shore, and a drag puts the stone there") {
+	namespace pnd = fx::pond;
+	for (const int shore : { 0, 1 }) {
+		for (const float length : { 0.0f, 0.7f }) {
+			CAPTURE(shore);
+			CAPTURE(length);
+			Fixture f;
+			const DeviceInstanceId id = f.add(pnd::kTraits.tag);
+			REQUIRE(id != kNoInstance);
+			f.bridge.setField(id, static_cast<size_t>(pnd::Param::Shore), static_cast<float>(shore));
+			f.bridge.setField(id, static_cast<size_t>(pnd::Param::Length), length);
+			f.bridge.drain();
+			ui::WidgetRegistry registry;
+			ui::PondExpanded window(f.bridge, registry, id);
+			window.setBounds(0, 0, window.minimumSize().x, window.minimumSize().y);
+			window.resized();
+			ui::PondView* view = window.viewForTest();
+			REQUIRE(view != nullptr);
+			// A SQUARE POND IS DRAWN AT ITS OWN ASPECT, a Round one as a disc's square.
+			const visage::Bounds pond = view->pondBounds();
+			const double aspect = shore == 0 ? std::pow(4.0, static_cast<double>(length)) : 1.0;
+			CHECK(pond.width() / pond.height() == doctest::Approx(aspect).epsilon(1e-3));
+			for (const double u : { 0.1, 0.37, 0.5, 0.9 }) {
+				for (const double v : { 0.15, 0.5, 0.8 }) {
+					const visage::Point at = view->screenOf(u, v);
+					const pnd::Point back = view->unitOf(at);
+					CHECK(back.u == doctest::Approx(u).epsilon(1e-3));
+					CHECK(back.v == doctest::Approx(v).epsilon(1e-3));
+				}
+			}
+			// THE ROUND POND'S POINT IS WHERE THE ENGINE PUTS IT: the disc map's polar radius, drawn.
+			if (shore == 1) {
+				const pnd::Polar polar = pnd::discPoint(0.8, 0.3);
+				const visage::Point at = view->screenOf(0.8, 0.3);
+				const float r = 0.5f * pond.width();
+				CHECK(std::hypot(at.x - (pond.x() + r), at.y - (pond.y() + r)) / r == doctest::Approx(polar.r).epsilon(1e-3));
+			}
+			// A DRAG OF THE STONE'S HANDLE sets Stone X and Y to the point it is dropped on.
+			const visage::Point from = view->handleCentre(ui::PondView::Stone);
+			const visage::Point to = view->screenOf(0.62, 0.28);
+			dragOnRoot(window, view->positionInWindow() + from, view->positionInWindow() + to);
+			f.bridge.drain();
+			CHECK(f.bridge.fieldAt(id, static_cast<size_t>(pnd::Param::StoneX)) == doctest::Approx(0.62).epsilon(2e-2));
+			CHECK(f.bridge.fieldAt(id, static_cast<size_t>(pnd::Param::StoneY)) == doctest::Approx(0.28).epsilon(2e-2));
+		}
+	}
+}
+
+TEST_CASE("Pond's card: dragging the stone on the picture moves it and says so on the editor's notifier") {
+	namespace pnd = fx::pond;
+	Fixture f;
+	f.editor.setBounds(0, 0, rack::RackEditor::kWidth, kEditorHeight);
+	const DeviceInstanceId id = f.add(pnd::kTraits.tag);
+	REQUIRE(id != kNoInstance);
+	f.editor.syncCards();
+	f.editor.resized();
+	auto* card = dynamic_cast<ui::PondCard*>(f.editor.cardOfDeviceForTest(id));
+	REQUIRE(card != nullptr);
+	ui::PondView* view = card->viewForTest();
+	REQUIRE(view != nullptr);
+	const visage::Point from = view->positionInWindow() + view->handleCentre(ui::PondView::Stone);
+	const visage::Point to = view->positionInWindow() + view->screenOf(0.7, 0.6);
+	REQUIRE(f.editor.frameAtPoint(from) == view);
+	auto& tray = static_cast<ui::NotifyTray&>(f.editor.notifier());
+	tray.say("");
+	dragOnRoot(f.editor, from, to);
+	f.bridge.drain();
+	CHECK(f.bridge.fieldAt(id, static_cast<size_t>(pnd::Param::StoneX)) == doctest::Approx(0.7).epsilon(3e-2));
+	CHECK(f.bridge.fieldAt(id, static_cast<size_t>(pnd::Param::StoneY)) == doctest::Approx(0.6).epsilon(3e-2));
+	CHECK(tray.text().rfind("Pond Stone X", 0) == 0);
 }

@@ -27,6 +27,8 @@
 #include "fx/tshaper/tshaper_types.h"
 #include "plugin/ui/murmuration_card.h"
 #include "plugin/ui/murmuration_expanded.h"
+#include "plugin/ui/pond_card.h"
+#include "plugin/ui/pond_expanded.h"
 #include "plugin/ui/tshaper_card.h"
 #include "dahdsr/dahdsr_common.h"
 
@@ -1665,6 +1667,24 @@ TEST_CASE("every control a DEVICE declares has something on one of its surfaces 
 			offeredBy(&window, mur::kParamDescs, e.reached);
 			CHECK(e.reached.size() > onCard.size()); // the window adds controls the card does not hold
 			e.reached.insert(static_cast<size_t>(mur::kTraits.enableControl));
+			table.push_back(std::move(e));
+		}
+		// POND: its own card and window, asked the same way. The stone's and the floats' positions are gestures on the
+		// picture, which declares them; nothing is added here by hand except the head's Enabled square.
+		{
+			namespace pnd = feathers::fx::pond;
+			ui::WidgetRegistry registry;
+			ui::PondCard card { f.deviceHost, registry, kNoInstance, nullptr };
+			ui::PondExpanded window { f.deviceHost, registry, kNoInstance, nullptr };
+			window.setBounds(0.0f, 0.0f, window.minimumSize().x, window.minimumSize().y);
+			Entry e { pnd::kTraits.tag, {}, {}, false };
+			std::set<size_t> onCard;
+			offeredBy(&card, pnd::kParamDescs, onCard);
+			CHECK(onCard.size() >= 13); // Size or Semis, Decay, Still, six positions on the picture, four knobs
+			e.reached = onCard;
+			offeredBy(&window, pnd::kParamDescs, e.reached);
+			CHECK(e.reached.size() > onCard.size()); // the window adds controls the card does not hold
+			e.reached.insert(static_cast<size_t>(pnd::kTraits.enableControl));
 			table.push_back(std::move(e));
 		}
 	}

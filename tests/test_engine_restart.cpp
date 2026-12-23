@@ -2330,4 +2330,61 @@ TEST_CASE("scenes through the whole plugin, no editor: a first recording touch o
 	CHECK(begin == end);
 	CHECK(value >= std::size(steps));
 }
+
+TEST_CASE("scenes off, through the whole plugin: with two sounds and B selected, a hand turn on FM Level writes the BASE, the host gets one Begin, the Values and one End, and no offset is created, whether or not the host records") {
+	feathers::rack::ScenesOnForTest off(false);
+	Instance inst;
+	ParamEvents setup;
+	setup.set(static_cast<clap_id>(feathers::ParamId::OscType), static_cast<double>(feathers::OscType::Fm));
+	inst.activate(48000.0, 256);
+	inst.start();
+	inst.transport(true);
+	(void)inst.run(&setup);
+	const auto settle = [&](int n) {
+		for (int i = 0; i < n; ++i) {
+			(void)inst.run();
+			inst.pumpMainThread();
+		}
+	};
+	settle(8);
+	const auto probe = [&](uint32_t what, double value = 0.0) {
+		double out = -999.0;
+		REQUIRE(inst.chain()->scene_probe(inst.plugin(), what, "fmsrc_level", 1, value, &out));
+		return out;
+	};
+	probe(CLAP_FEATHERS_SCENE_SELECT); // sound B is the one the editor would be working on
+	probe(CLAP_FEATHERS_SCENE_PIN);    // a slot, so the host has a parameter to be told about
+	settle(6);
+	for (const bool recording : { false, true }) {
+		inst.setRecording(recording);
+		settle(2);
+		const double baseBefore = probe(CLAP_FEATHERS_SCENE_BASE);
+		std::vector<uint16_t> out;
+		gOutTypes = &out;
+		struct Reset {
+			~Reset() { gOutTypes = nullptr; }
+		} reset;
+		const double target = recording ? 0.35 : 0.55;
+		probe(CLAP_FEATHERS_SCENE_HAND_BEGIN);
+		probe(CLAP_FEATHERS_SCENE_HAND_SET, target);
+		settle(1);
+		probe(CLAP_FEATHERS_SCENE_HAND_END);
+		settle(3);
+		CAPTURE(recording);
+		CHECK(probe(CLAP_FEATHERS_SCENE_BASE) == doctest::Approx(target).epsilon(1e-6)); // the base took it (it was not already there)
+		CHECK(probe(CLAP_FEATHERS_SCENE_BASE) != doctest::Approx(baseBefore).epsilon(1e-9));
+		CHECK(probe(CLAP_FEATHERS_SCENE_OFFSET, 1) == 0.0);
+		CHECK(probe(CLAP_FEATHERS_SCENE_OFFSET, 0) == 0.0);
+		CHECK(probe(CLAP_FEATHERS_SCENE_SHOWN) == doctest::Approx(target).epsilon(1e-6));
+		size_t value = 0, begin = 0, end = 0;
+		for (const uint16_t t : out) {
+			value += t == CLAP_EVENT_PARAM_VALUE;
+			begin += t == CLAP_EVENT_PARAM_GESTURE_BEGIN;
+			end += t == CLAP_EVENT_PARAM_GESTURE_END;
+		}
+		CHECK(begin == 1);
+		CHECK(value >= 1);
+		CHECK(end == 1);
+	}
+}
 #endif

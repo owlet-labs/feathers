@@ -1054,3 +1054,23 @@ TEST_CASE("scenes: a NEW sound (the add row) starts as a copy of the selected so
 	f.settle();
 	CHECK(sceneOffsetOf(f, 2) == 0.3f);
 }
+
+TEST_CASE("scenes off: a NEW sound (the add row) copies no offsets, with the switch off the way the product ships it") {
+	feathers::rack::ScenesOnForTest off(false);
+	StackFixture f;
+	REQUIRE(f.stack.newSoundTarget().has_value());
+	f.bridge.fxBodies().scenes().setOffset(kSceneDevice, "x", 0, 0.3f);  // sound A (written under the writer: the table holds it)
+	f.bridge.fxBodies().scenes().setOffset(kSceneDevice, "x", 1, -0.2f); // sound B
+	f.selection.select(1);
+	f.stack.newSound();
+	f.settle();
+	CHECK(sceneOffsetOf(f, 2) == 0.0f); // the selected sound's column is not copied
+	CHECK(sceneOffsetOf(f, 0) == 0.3f); // and the others are as they were
+	CHECK(sceneOffsetOf(f, 1) == -0.2f);
+	// A CLONE COPIES NONE EITHER, and shifts none along: with the switch off no column moves (the table of a shipped product is empty, so there is nothing to carry).
+	f.stack.clone(0);
+	f.settle();
+	CHECK(sceneOffsetOf(f, 0) == 0.3f);
+	CHECK(sceneOffsetOf(f, 1) == -0.2f); // not the copy's 0.3: the source's column was not copied into it
+	CHECK(sceneOffsetOf(f, 2) == 0.0f);  // and the sound that moved to slot 2 brought nothing with it
+}

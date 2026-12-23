@@ -633,6 +633,10 @@ public:
 		if (slots_ == nullptr) {
 			if (nested_ != nullptr) {
 				nested_->touch(device, control);
+				// THE BINDING THE TOUCH MADE IS PULLED NOW (the owner has published it, see `SlotOwner::setNestedFirstGrab`), so the Begin that follows opens at once.
+				if (nested_->behind()) {
+					nested_->service([this] { commit(); });
+				}
 			}
 			return;
 		}

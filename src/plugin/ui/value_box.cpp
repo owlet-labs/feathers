@@ -566,6 +566,9 @@ bool ValueBox::readoutTracksValue(double place, double tolerance) const {
 }
 
 void ValueBox::beginDrag(const visage::MouseEvent& e) {
+	// **A PRESS THAT FINDS A DRAG STILL OPEN ENDS IT FIRST** (a mouse-up that never arrived): the stale gesture gets its end and its log line, and this press begins
+	// a fresh one, so its latch reads the selection and the recording flag of THIS press.
+	endDrag();
 	dragging_ = true;
 	// **LATCHED AT THE PRESS, NOT READ DURING THE DRAG.** The readout changes as the value moves, so
 	// asking which digit is under the pointer mid-drag would let the granularity shift under the hand

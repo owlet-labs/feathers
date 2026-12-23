@@ -399,6 +399,10 @@ public:
 	bool nestedUnpin(const device::SlotPath& path, size_t control);
 	/// A NESTED HAND took the control at `path` (T9): `touch`, by path. True iff a new mapping was made.
 	bool nestedTouch(const device::SlotPath& path, size_t control) noexcept;
+	/// **A NESTED FIRST GRAB IS SERVICED AT THE TOUCH** (the root's `setFirstGrabService`, for a control in a lane): when a nested touch made a NEW mapping, this runs
+	/// before the touch returns, the owner's main-thread visit that publishes the binding, so the lane can pull it and the hand's Begin and Values reach the host
+	/// from the first of them. Unset, the binding waits for the next visit. Main thread.
+	void setNestedFirstGrab(std::function<void()> service) { nestedFirstGrab_ = std::move(service); }
 	/// Frees every slot under `path` (its notes kept, as `freeUnder` keeps them), and forgets the levels there.
 	void nestedFreeUnder(const device::SlotPath& path);
 	/// **BACKLOG OA, AT ANY DEPTH** (`path` from the outermost device): the undo of a free — the slots noted under
@@ -583,6 +587,7 @@ private:
 	Outbox outbox_;
 	std::array<std::atomic<const device::ParamDesc*>, hostslots::kSlotBusCapacity> desc_ {};
 	std::atomic<bool> hostRecording_ { false };
+	std::function<void()> nestedFirstGrab_;
 	/// THE BUS GENERATION EACH SLOT'S VALUE IS IN THE RECORD AT: a seed returns its own, so the mirror does
 	/// not read a hand's write back as the host's.
 	std::array<uint32_t, hostslots::kSlotBusCapacity> committedGen_ {};

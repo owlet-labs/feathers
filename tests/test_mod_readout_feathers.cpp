@@ -1414,6 +1414,45 @@ TEST_CASE("scenes gesture: a press that finds a gesture still open (a mouse-up t
 	CHECK(offsetOf(1) == offsetB); // and B's stayed where the first gesture left it
 }
 
+TEST_CASE("scenes gesture: a value box left mid drag (no mouse-up) ends that drag with its line at the next press, and the new drag writes the sound selected then") {
+	namespace fsrc = feathers::fx::fmsource;
+	SceneStand s;
+	const size_t coarse = fmSourceKey("fmsrc_coarse");
+	std::vector<std::string> lines;
+	rack::setSceneLog(&s.bridge, [&](const std::string& line) {
+		if (line.rfind("scene-edit", 0) == 0) {
+			lines.push_back(line);
+		}
+	});
+	struct Unset {
+		const void* host;
+		~Unset() { rack::setSceneLog(host, {}); }
+	} unset { &s.bridge };
+	ui::DeviceControl ctl(*s.lane, s.source, fsrc::kDescriptor, coarse);
+	ui::ValueBox box(ctl, "Coarse");
+	box.setBounds(0.0f, 0.0f, 90.0f, 26.0f);
+	s.params.setBase(static_cast<clap_id>(ParamId::Path), 0.0);
+	s.blocks(40);
+	REQUIRE(std::popcount(s.bridge.soundWeights().held) >= 2);
+	const auto offsetOf = [&](size_t sound) { return s.lane->sceneTable().offsetOf(s.source, "fmsrc_coarse", sound); };
+	s.bridge.setSoundEditTarget(1);
+	box.processMouseDown(at(45.0f, 13.0f));
+	box.processMouseDrag(at(45.0f, -27.0f));
+	REQUIRE(lines.empty());
+	const float offsetB = offsetOf(1);
+	REQUIRE(offsetB != 0.0f);
+	s.bridge.setSoundEditTarget(0);
+	box.processMouseDown(at(45.0f, 13.0f)); // the second press ends the stale drag here
+	REQUIRE(lines.size() == 1);
+	CHECK(lines[0].find("sound=2 ") != std::string::npos);
+	box.processMouseDrag(at(45.0f, -27.0f));
+	box.processMouseUp(at(45.0f, -27.0f));
+	REQUIRE(lines.size() == 2);
+	CHECK(lines[1].find("sound=1 ") != std::string::npos);
+	CHECK(offsetOf(0) != 0.0f);
+	CHECK(offsetOf(1) == offsetB);
+}
+
 TEST_CASE("scenes gesture: with one sound held a drag writes the base and its line says why; a solo of two held sounds does not; a one-shot write needs no gesture") {
 	namespace fsrc = feathers::fx::fmsource;
 	SceneStand s;

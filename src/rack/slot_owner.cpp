@@ -1129,6 +1129,9 @@ device::HostSlotLink SlotOwner::linkFor(DeviceInstanceId self) noexcept {
 		SlotOwner& owner = ownerAt(host);
 		if (owner.nestedTouch(path, control)) {
 			owner.markOwnerDirty();
+			if (owner.nestedFirstGrab_) {
+				owner.nestedFirstGrab_(); // the binding is published now, not at the next visit
+			}
 		}
 	};
 	link.freeUnder = [](void* host, const device::SlotPath& path) {

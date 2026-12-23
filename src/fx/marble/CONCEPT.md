@@ -1,0 +1,77 @@
+# Marble Run — concept
+
+## Control concept
+The player is controlling **a marble run their sound rolls down**. Every hit drops a marble onto the top of a
+track, and the marble is made of that hit: a short slice of the input, caught the moment the marble falls. It
+lands and bounces, and every bounce plays the marble again, each one quicker and quieter than the last, like a
+ball settling. It rolls to the end of the ramp and falls to the ramp below, which runs the other way, and bounces
+again. It rolls across the stereo field as it goes, ramp by ramp, until it settles in the cup at the bottom and
+goes quiet. When two marbles meet on a ramp they clack together and knock each other on.
+
+The picture is the run seen from the side: the ramps zigzag down, and the marbles drawn on them are where the
+engine has them, so what you see rolling is what you hear.
+
+- **The drop** (how a marble is made and how hard it lands): Feed (what drops a marble: Hits, every onset in the
+  input; Clock, one every step of a synced rate; or Both), Size (how long a slice each marble carries, from a
+  click to a phrase fragment), and Height (how far the marble falls onto the first ramp, which sets how long its
+  first bounce is; with Sync on, in beats). Height is a handle on the picture, the drop point at the top.
+- **The bounce** (what each landing sounds like): Bounce (how springy the marbles are: low and a marble thuds
+  twice and stops, high and it chatters down a long train of quickening repeats), Spin (how much each bounce
+  shifts the marble's pitch, up or down, so a train rises or falls as it settles), and Wobble (how unevenly it
+  bounces, so a train sounds tossed rather than clockwork; Seed picks which wobble).
+- **The track** (where it rolls and for how long): Levels (how many ramps, one to six), Slope (how steep they are,
+  so how fast a marble rolls from one drop to the next; a handle on the picture, the ramps' tilt), Rumble (how
+  loud a marble is while it rolls: at 0 only the bounces sound, raised it chatters along the ramp as a fast
+  stutter whose rate follows its speed), and Width (how far the ramps reach across the stereo field).
+- **Clack** (how loud marbles are when they hit each other, a glassy tick of their own; and each pushes the other
+  on). At 0 they pass through each other in silence.
+- **What only shapes the result**: HP Wet and Sub Thru (the house's highpass on the marbles, after them and inside
+  the mix), Mix, Seed.
+
+## Main usage story
+1. Put Marble Run on a drum loop, a vocal or a plucked line, around a third Mix.
+2. Play: each hit drops a marble that bounces into a quickening stutter of itself, then rolls off and does it
+   again on the ramp below, the other side of the stereo field. The picture shows them falling.
+3. Set the first bounce with **Height** (turn on Sync for bounce trains that start on the beat) and the train's
+   length with **Bounce**. Low Bounce gives a double hit, high Bounce a long rattling roll.
+4. Set how long a run lasts with **Levels** and **Slope**. One steep ramp is a single bounce train. Six shallow
+   ones is a slow cascade that wanders left, right and left again.
+5. Bend the trains with **Spin**: up for a rising ping-pong whoop, down for a falling one. Add **Wobble** so it
+   stops sounding mechanical.
+6. Raise **Rumble** so marbles rattle along the ramps between drops, and **Clack** so a busy part builds a pile-up
+   of glassy ticks.
+7. For pads and drones, set **Feed** to Clock, so marbles drop on the grid rather than on hits, and take a longer
+   **Size**.
+8. On a drum bus, raise **HP Wet** to keep the bouncing out of the kick, and turn on **Sub Thru**.
+
+## Design notes (engine)
+- **Marbles are voices.** Up to 16 marbles are on the track at once; a new drop with the track full takes the
+  oldest marble's place (20 slots, so a marble taken over fades out on its own slice while the new one fills
+  another). Each slot owns a slice buffer, sized at activate for the longest Size at that sample rate, into which the
+  input's mid is copied from the drop on (filled over the following Size of input, so a marble is playable from the
+  first sample; the stereo field comes from where the marble is). Nothing allocates after activate.
+- **The physics is closed form, the sound sample-accurate.** Height is the fall: the first landing comes that long
+  after the drop, and the flight before landing k + 1 is 2 x Height x e^(k + 1), with e the restitution (Bounce,
+  0.30 to 0.85) and landing k's gain e^k. The train ends when the next flight would be under 15 ms or the next
+  landing under -60 dB; the marble then rolls the ramp at a speed set by Slope, falls off its end onto the ramp
+  below (the same Height again) and starts a new train there. Each ramp down is quieter, by 0.6 a ramp. Wobble
+  scales each flight, landing gain and marble's speed by a seeded factor. Event times are counted in samples, so
+  trains stay tight at any block size.
+- **A bounce replays the slice from its start**, crossfading out of the one still sounding over a few
+  milliseconds, so a fast train is a stutter and never clicks. Spin moves the playback rate by up to 100 cents per
+  landing, counted from the drop and held within two octaves. Rumble replays the slice as a stutter, sixteen
+  times a ramp, so its rate rises with rolling speed.
+- **Where a marble is is where it sounds.** Its pan follows its position along the ramp, alternate ramps running
+  opposite ways, scaled by Width. Its position is published to the picture.
+- **Clack** is a short resonant tick (a decaying sine pair, glass-like), tuned by the marble's Size and as loud as
+  the marble's slice. Two marbles closer than a marble's width on the same ramp, closing, exchange speeds; one
+  landing on another that is still bouncing knocks it off along the ramp. At 0 there are no collisions at all.
+- **Loudness is normalised** to the number of marbles in play, so a busy part doesn't pile up past the input's
+  level. It is measured, not assumed: marbles dropped by hits carry different slices and add up out of phase
+  (1/sqrt(n)), but a clocked run over a held sound replays the input at one delay from every marble, in phase
+  (1/n). The engine follows the power of the marbles' sum and the sum of their own powers, and holds the output to
+  the average marble's power, never boosting. A test asserts both cases. Tails reach exact zero: the last marble
+  settles in the cup and the output snaps to 0.
+- **The clock drops only while the input sounds**, so a Clock run over silence carries no marbles of silence (whose
+  clacks would tick on nothing) and the tail still ends.
+- The onset detector is Murmuration's predator. Every addition (Rumble, Clack, Spin, Wobble) is inert at 0.

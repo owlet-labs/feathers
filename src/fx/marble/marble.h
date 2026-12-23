@@ -1,0 +1,213 @@
+/*
+ * Copyright © 2026 Owlet Records
+ *
+ * This file is part of Feathers.
+ *
+ * Feathers is free software: you can redistribute it and/or modify it under the
+ * terms of the GNU General Public License as published by the Free Software Foundation,
+ * either version 3 of the License, or (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY;
+ * without even the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+ * See the GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License along with this program.
+ * If not, see <https://www.gnu.org/licenses/>.
+ *
+ * --- Additional terms under GNU GPL version 3 section 7 ---
+ * This file requires preservation of the above copyright notice and author attribution
+ * in all copies or substantial portions of this file.
+ */
+
+#pragma once
+
+#include "fx/dyn/meter_ramp.h"
+#include "fx/marble/marble_types.h"
+
+#include <array>
+#include <cstdint>
+#include <vector>
+
+namespace feathers::fx::marble {
+
+/// THE RUN'S ENGINE: kSlots marbles, each its own slice buffer (sized in `prepare`, the only allocation), its train and
+/// its roll; the predator, the clock, the clacks, and the house's HP Wet and Mix.
+class MarbleRun {
+public:
+	void prepare(double sampleRate);
+	void reset() noexcept;
+
+	void setTarget(const Settings& settings) noexcept { target_ = settings; }
+	[[nodiscard]] const Settings& target() const noexcept { return target_; }
+	void setTransportClock(const device::TransportClock& clock) noexcept;
+
+	void processStereo(float* left, float* right, int frames) noexcept;
+	void processMono(float* mono, int frames) noexcept;
+
+	void setReadingsSink(const device::ReadingsSink& sink) noexcept { sink_ = sink; }
+
+	/// SOUND TO COME: a marble on the track or still sounding, a clack ringing, or the HP Wet's ring within kQuietSeconds
+	/// of the last sound out.
+	[[nodiscard]] bool holdsTail() const noexcept { return alive_ || quietSamples_ < quietLimit_; }
+
+	enum class Phase : uint8_t {
+		Free,     ///< no marble
+		Falling,  ///< in the air onto its ramp
+		Bouncing, ///< landed, between landings of its train
+		Rolling,  ///< its train spent, rolling to the ramp's end
+		Cup,      ///< past the last ramp: no more landings, its last replay finishing
+		Fading,   ///< taken over by a new drop: its replay fading out
+	};
+
+	// TEST SEAMS — the quantities the laws are stated on.
+	/// ONE REPLAY STARTED: when (samples since reset), by which slot, why, at what gain and rate, for how long.
+	enum class Cause : uint8_t { Landing, Rumble };
+	struct Event {
+		uint64_t at = 0;
+		int slot = -1;
+		Cause cause = Cause::Landing;
+		int level = 0;
+		int k = 0;            ///< the landing's index in its train
+		double gain = 0.0;
+		double rate = 1.0;
+		double length = 0.0;  ///< output samples
+	};
+	static constexpr size_t kEventLog = 1024;
+	[[nodiscard]] size_t eventsForTest() const noexcept { return eventCount_; }
+	[[nodiscard]] const Event& eventForTest(size_t i) const noexcept { return events_[i % kEventLog]; }
+	[[nodiscard]] uint64_t dropsForTest() const noexcept { return drops_; }
+	/// THE SAMPLE (since reset) THE LAST MARBLE DROPPED ON.
+	[[nodiscard]] uint64_t lastDropAtForTest() const noexcept { return lastDropAt_; }
+	[[nodiscard]] uint64_t hitsForTest() const noexcept { return hits_; }
+	[[nodiscard]] uint64_t clacksForTest() const noexcept { return clacks_; }
+	[[nodiscard]] Phase phaseForTest(int slot) const noexcept { return slots_[static_cast<size_t>(slot)].phase; }
+	[[nodiscard]] int levelForTest(int slot) const noexcept { return slots_[static_cast<size_t>(slot)].level; }
+	[[nodiscard]] double alongForTest(int slot) const noexcept { return slots_[static_cast<size_t>(slot)].x; }
+	[[nodiscard]] double panForTest(int slot) const noexcept { return slots_[static_cast<size_t>(slot)].pan; }
+	[[nodiscard]] int onTrackForTest() const noexcept;
+	[[nodiscard]] double normForTest() const noexcept { return norm_; }
+	[[nodiscard]] bool hpWetOnForTest() const noexcept { return hp_.on(); }
+	/// THE SLICE A SLOT HOLDS, sample i: the mid of the input from its drop on.
+	[[nodiscard]] float sliceForTest(int slot, int i) const noexcept {
+		return buffer_[bufferAt(slot) + static_cast<size_t>(i)];
+	}
+	[[nodiscard]] int sliceLengthForTest(int slot) const noexcept { return slots_[static_cast<size_t>(slot)].sliceLen; }
+
+private:
+	struct Playhead {
+		bool on = false;
+		double pos = 0.0;    ///< in slice samples
+		double rate = 1.0;
+		double length = 0.0; ///< output samples it plays for
+		double t = 0.0;      ///< output samples played
+		double gain = 0.0;
+	};
+	struct Slot {
+		Phase phase = Phase::Free;
+		uint64_t serial = 0;    ///< the drop's order, so the oldest is the one taken over
+		int sliceLen = 0;       ///< samples the slice holds when full
+		int filled = 0;         ///< samples copied so far
+		float peak = 0.0f;      ///< the slice's loudest sample so far, which scales its clacks
+		int level = 0;
+		double x = kLandAt;     ///< along the ramp, 0..1
+		double share = 1.0;     ///< its speed as a share of the ramp's
+		double fall = 0.1;      ///< this ramp's fall, seconds, latched when it left the ramp above
+		double e = 0.5;         ///< this ramp's restitution, latched with it
+		int train = 1;          ///< landings in this ramp's train
+		int k = 0;              ///< the landing it is between: k just played
+		int landings = 0;       ///< since the drop, for Spin
+		int64_t countdown = 0;  ///< samples to the next landing (Falling, Bouncing) or rumble (Rolling)
+		int64_t flight = 1;     ///< the current flight's whole length, samples
+		double pan = 0.0;
+		PanGains gains {};
+		int clackHold = 0;      ///< ticks before it may clack again
+		std::array<float, 4> clack {}; ///< two partials, re and im each
+		std::array<float, 4> clackCoef {}; ///< r cos w, r sin w for each
+		Playhead cur {};
+		Playhead old {};
+	};
+
+	void processFrames(float* left, float* right, int frames, bool mono) noexcept;
+	void beginBlock() noexcept;
+	void tick() noexcept;
+	void drop() noexcept;
+	void startFall(Slot& s) noexcept;
+	void land(int index) noexcept;
+	void startRoll(Slot& s) noexcept;
+	void trigger(int index, Cause cause, double gain, double rate) noexcept;
+	void collide() noexcept;
+	void ringClack(Slot& s) noexcept;
+	void publish() noexcept;
+	[[nodiscard]] double nextUnit() noexcept; ///< 0..1
+	[[nodiscard]] double wobbled(double scale) noexcept; ///< 1 +- Wobble x scale
+	[[nodiscard]] double fallSeconds() const noexcept;
+	[[nodiscard]] double rollPerSample(const Slot& s) const noexcept;
+	[[nodiscard]] size_t bufferAt(int slot) const noexcept {
+		return static_cast<size_t>(slot) * static_cast<size_t>(maxSlice_);
+	}
+	void seedFrom(int seed) noexcept;
+
+	Settings target_ {};
+	double sampleRate_ = 48000.0;
+	device::ReadingsSink sink_ {};
+	device::TransportClock clock_ {};
+
+	std::array<Slot, kSlots> slots_ {};
+	std::vector<float> buffer_; ///< kSlots x maxSlice_, the mid of the input, sized in `prepare`
+	int maxSlice_ = 1;
+	uint64_t serial_ = 0;
+
+	std::array<Event, kEventLog> events_ {};
+	size_t eventCount_ = 0;
+
+	// THE PREDATOR.
+	double onsetLowL_ = 0.0;
+	double onsetLowR_ = 0.0;
+	double onsetHighPassStep_ = 1.0;
+	float onsetFast_ = 0.0f;
+	float onsetSlow_ = 0.0f;
+	bool armed_ = true;
+	uint64_t sinceHit_ = 0;
+	uint64_t minHitSamples_ = 1;
+	uint64_t hits_ = 0;
+	float fastUp_ = 1.0f;
+	float fastDown_ = 1.0f;
+	float slowStep_ = 1.0f;
+	float slowFall_ = 1.0f;
+
+	// THE CLOCK: beats since reset (or the song's, while the host says), and the step last dropped on.
+	double beats_ = 0.0;
+	int64_t lastStep_ = 0;
+	int clockRate_ = -1;
+	bool resyncPending_ = true;
+
+	uint64_t drops_ = 0;
+	uint64_t lastDropAt_ = 0;
+	uint64_t clacks_ = 0;
+	uint32_t rng_ = 1;
+	int seedLatched_ = -1;
+
+	double norm_ = 1.0;
+	double normStep_ = 1.0;
+	double powerStep_ = 1.0;
+	double powerOfSum_ = 0.0; ///< the marbles' sum, squared, followed
+	double sumOfPowers_ = 0.0; ///< each marble's own square, summed, followed
+	int sounding_ = 0;        ///< marbles with a replay playing, counted on the tick
+	double rollSamples_ = 1.0; ///< a ramp's roll at the ramp's own speed, samples (Slope, latched on the tick)
+	int attackSamples_ = 1;
+	int releaseSamples_ = 1;
+	float clackRadius_ = 0.0f;
+	int clackHoldTicks_ = 1;
+
+	uint64_t sampleCount_ = 0;
+	int tickPhase_ = 0;
+	bool alive_ = false;
+	uint64_t quietSamples_ = 0;
+	uint64_t quietLimit_ = 1;
+
+	fx::WetHighpass hp_ {};
+	bool subThru_ = false;
+	dyn::LinearRamp mix_;
+};
+
+} // namespace feathers::fx::marble

@@ -1403,6 +1403,14 @@ target_include_directories(test_fx_pond PRIVATE ${CMAKE_SOURCE_DIR}/libs/doctest
 target_compile_options(test_fx_pond PRIVATE ${FEATHERS_FP_EXACT})
 add_test(NAME fx-pond COMMAND test_fx_pond)
 
+# MARBLE RUN — the bounce train's landings against the closed form, the replay against its slice, the clock on the grid,
+# the take-over, the level normalised to the marbles sounding, every addition inert at 0, the tail's end.
+add_executable(test_fx_marble test_fx_marble.cpp)
+target_link_libraries(test_fx_marble PRIVATE feathers-fx feathers-warnings)
+target_include_directories(test_fx_marble PRIVATE ${CMAKE_SOURCE_DIR}/libs/doctest ${CMAKE_CURRENT_SOURCE_DIR})
+target_compile_options(test_fx_marble PRIVATE ${FEATHERS_FP_EXACT})
+add_test(NAME fx-marble COMMAND test_fx_marble)
+
 # NOISE (backlog MZ) — the tilt's slope per octave against the target, the impulses' rate by count (the shared
 # random-event core and the device), the seed's determinism, the filter's corner, the bit-exact pass-through.
 add_executable(test_fx_noise test_fx_noise.cpp)

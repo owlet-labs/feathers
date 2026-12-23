@@ -1,0 +1,775 @@
+/*
+ * Copyright © 2026 Owlet Records
+ *
+ * This file is part of Feathers.
+ *
+ * Feathers is free software: you can redistribute it and/or modify it under the
+ * terms of the GNU General Public License as published by the Free Software Foundation,
+ * either version 3 of the License, or (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY;
+ * without even the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+ * See the GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License along with this program.
+ * If not, see <https://www.gnu.org/licenses/>.
+ *
+ * --- Additional terms under GNU GPL version 3 section 7 ---
+ * This file requires preservation of the above copyright notice and author attribution
+ * in all copies or substantial portions of this file.
+ */
+
+#define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
+#include "doctest.h"
+
+#include "fx/marble/marble.h"
+#include "fx/marble/marble_types.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <limits>
+#include <set>
+#include <vector>
+
+// MARBLE RUN — every claim is a value: the bounce train's landings at the times and gains the closed form gives, on
+// every ramp, at any block size; a landing replaying the very slice the marble caught, through the envelope restated;
+// the pan the track's position gives; the clock on the song's grid; Spin's rate per landing; the take-over at sixteen;
+// the level normalised to the marbles sounding; every addition inert at 0; and the tail reaching exact silence.
+
+namespace marble = feathers::fx::marble;
+using Engine = marble::MarbleRun;
+
+namespace {
+
+constexpr double kSampleRate = 48000.0;
+constexpr double kPi = 3.14159265358979323846;
+
+struct Run {
+	std::vector<float> left;
+	std::vector<float> right;
+};
+
+Run render(Engine& e, const std::vector<float>& inL, const std::vector<float>& inR, int block) {
+	Run r { inL, inR };
+	for (size_t i = 0; i < inL.size(); i += static_cast<size_t>(block)) {
+		const int n = static_cast<int>(std::min(inL.size() - i, static_cast<size_t>(block)));
+		e.processStereo(r.left.data() + i, r.right.data() + i, n);
+	}
+	return r;
+}
+
+Run render(Engine& e, const std::vector<float>& in, int block = 256) {
+	return render(e, in, in, block);
+}
+
+/// A RENDER WITH THE HOST'S CLOCK: each block told the song's beat at its start, at `secondsPerBeat`.
+Run renderClocked(Engine& e, const std::vector<float>& in, int block, double secondsPerBeat, double startBeats) {
+	Run r { in, in };
+	for (size_t i = 0; i < in.size(); i += static_cast<size_t>(block)) {
+		feathers::device::TransportClock clock {};
+		clock.secondsPerBeat = secondsPerBeat;
+		clock.songPositionBeats = startBeats + static_cast<double>(i) / (secondsPerBeat * kSampleRate);
+		e.setTransportClock(clock);
+		const int n = static_cast<int>(std::min(in.size() - i, static_cast<size_t>(block)));
+		e.processStereo(r.left.data() + i, r.right.data() + i, n);
+	}
+	return r;
+}
+
+/// WHITE NOISE, uniform in -level..level, from its own xorshift (not the engine's).
+std::vector<float> noise(size_t frames, float level, uint32_t seed = 12345u) {
+	std::vector<float> out(frames);
+	uint32_t s = seed;
+	for (float& x : out) {
+		s ^= s << 13;
+		s ^= s >> 17;
+		s ^= s << 5;
+		x = level * (2.0f * static_cast<float>(s >> 8) / 16777216.0f - 1.0f);
+	}
+	return out;
+}
+
+/// ONE HIT: silence, then at `at` a 1 kHz burst decaying over `decay` seconds (a few milliseconds by default), then silence.
+std::vector<float> hitAt(size_t frames, size_t at, float level = 0.8f, double decay = 0.002) {
+	std::vector<float> out(frames, 0.0f);
+	const auto span = static_cast<size_t>(std::ceil(4.17 * decay * kSampleRate)); // to about 1.5%, then cut
+	for (size_t i = 0; i < span && at + i < frames; ++i) {
+		const double t = static_cast<double>(i) / kSampleRate;
+		out[at + i] = static_cast<float>(level * std::sin(2.0 * kPi * 1000.0 * t) * std::exp(-t / decay));
+	}
+	return out;
+}
+
+double power(const std::vector<float>& x, size_t from, size_t to) {
+	double sum = 0.0;
+	for (size_t i = from; i < to; ++i) {
+		sum += static_cast<double>(x[i]) * x[i];
+	}
+	return sum / static_cast<double>(to - from);
+}
+
+/// ALL WET, NOTHING ADDED: the run's own sound at Mix 1, Width 0, no wobble, rumble, spin or clack.
+marble::Settings allWet() {
+	marble::Settings s {};
+	s.mix = 1.0f;
+	s.width = 0.0f;
+	return s;
+}
+
+void prepared(Engine& e, const marble::Settings& s) {
+	e.setTarget(s);
+	e.prepare(kSampleRate);
+}
+
+std::vector<Engine::Event> eventsOf(const Engine& e) {
+	std::vector<Engine::Event> out;
+	const size_t n = e.eventsForTest();
+	for (size_t i = n > Engine::kEventLog ? n - Engine::kEventLog : 0; i < n; ++i) {
+		out.push_back(e.eventForTest(i));
+	}
+	return out;
+}
+
+/// THE LANDINGS ONE MARBLE MAKES, restated from the laws: (sample, level, k, gain) from its drop at `dropAt`, the rolls
+/// between ramps taken as `rollGaps` (measured: a roll's end is a sum of floats, checked on its own within a sample).
+struct Landing {
+	uint64_t at = 0;
+	int level = 0;
+	int k = 0;
+	double gain = 0.0;
+};
+std::vector<Landing> trainsOf(const marble::Settings& s, uint64_t dropAt, const std::vector<uint64_t>& rollGaps) {
+	std::vector<Landing> out;
+	const double fall = marble::fallSecondsOf(s.sync, s.height, s.heightBeats, 0.0);
+	const double e = marble::restitutionOf(s.bounce);
+	const auto fallSamples = static_cast<uint64_t>(std::llround(fall * kSampleRate));
+	uint64_t t = dropAt;
+	for (int level = 0; level < s.levels; ++level) {
+		t += fallSamples;
+		const double ramp = std::pow(marble::kLevelGain, level);
+		// THE TRAIN'S LENGTH, restated: landing k sounds while e^k ramp >= -60 dB and the flight before it >= 15 ms.
+		int train = 1;
+		while (std::pow(e, train) * ramp >= 1.0e-3 && 2.0 * fall * std::pow(e, train) >= 0.015) {
+			++train;
+		}
+		for (int k = 0; k < train; ++k) {
+			out.push_back({ t, level, k, ramp * std::pow(e, k) });
+			if (k + 1 < train) {
+				t += static_cast<uint64_t>(std::llround(2.0 * fall * std::pow(e, k + 1) * kSampleRate));
+			}
+		}
+		if (level + 1 < s.levels) {
+			t += rollGaps[static_cast<size_t>(level)];
+		}
+	}
+	return out;
+}
+
+} // namespace
+
+//--------------------------------------------------------------------------------------------------//
+// THE LAWS.                                                                                       //
+//--------------------------------------------------------------------------------------------------//
+
+TEST_CASE("the laws: restitution's span, the flights' geometric shrink, equal-power pans, the replay never passing the copy") {
+	CHECK(marble::restitutionOf(0.0f) == doctest::Approx(0.30));
+	CHECK(marble::restitutionOf(1.0f) == doctest::Approx(0.85));
+	CHECK(marble::restitutionOf(0.5f) == doctest::Approx(0.575));
+	CHECK(marble::bounceSeconds(0.2, 0.5, 0) == doctest::Approx(0.2));  // 2 x 0.2 x 0.5
+	CHECK(marble::bounceSeconds(0.2, 0.5, 2) == doctest::Approx(0.05)); // 2 x 0.2 x 0.125
+	for (double pan : { -1.0, -0.4, 0.0, 0.3, 1.0 }) {
+		const marble::PanGains g = marble::panGains(pan);
+		CHECK(g.left * g.left + g.right * g.right == doctest::Approx(1.0));
+	}
+	CHECK(marble::panGains(-1.0).right == doctest::Approx(0.0));
+	CHECK(marble::panGains(1.0).left == doctest::Approx(0.0));
+	// alternate ramps run opposite ways, so a ramp's end and the next one's start are on the same side
+	CHECK(marble::acrossOf(0, 1.0) == doctest::Approx(marble::acrossOf(1, 0.0)));
+	CHECK(marble::acrossOf(1, 1.0) == doctest::Approx(marble::acrossOf(2, 0.0)));
+	CHECK(marble::panOf(0, 0.0, 0.5f) == doctest::Approx(-0.5));
+	// the replay, faster than the copy, ends when it would catch it: rate r t = filled + t
+	const double len = marble::playableSamples(4000.0, 1000.0, 2.0);
+	CHECK(len == doctest::Approx(1000.0));
+	CHECK(2.0 * len <= 1000.0 + len + 1e-9);
+	CHECK(marble::playableSamples(4000.0, 1000.0, 0.5) == doctest::Approx(8000.0));
+	CHECK(marble::playableSamples(4000.0, 4000.0, 2.0) == doctest::Approx(2000.0));
+	// the synced fall is its division at the tempo, the house's fallback tempo while the host has said none
+	CHECK(marble::fallSecondsOf(true, 0.0f, 9, 0.4) == doctest::Approx(0.2));  // 1/8 = half a beat
+	CHECK(marble::fallSecondsOf(true, 0.0f, 9, 0.0) == doctest::Approx(0.25)); // at 120 BPM
+	CHECK(marble::fallSecondsOf(false, -2.0f, 9, 0.4) == doctest::Approx(0.25));
+	CHECK(marble::fallSecondsOf(false, -9.0f, 9, 0.4) == doctest::Approx(marble::kMinHeightSeconds));
+	CHECK(marble::spinRate(50.0f, 3) == doctest::Approx(std::exp2(150.0 / 1200.0)));
+	CHECK(marble::spinRate(100.0f, 40) == doctest::Approx(4.0)); // held at two octaves
+}
+
+//--------------------------------------------------------------------------------------------------//
+// THE TRAIN.                                                                                      //
+//--------------------------------------------------------------------------------------------------//
+
+TEST_CASE("a hit drops one marble whose landings fall where and as loud as the closed form says, ramp after ramp") {
+	marble::Settings s = allWet();
+	s.levels = 3;
+	Engine e;
+	prepared(e, s);
+	(void)render(e, hitAt(static_cast<size_t>(8.0 * kSampleRate), 1000));
+	REQUIRE(e.hitsForTest() == 1);
+	REQUIRE(e.dropsForTest() == 1);
+	const uint64_t dropAt = e.lastDropAtForTest();
+	CHECK(dropAt >= 1000);
+	CHECK(dropAt < 1010);
+	const std::vector<Engine::Event> ev = eventsOf(e);
+	REQUIRE(!ev.empty());
+
+	// THE ROLLS, measured from the log: the gap between a ramp's last landing and the next ramp's first, less the fall.
+	const auto fallSamples = static_cast<uint64_t>(std::llround(marble::fallSecondsOf(false, s.height, 0, 0.0) * kSampleRate));
+	std::vector<uint64_t> gaps;
+	for (size_t i = 1; i < ev.size(); ++i) {
+		if (ev[i].level != ev[i - 1].level) {
+			gaps.push_back(ev[i].at - ev[i - 1].at - fallSamples);
+		}
+	}
+	REQUIRE(gaps.size() == 2);
+	// a roll is (1 - kLandAt) of a ramp at the ramp's speed, to within the sample the sum of its steps lands on
+	const double rollSamples = marble::rollSecondsOf(s.slope) * kSampleRate;
+	for (uint64_t g : gaps) {
+		CHECK(std::fabs(static_cast<double>(g) - (1.0 - marble::kLandAt) * rollSamples) <= 1.0);
+	}
+
+	const std::vector<Landing> want = trainsOf(s, dropAt, gaps);
+	REQUIRE(ev.size() == want.size());
+	for (size_t i = 0; i < want.size(); ++i) {
+		CAPTURE(i);
+		CHECK(ev[i].cause == Engine::Cause::Landing);
+		CHECK(ev[i].at == want[i].at);
+		CHECK(ev[i].level == want[i].level);
+		CHECK(ev[i].k == want[i].k);
+		CHECK(ev[i].gain == doctest::Approx(want[i].gain).epsilon(1e-12));
+		CHECK(ev[i].rate == 1.0);
+	}
+	// every level ran its own train, and after the last ramp the marble is gone
+	std::set<int> levels;
+	for (const auto& x : ev) {
+		levels.insert(x.level);
+	}
+	CHECK(levels == std::set<int> { 0, 1, 2 });
+	CHECK(e.onTrackForTest() == 0);
+	CHECK(e.phaseForTest(0) == Engine::Phase::Free);
+}
+
+TEST_CASE("Bounce sets the train's length: low thuds and stops, high chatters through many landings") {
+	auto landingsAt = [](float bounce) {
+		marble::Settings s = allWet();
+		s.levels = 1;
+		s.bounce = bounce;
+		Engine e;
+		prepared(e, s);
+		(void)render(e, hitAt(static_cast<size_t>(4.0 * kSampleRate), 1000));
+		return e.eventsForTest();
+	};
+	const double fall = std::exp2(marble::kHeightLog2Default);
+	CHECK(landingsAt(0.0f) == static_cast<size_t>(marble::landingsOf(fall, 0.30, 1.0)));
+	CHECK(landingsAt(1.0f) == static_cast<size_t>(marble::landingsOf(fall, 0.85, 1.0)));
+	CHECK(landingsAt(0.0f) <= 3);
+	CHECK(landingsAt(1.0f) >= 15);
+}
+
+TEST_CASE("a landing replays the very slice the marble caught, at the landing's gain, through the attack and release") {
+	marble::Settings s = allWet();
+	s.levels = 1;
+	s.bounce = 0.0f; // the first replay ends before the second landing, so its release is in the window
+	Engine e;
+	prepared(e, s);
+	// A LONG TAIL, so the slice still sounds where the release shapes its end
+	const std::vector<float> in = hitAt(static_cast<size_t>(2.0 * kSampleRate), 1000, 0.8f, 0.050);
+	const Run r = render(e, in);
+	REQUIRE(e.hitsForTest() == 1);
+	const uint64_t dropAt = e.lastDropAtForTest();
+	// THE SLICE is the input from the drop on, Size long
+	const int len = e.sliceLengthForTest(0);
+	CHECK(len == static_cast<int>(std::lround(std::exp2(marble::kSizeLog2Default) * kSampleRate)));
+	for (int i = 0; i < len; ++i) {
+		REQUIRE(e.sliceForTest(0, i) == in[dropAt + static_cast<size_t>(i)]);
+	}
+	// NOTHING BEFORE THE FIRST LANDING (all wet, and the marble still in the air)
+	const std::vector<Engine::Event> ev = eventsOf(e);
+	for (uint64_t i = 0; i < ev[0].at; ++i) {
+		REQUIRE(r.left[i] == 0.0f);
+	}
+	// THE FIRST LANDING, sample by sample, until the second starts: slice x gain x envelope, centred (Width 0)
+	const int attack = static_cast<int>(std::lround(marble::kAttackSeconds * kSampleRate));
+	const int release = static_cast<int>(std::lround(marble::kReleaseSeconds * kSampleRate));
+	const double length = ev[0].length;
+	CHECK(length == static_cast<double>(len));
+	REQUIRE(ev[1].at > ev[0].at + static_cast<uint64_t>(length));
+	const uint64_t until = ev[0].at + static_cast<uint64_t>(length) + 16; // and silence after it
+	for (uint64_t n = ev[0].at; n < until; ++n) {
+		const double t = static_cast<double>(n - ev[0].at);
+		const double env = std::min(1.0, (t + 1.0) / attack) * std::clamp((length - 1.0 - t) / release, 0.0, 1.0);
+		const double want = in[dropAt + (n - ev[0].at)] * ev[0].gain * env;
+		CAPTURE(n);
+		REQUIRE(r.left[n] == doctest::Approx(want).epsilon(1e-5).scale(1e-6));
+		REQUIRE(r.right[n] == doctest::Approx(want).epsilon(1e-5).scale(1e-6));
+	}
+}
+
+TEST_CASE("Width pans a marble where the track has it: a ramp's start is its side, at equal power") {
+	marble::Settings s = allWet();
+	s.levels = 1;
+	s.width = 1.0f;
+	Engine e;
+	prepared(e, s);
+	const Run r = render(e, hitAt(static_cast<size_t>(1.0 * kSampleRate), 1000));
+	const std::vector<Engine::Event> ev = eventsOf(e);
+	const marble::PanGains g = marble::panGains(marble::panOf(0, marble::kLandAt, 1.0f));
+	double sl = 0.0;
+	double sr = 0.0;
+	for (uint64_t n = ev[0].at; n < ev[1].at; ++n) {
+		sl += static_cast<double>(r.left[n]) * r.left[n];
+		sr += static_cast<double>(r.right[n]) * r.right[n];
+	}
+	CHECK(std::sqrt(sr / sl) == doctest::Approx(g.right / g.left).epsilon(1e-5));
+	CHECK(g.left > 4.0 * g.right); // a hard left start
+	// AND THE NEXT RAMP RUNS BACK: the marble falls off the right end and lands on the right
+	marble::Settings two = s;
+	two.levels = 2;
+	Engine f;
+	prepared(f, two);
+	(void)render(f, hitAt(static_cast<size_t>(1.45 * kSampleRate), 1000));
+	CHECK(f.levelForTest(0) == 1);
+	CHECK(f.panForTest(0) == doctest::Approx(marble::panOf(1, f.alongForTest(0), 1.0f)).epsilon(0.02));
+	CHECK(f.panForTest(0) > 0.5);
+}
+
+TEST_CASE("Spin moves each landing's rate by its cents, counted from the drop across every ramp") {
+	marble::Settings s = allWet();
+	s.levels = 2;
+	s.spin = 37.0f;
+	s.size = static_cast<float>(marble::kSizeLog2Max); // a slice longer than the fall: the early replays start on a part-copy
+	Engine e;
+	prepared(e, s);
+	(void)render(e, hitAt(static_cast<size_t>(6.0 * kSampleRate), 1000));
+	const std::vector<Engine::Event> ev = eventsOf(e);
+	REQUIRE(ev.size() > 6);
+	const double slice = e.sliceLengthForTest(0);
+	const uint64_t dropAt = e.lastDropAtForTest();
+	for (size_t n = 0; n < ev.size(); ++n) {
+		CAPTURE(n);
+		CHECK(ev[n].rate == doctest::Approx(std::exp2(37.0 * static_cast<double>(n) / 1200.0)).epsilon(1e-12));
+		// A FASTER REPLAY IS CUT where it would catch the copy (copied through the landing's own sample), restated:
+		// rate t < filled + t, so t < filled / (rate - 1); a slower one plays the whole slice at its rate
+		const double filled = std::min(slice, static_cast<double>(ev[n].at - dropAt + 1));
+		double want = slice / ev[n].rate;
+		if (ev[n].rate > 1.0 && filled < slice) {
+			want = std::min(want, filled / (ev[n].rate - 1.0));
+		}
+		CHECK(ev[n].length == std::floor(want));
+	}
+	// THE CUT ITSELF IS A GUARD NO RUN REACHES: a replay outruns the copy only at a rate past 2 within 0.2 s of the drop,
+	// twelve landings that the 15 ms floor on a flight leaves no room for. Its law is asserted in "the laws" above.
+	s.spin = -37.0f;
+	Engine down;
+	prepared(down, s);
+	(void)render(down, hitAt(static_cast<size_t>(1.0 * kSampleRate), 1000));
+	CHECK(eventsOf(down)[3].rate == doctest::Approx(std::exp2(-111.0 / 1200.0)));
+}
+
+TEST_CASE("with Sync on, the fall is Height Beats at the host's tempo, so the first landing is on the beat after the drop") {
+	marble::Settings s = allWet();
+	s.levels = 1;
+	s.sync = true;
+	s.heightBeats = 12; // 1/4: one beat
+	Engine e;
+	prepared(e, s);
+	const double spb = 60.0 / 100.0; // 100 BPM
+	(void)renderClocked(e, hitAt(static_cast<size_t>(2.0 * kSampleRate), 1000), 256, spb, 0.0);
+	const std::vector<Engine::Event> ev = eventsOf(e);
+	REQUIRE(!ev.empty());
+	CHECK(ev[0].at - e.lastDropAtForTest() == static_cast<uint64_t>(std::llround(spb * kSampleRate)));
+}
+
+//--------------------------------------------------------------------------------------------------//
+// THE FEED.                                                                                       //
+//--------------------------------------------------------------------------------------------------//
+
+TEST_CASE("the clock drops a marble on every grid line of the song while the input sounds, and none on silence") {
+	marble::Settings s = allWet();
+	s.feed = static_cast<int>(marble::Feed::Clock);
+	s.rate = 6; // 1/16: a quarter beat
+	Engine e;
+	prepared(e, s);
+	const double spb = 0.5;
+	const size_t step = static_cast<size_t>(0.25 * spb * kSampleRate); // 6000 samples
+	// THE SONG STARTS between lines: the first drop is on the next line, not at the block's start
+	const double start = 0.1;
+	const Run r = renderClocked(e, noise(10 * step, 0.3f), 333, spb, start);
+	(void)r;
+	CHECK(e.dropsForTest() == 10);
+	const double firstLine = std::ceil(start / 0.25) * 0.25;
+	const auto lastLine = static_cast<uint64_t>(std::llround((firstLine + 9 * 0.25 - start) * spb * kSampleRate));
+	CHECK(std::llabs(static_cast<long long>(e.lastDropAtForTest()) - static_cast<long long>(lastLine)) <= 1);
+	// hits are not listened to on Clock
+	CHECK(e.hitsForTest() >= 1);
+
+	Engine quiet;
+	prepared(quiet, s);
+	(void)renderClocked(quiet, std::vector<float>(10 * step, 0.0f), 333, spb, start);
+	CHECK(quiet.dropsForTest() == 0);
+	CHECK(!quiet.holdsTail());
+
+	// BOTH: the clock's drops and the hits'
+	s.feed = static_cast<int>(marble::Feed::Both);
+	Engine both;
+	prepared(both, s);
+	std::vector<float> in = noise(4 * step, 0.01f);
+	const std::vector<float> hit = hitAt(4 * step, step + step / 2);
+	for (size_t i = 0; i < in.size(); ++i) {
+		in[i] += hit[i];
+	}
+	(void)renderClocked(both, in, 256, spb, 0.0);
+	CHECK(both.hitsForTest() >= 1);
+	CHECK(both.dropsForTest() == 4 + both.hitsForTest());
+}
+
+TEST_CASE("the track holds sixteen marbles: a drop with it full takes the oldest's place") {
+	marble::Settings s = allWet();
+	s.feed = static_cast<int>(marble::Feed::Clock);
+	s.rate = 0; // 1/64
+	s.levels = 6;
+	s.slope = 0.0f;
+	Engine e;
+	prepared(e, s);
+	int most = 0;
+	const std::vector<float> in = noise(static_cast<size_t>(1.5 * kSampleRate), 0.3f);
+	for (size_t i = 0; i < in.size(); i += 64) {
+		std::vector<float> l(in.begin() + static_cast<long>(i), in.begin() + static_cast<long>(std::min(in.size(), i + 64)));
+		std::vector<float> rr = l;
+		e.processStereo(l.data(), rr.data(), static_cast<int>(l.size()));
+		most = std::max(most, e.onTrackForTest());
+	}
+	CHECK(e.dropsForTest() > 40);
+	CHECK(most == marble::kMarbles);
+}
+
+//--------------------------------------------------------------------------------------------------//
+// THE LEVEL.                                                                                      //
+//--------------------------------------------------------------------------------------------------//
+
+TEST_CASE("the level is normalised to the marbles sounding: a pile-up is as loud as one marble, in phase or not") {
+	// ONE RAMP, THE SLICE LONG: every marble replays 0.4 s of noise. ONE MARBLE (the clock's step four bars, so only its first
+	// line drops) against A PILE-UP (one every 1/32, 62.5 ms: about seven sounding at once). Without Wobble every replay reads
+	// the input at the same delay, so the pile-up is IN PHASE (+17 dB unnormalised, +8.5 under 1/sqrt(n)); with Wobble the
+	// delays differ and it is not (+8.5 dB unnormalised).
+	marble::Settings s = allWet();
+	s.feed = static_cast<int>(marble::Feed::Clock);
+	s.levels = 1;
+	s.size = static_cast<float>(marble::kSizeLog2Max);
+	s.height = static_cast<float>(marble::kHeightLog2Min);
+	const std::vector<float> in = noise(static_cast<size_t>(4.0 * kSampleRate), 0.3f);
+
+	// ONE MARBLE'S POWER over the time it sounds, first landing to the last replay's end
+	s.rate = 24; // 4 bars
+	Engine one;
+	prepared(one, s);
+	const Run a = render(one, in, in, 256);
+	REQUIRE(one.dropsForTest() == 1);
+	const std::vector<Engine::Event> ev = eventsOf(one);
+	const auto from = static_cast<size_t>(ev.front().at);
+	const auto to = static_cast<size_t>(ev.back().at + static_cast<uint64_t>(ev.back().length));
+	const double single = power(a.left, from, to);
+
+	for (const float wobble : { 0.0f, 1.0f }) {
+		CAPTURE(wobble);
+		marble::Settings p = s;
+		p.rate = 3; // 1/32
+		p.wobble = wobble;
+		Engine pile;
+		prepared(pile, p);
+		const Run b = render(pile, in, in, 256);
+		REQUIRE(pile.dropsForTest() > 50);
+		const double db = 10.0 * std::log10(power(b.left, 48000, 3 * 48000 + 24000) / single);
+		CAPTURE(db);
+		CHECK(db > -2.0);
+		CHECK(db < 2.0);
+		CHECK(pile.normForTest() < 0.5); // and it was the normalisation that did it: several sounding
+	}
+}
+
+//--------------------------------------------------------------------------------------------------//
+// THE ADDITIONS.                                                                                  //
+//--------------------------------------------------------------------------------------------------//
+
+TEST_CASE("Rumble 0 replays nothing while rolling; raised, a rolling marble chatters at its speed and Rumble's gain") {
+	marble::Settings s = allWet();
+	s.levels = 2;
+	Engine off;
+	prepared(off, s);
+	(void)render(off, hitAt(static_cast<size_t>(3.0 * kSampleRate), 1000));
+	for (const auto& ev : eventsOf(off)) {
+		CHECK(ev.cause == Engine::Cause::Landing);
+	}
+	s.rumble = 0.6f;
+	Engine on;
+	prepared(on, s);
+	(void)render(on, hitAt(static_cast<size_t>(3.0 * kSampleRate), 1000));
+	const std::vector<Engine::Event> ev = eventsOf(on);
+	const double period = std::clamp(marble::rollSecondsOf(s.slope) / marble::kRumblePerRamp, marble::kMinRumbleSeconds,
+	                                 marble::kMaxRumbleSeconds);
+	int rumbles = 0;
+	for (size_t i = 1; i < ev.size(); ++i) {
+		if (ev[i].cause != Engine::Cause::Rumble) {
+			continue;
+		}
+		++rumbles;
+		CHECK(ev[i].at - ev[i - 1].at == static_cast<uint64_t>(std::llround(period * kSampleRate)));
+		CHECK(ev[i].gain == doctest::Approx(0.6 * marble::kRumbleGain * std::pow(marble::kLevelGain, ev[i].level)));
+	}
+	// a ramp's roll is (1 - kLandAt) of the ramp: that many periods fit in it, on each of the two ramps
+	const int perRamp = static_cast<int>((1.0 - marble::kLandAt) * marble::kRumblePerRamp);
+	CHECK(rumbles >= 2 * perRamp - 2);
+	CHECK(rumbles <= 2 * perRamp + 2);
+	// and the landings are where they were without it
+	std::vector<uint64_t> a;
+	std::vector<uint64_t> b;
+	for (const auto& x : eventsOf(off)) {
+		a.push_back(x.at);
+	}
+	for (const auto& x : ev) {
+		if (x.cause == Engine::Cause::Landing) {
+			b.push_back(x.at);
+		}
+	}
+	CHECK(a == b);
+}
+
+TEST_CASE("Wobble 0 is exact whatever the seed; raised, the seed picks the wobble, and it stays within its reach") {
+	marble::Settings s = allWet();
+	s.feed = static_cast<int>(marble::Feed::Both);
+	s.bounce = 0.9f;
+	const std::vector<float> in = noise(static_cast<size_t>(1.5 * kSampleRate), 0.2f);
+	auto run = [&](float wobble, int seed) {
+		marble::Settings t = s;
+		t.wobble = wobble;
+		t.seed = seed;
+		Engine e;
+		prepared(e, t);
+		return render(e, in).left;
+	};
+	CHECK(run(0.0f, 1) == run(0.0f, 77));
+	CHECK(run(1.0f, 1) == run(1.0f, 1));
+	CHECK(run(1.0f, 1) != run(1.0f, 77));
+	CHECK(run(1.0f, 1) != run(0.0f, 1));
+
+	// THE REACH: every flight within kWobbleTime of the exact one, every landing's gain within kWobbleGain
+	marble::Settings one = allWet();
+	one.levels = 1;
+	one.bounce = 1.0f;
+	one.wobble = 1.0f;
+	Engine e;
+	prepared(e, one);
+	(void)render(e, hitAt(static_cast<size_t>(4.0 * kSampleRate), 1000));
+	const std::vector<Engine::Event> ev = eventsOf(e);
+	const double fall = std::exp2(marble::kHeightLog2Default);
+	const double r = marble::restitutionOf(1.0f);
+	bool moved = false;
+	for (size_t k = 1; k < ev.size(); ++k) {
+		const double exact = 2.0 * fall * std::pow(r, static_cast<double>(k)) * kSampleRate;
+		const double got = static_cast<double>(ev[k].at - ev[k - 1].at);
+		CHECK(got >= exact * (1.0 - marble::kWobbleTime) - 1.0);
+		CHECK(got <= exact * (1.0 + marble::kWobbleTime) + 1.0);
+		const double exactGain = std::pow(r, static_cast<double>(k));
+		CHECK(ev[k].gain >= exactGain * (1.0 - marble::kWobbleGain) - 1e-12);
+		CHECK(ev[k].gain <= exactGain * (1.0 + marble::kWobbleGain) + 1e-12);
+		moved = moved || std::fabs(got - exact) > 2.0;
+	}
+	CHECK(moved);
+}
+
+TEST_CASE("Clack 0 lets marbles pass through each other; raised, a marble landing on one knocks it on with a clack") {
+	// TWO HITS 40 ms APART, a long train: the second lands where the first is still bouncing
+	marble::Settings s = allWet();
+	s.levels = 1;
+	s.bounce = 1.0f;
+	std::vector<float> in = hitAt(static_cast<size_t>(0.5 * kSampleRate), 1000);
+	const std::vector<float> second = hitAt(in.size(), 1000 + 1920);
+	for (size_t i = 0; i < in.size(); ++i) {
+		in[i] += second[i];
+	}
+	Engine off;
+	prepared(off, s);
+	const Run quiet = render(off, in);
+	REQUIRE(off.dropsForTest() == 2);
+	CHECK(off.clacksForTest() == 0);
+	CHECK(off.phaseForTest(0) == Engine::Phase::Bouncing);
+	CHECK(off.phaseForTest(1) == Engine::Phase::Bouncing);
+
+	s.clack = 1.0f;
+	Engine on;
+	prepared(on, s);
+	const Run loud = render(on, in);
+	CHECK(on.clacksForTest() == 1);
+	// the resident is knocked off along the ramp; the newcomer keeps bouncing
+	CHECK(on.phaseForTest(0) == Engine::Phase::Rolling);
+	CHECK(on.phaseForTest(1) == Engine::Phase::Bouncing);
+	CHECK(quiet.left != loud.left);
+
+	// AND THE KNOCKED MARBLE'S TRAIN STOPPED: over the next half second, the resident lands no more, the newcomer as before
+	const std::vector<float> rest(in.size(), 0.0f);
+	(void)render(off, rest);
+	(void)render(on, rest);
+	auto landingsOf = [](const Engine& e, int slot) {
+		int n = 0;
+		for (const auto& ev : eventsOf(e)) {
+			n += ev.slot == slot && ev.cause == Engine::Cause::Landing ? 1 : 0;
+		}
+		return n;
+	};
+	CHECK(landingsOf(on, 0) == 1);
+	CHECK(landingsOf(off, 0) > 2);
+	CHECK(landingsOf(on, 1) == landingsOf(off, 1));
+}
+
+TEST_CASE("Mix 0 is the dry signal to the bit, whatever the marbles do") {
+	marble::Settings s {};
+	s.mix = 0.0f;
+	s.hpWet = 8.0f; // the crossover in the road too: at Mix 0 its split of the dry must not be what comes out
+	s.subThru = true;
+	s.feed = static_cast<int>(marble::Feed::Both);
+	s.rumble = 1.0f;
+	s.clack = 1.0f;
+	s.wobble = 1.0f;
+	Engine e;
+	prepared(e, s);
+	const std::vector<float> in = noise(48000, 0.4f);
+	const Run r = render(e, in, in, 128);
+	CHECK(r.left == in);
+	CHECK(r.right == in);
+}
+
+TEST_CASE("the render is the same in any partition of the blocks, everything on") {
+	marble::Settings s = allWet();
+	s.feed = static_cast<int>(marble::Feed::Both);
+	s.width = 1.0f;
+	s.rumble = 0.7f;
+	s.clack = 1.0f;
+	s.wobble = 0.6f;
+	s.spin = 23.0f;
+	s.bounce = 0.8f;
+	s.hpWet = 8.0f;
+	s.subThru = true;
+	s.mix = 0.6f;
+	std::vector<float> in = noise(static_cast<size_t>(2.0 * kSampleRate), 0.05f);
+	for (size_t at : { 2000u, 9000u, 15000u, 33000u, 40000u, 61000u }) {
+		const std::vector<float> h = hitAt(in.size(), at);
+		for (size_t i = 0; i < in.size(); ++i) {
+			in[i] += h[i];
+		}
+	}
+	auto run = [&](int block) {
+		Engine e;
+		prepared(e, s);
+		return render(e, in, in, block);
+	};
+	const Run a = run(1);
+	const Run b = run(37);
+	const Run c = run(4096);
+	CHECK(a.left == b.left);
+	CHECK(a.right == b.right);
+	CHECK(a.left == c.left);
+	CHECK(a.right == c.right);
+}
+
+//--------------------------------------------------------------------------------------------------//
+// THE END.                                                                                        //
+//--------------------------------------------------------------------------------------------------//
+
+TEST_CASE("the tail reaches exact silence when the last marble settles, and then the run says it holds none") {
+	marble::Settings s = allWet();
+	s.levels = 2;
+	s.clack = 1.0f;
+	s.rumble = 0.5f;
+	s.hpWet = 8.0f;
+	Engine e;
+	prepared(e, s);
+	(void)render(e, hitAt(static_cast<size_t>(0.2 * kSampleRate), 1000));
+	CHECK(e.holdsTail());
+	// THE RUN'S LENGTH, restated: two falls, two trains, one roll, the last roll, the last replay and the HP's quiet
+	const double fall = std::exp2(marble::kHeightLog2Default);
+	const double r = marble::restitutionOf(s.bounce);
+	double total = 0.0;
+	for (int level = 0; level < 2; ++level) {
+		total += fall;
+		const int train = marble::landingsOf(fall, r, marble::rampGain(level));
+		for (int k = 0; k + 1 < train; ++k) {
+			total += marble::bounceSeconds(fall, r, k);
+		}
+		total += marble::rollSecondsOf(s.slope);
+	}
+	total += std::exp2(marble::kSizeLog2Default) + 0.25 + 0.1;
+	const Run tail = render(e, std::vector<float>(static_cast<size_t>(total * kSampleRate), 0.0f));
+	CHECK(!e.holdsTail());
+	const size_t lastBlock = tail.left.size() - 4800;
+	for (size_t i = lastBlock; i < tail.left.size(); ++i) {
+		REQUIRE(tail.left[i] == 0.0f);
+		REQUIRE(tail.right[i] == 0.0f);
+	}
+}
+
+TEST_CASE("a NaN or Inf input sample is silence to the run: what comes after is finite and the tail still ends") {
+	marble::Settings s = allWet();
+	s.feed = static_cast<int>(marble::Feed::Both);
+	s.hpWet = 8.0f;
+	s.subThru = true;
+	s.levels = 1;
+	Engine e;
+	prepared(e, s);
+	std::vector<float> inL = noise(4800, 0.3f);
+	std::vector<float> inR = inL;
+	inL[1000] = std::numeric_limits<float>::quiet_NaN();
+	inR[2000] = std::numeric_limits<float>::infinity();
+	const Run r = render(e, inL, inR, 256);
+	for (size_t i = 0; i < r.left.size(); ++i) {
+		REQUIRE(std::isfinite(r.left[i]));
+		REQUIRE(std::isfinite(r.right[i]));
+	}
+	const Run tail = render(e, std::vector<float>(static_cast<size_t>(8.0 * kSampleRate), 0.0f));
+	CHECK(tail.left.back() == 0.0f);
+	CHECK(!e.holdsTail());
+}
+
+TEST_CASE("reset forgets the marbles and the clock, as if just switched on") {
+	marble::Settings s = allWet();
+	s.feed = static_cast<int>(marble::Feed::Both);
+	Engine e;
+	prepared(e, s);
+	(void)render(e, noise(24000, 0.3f));
+	REQUIRE(e.dropsForTest() > 0);
+	e.reset();
+	CHECK(e.dropsForTest() == 0);
+	CHECK(e.onTrackForTest() == 0);
+	CHECK(!e.holdsTail());
+	const std::vector<float> in = noise(24000, 0.3f, 999u);
+	Engine fresh;
+	prepared(fresh, s);
+	CHECK(render(e, in).left == render(fresh, in).left);
+}
+
+TEST_CASE("the mono road renders the stereo road's mid") {
+	marble::Settings s = allWet();
+	s.width = 1.0f;
+	s.feed = static_cast<int>(marble::Feed::Both);
+	const std::vector<float> in = noise(24000, 0.3f);
+	Engine st;
+	prepared(st, s);
+	const Run r = render(st, in);
+	Engine mo;
+	prepared(mo, s);
+	std::vector<float> m = in;
+	for (size_t i = 0; i < m.size(); i += 256) {
+		mo.processMono(m.data() + i, static_cast<int>(std::min<size_t>(256, m.size() - i)));
+	}
+	for (size_t i = 0; i < m.size(); ++i) {
+		REQUIRE(m[i] == doctest::Approx(0.5 * (r.left[i] + r.right[i])).epsilon(1e-5).scale(1e-6));
+	}
+}

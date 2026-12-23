@@ -177,9 +177,10 @@ TEST_CASE("the browser's groups are the categories, in category order, devices a
 	                                    "Rhythm & Glitch", "Modulation FX", "Utility", "Modulators", "Note FX", "Oscillators", "Containers" });
 	for (const auto& g : groups) {
 		if (g.name == "Time & Space") {
-			REQUIRE(g.entries.size() == 2);
+			REQUIRE(g.entries.size() == 3);
 			CHECK(std::string(g.entries[0].name) == "Delay");
 			CHECK(std::string(g.entries[1].name) == "Featherverb");
+			CHECK(std::string(g.entries[2].name) == "Murmuration");
 		}
 	}
 }
@@ -202,6 +203,8 @@ TEST_CASE("every registered device files under the category it was assigned") {
 		{ "OWLTT", device::Category::Dynamics },        { "Shaper", device::Category::DriveColour },
 		{ "Eroder", device::Category::DriveColour },    { "Delay", device::Category::TimeSpace },
 		{ "Featherverb", device::Category::TimeSpace }, { "Pitch", device::Category::Pitch },
+		// MURMURATION (2026-12-22): a granular delay underneath, each bird reading the buffer at its own lag — Time & Space.
+		{ "Murmuration", device::Category::TimeSpace },
 		{ "SKLITTER", device::Category::RhythmGlitch }, { "Automod", device::Category::ModulationFx },
 		{ "Waypoint", device::Category::FilterEq }, { "Bus Utility", device::Category::Utility },
 		{ "Harm", device::Category::Oscillators },       { "Chain", device::Category::Containers },
@@ -213,6 +216,8 @@ TEST_CASE("every registered device files under the category it was assigned") {
 		{ "Note Expressions", device::Category::Modulators },
 		// Decided 2026-09-25: COMP under Dynamics, CLIP under Drive & Colour.
 		{ "Compressor", device::Category::Dynamics },   { "Clipper", device::Category::DriveColour },
+		// THE TRANSIENT SHAPER (dubstep-fx): a dynamics tool on the signal's own envelope, beside OWLTT and the Compressor.
+		{ "Transient Shaper", device::Category::Dynamics },
 		// MACRO MODULATION (2026-09-25, at the macro-mod merge): both are
 		// modulators — MACROS is four hand-set sources, MATH combines two.
 		{ "Macros", device::Category::Modulators },     { "Math", device::Category::Modulators },
@@ -371,7 +376,7 @@ TEST_CASE("kDevices keeps the order the registry had when devices began to regis
 	// (every other test walks kDevices itself).
 	static constexpr const char* kPinned[] = {
 		"flt1", "HARM", "OWLTT", "SKLITTER", "wayp", "drwn", "SHPR", "AMOD", "DHDS", "MSEG", "TRAK",
-		"NEXP", "busu", "cmps", "LFO", "DELAY", "PITCH", "ERODER", "FVERB", "comp", "clip", "RESONATE",
+		"NEXP", "busu", "cmps", "LFO", "DELAY", "PITCH", "ERODER", "FVERB", "comp", "clip", "tshp", "RESONATE",
 		"MACROS", "MATH", "smth", "eq", "DISPERSE", "PHFL", "STEREO", "spectral", "noise", "rtrig",
 		"SNH", "STEPSEQ", "FOLLOWER", "RACK",
 	};

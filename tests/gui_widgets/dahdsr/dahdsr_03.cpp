@@ -23,6 +23,11 @@
 
 #include "fx/sampler/sampler_types.h"
 #include "plugin/ui/sampler_card.h"
+#include "fx/murmuration/murmuration_types.h"
+#include "fx/tshaper/tshaper_types.h"
+#include "plugin/ui/murmuration_card.h"
+#include "plugin/ui/murmuration_expanded.h"
+#include "plugin/ui/tshaper_card.h"
 #include "dahdsr/dahdsr_common.h"
 
 namespace {
@@ -1610,6 +1615,58 @@ TEST_CASE("every control a DEVICE declares has something on one of its surfaces 
 		}
 		table.push_back(std::move(e));
 	}
+	}
+
+	// THE TRANSIENT SHAPER AND MURMURATION: each its OWN card (Murmuration its own window too), asked what it OFFERS through
+	// `ui::ControlFace` as the Drum is above — every control by the widget that writes it, so a control that has no widget on
+	// any surface is missing from `reached` and fails below by name (the Transient Shaper's Clip did: declared, rendered
+	// by the engine, and on no surface until its chip). Built directly, over no instance. The head's Enabled square is
+	// the header's, as for every device.
+	{
+		const auto offeredBy = [](visage::Frame* root, const auto& descs, std::set<size_t>& into) {
+			const std::function<void(visage::Frame*)> walk = [&](visage::Frame* fr) {
+				if (const auto* face = dynamic_cast<const ui::ControlFace*>(fr)) {
+					std::vector<ui::ControlFace::Offered> list;
+					face->offeredControls(list);
+					for (const auto& o : list) {
+						const auto* d = &o.control->desc();
+						if (d >= std::begin(descs) && d < std::end(descs)) {
+							into.insert(static_cast<size_t>(d - std::begin(descs)));
+						}
+					}
+				}
+				for (visage::Frame* c : fr->children()) {
+					walk(c);
+				}
+			};
+			walk(root);
+		};
+		{
+			namespace tsh = feathers::fx::tshaper;
+			ui::WidgetRegistry registry;
+			ui::TshaperCard card { f.deviceHost, registry, kNoInstance, nullptr };
+			Entry e { tsh::kTraits.tag, {}, {}, false };
+			offeredBy(&card, tsh::kParamDescs, e.reached);
+			CHECK(e.reached.size() >= 9); // eight knobs and the Clip chip: there is no window to make up a shortfall
+			e.reached.insert(static_cast<size_t>(tsh::kTraits.enableControl));
+			table.push_back(std::move(e));
+		}
+		{
+			namespace mur = feathers::fx::murmuration;
+			ui::WidgetRegistry registry;
+			ui::MurmurationCard card { f.deviceHost, registry, kNoInstance, nullptr };
+			ui::MurmurationExpanded window { f.deviceHost, registry, kNoInstance, nullptr };
+			window.setBounds(0.0f, 0.0f, window.minimumSize().x, window.minimumSize().y);
+			Entry e { mur::kTraits.tag, {}, {}, false };
+			std::set<size_t> onCard;
+			offeredBy(&card, mur::kParamDescs, onCard);
+			CHECK(onCard.size() >= 10); // the mode, Roost, three gestures on the picture, five knobs and the boxes
+			e.reached = onCard;
+			offeredBy(&window, mur::kParamDescs, e.reached);
+			CHECK(e.reached.size() > onCard.size()); // the window adds controls the card does not hold
+			e.reached.insert(static_cast<size_t>(mur::kTraits.enableControl));
+			table.push_back(std::move(e));
+		}
 	}
 
 	// THE HOSTED PLUGIN: its card lists every parameter of the plugin with a knob that works the bank control standing for it, taking one where it has none or

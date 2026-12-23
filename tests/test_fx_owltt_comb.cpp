@@ -794,13 +794,13 @@ namespace {
 float hpLog2(double hz) { return static_cast<float>(std::log2(hz)); }
 
 /// A TWO-POLE BUTTERWORTH HIGHPASS, RESTATED from the bilinear transform (the RBJ biquad), the independent check on the shared trapezoidal filter.
-std::vector<float> butterworthHighpass(const std::vector<float>& x, double hz) {
+std::vector<float> butterworthBiquad(const std::vector<float>& x, double hz, bool high) {
 	const double w0 = 2.0 * kPi * hz / kRate;
 	const double alpha = std::sin(w0) / (2.0 * 0.7071067811865476);
 	const double cw = std::cos(w0);
 	const double a0 = 1.0 + alpha;
-	const double b0 = (1.0 + cw) / 2.0 / a0;
-	const double b1 = -(1.0 + cw) / a0;
+	const double b0 = (high ? (1.0 + cw) : (1.0 - cw)) / 2.0 / a0;
+	const double b1 = (high ? -(1.0 + cw) : (1.0 - cw)) / a0;
 	const double b2 = b0;
 	const double a1 = -2.0 * cw / a0;
 	const double a2 = (1.0 - alpha) / a0;
@@ -816,6 +816,13 @@ std::vector<float> butterworthHighpass(const std::vector<float>& x, double hz) {
 	}
 	return y;
 }
+/// THE SHARED WET HIGHPASS, RESTATED: a Linkwitz-Riley 24 dB/oct crossover — two Butterworth biquads in series a side.
+std::vector<float> butterworthHighpass(const std::vector<float>& x, double hz) {
+	return butterworthBiquad(butterworthBiquad(x, hz, true), hz, true);
+}
+std::vector<float> butterworthLowpass(const std::vector<float>& x, double hz) {
+	return butterworthBiquad(butterworthBiquad(x, hz, false), hz, false);
+}
 
 std::vector<float> throughDevice(const Settings& s, const std::vector<float>& in) {
 	std::vector<float> l = in, r = in;
@@ -830,7 +837,7 @@ std::vector<float> throughDevice(const Settings& s, const std::vector<float>& in
 
 } // namespace
 
-TEST_CASE("HP Wet: with Sub Thru and the dynamics at rest the output is the input in time, in Comb, in Linear and with a lookahead; without it, the high-passed input") {
+TEST_CASE("HP Wet: with Sub Thru and the dynamics at rest the output is the crossover's whole of the input in time, in Comb, in Linear and with a lookahead; without it, the high-passed input") {
 	Noise noise { 2024u };
 	std::vector<float> in(48128);
 	for (auto& v : in) {
@@ -847,12 +854,17 @@ TEST_CASE("HP Wet: with Sub Thru and the dynamics at rest the output is the inpu
 			const Row row = rowOf(s);
 			const size_t late = kAudioOps.latencySamples(nullptr, row.data(), row.size(), kRate);
 			const std::vector<float> out = throughDevice(s, in);
+			// THE CROSSOVER'S WHOLE: its low plus its high — an allpass, flat, its phase turned round the corner (it was
+			// the input itself while Sub Thru gave back `dry - highpass(dry)`, which let the dry's top in with the sub).
+			const double hz = std::exp2(static_cast<double>(hpLog2(800.0)));
+			const std::vector<float> lo = butterworthLowpass(in, hz);
+			const std::vector<float> hi = butterworthHighpass(in, hz);
 			double worst = 0.0;
 			for (size_t i = late; i < in.size(); ++i) {
-				worst = std::max(worst, std::fabs(static_cast<double>(out[i]) - in[i - late]));
+				worst = std::max(worst, std::fabs(static_cast<double>(out[i]) - (lo[i - late] + hi[i - late])));
 			}
-			MESSAGE("mode " << mode << " lookahead " << lookahead << ": delay " << late << ", worst |out - delayed in| " << worst);
-			CHECK(worst < 2e-5);
+			MESSAGE("mode " << mode << " lookahead " << lookahead << ": delay " << late << ", worst |out - delayed whole| " << worst);
+			CHECK(worst < 1e-4);
 			CHECK(late == (mode == 11 ? 1152u : 0u) + (lookahead == 5u ? 240u : 0u));
 		}
 	}
@@ -874,6 +886,69 @@ TEST_CASE("HP Wet: with Sub Thru and the dynamics at rest the output is the inpu
 		diff = std::max(diff, std::fabs(static_cast<double>(out[i]) - in[i]));
 	}
 	CHECK(diff > 0.05);
+}
+
+TEST_CASE("HP Wet at a partial Blend is flat at rest in every LR mode, Sub Thru on: the sub and the dry pass both crossovers' allpasses") {
+	// AT REST the bands sum to the LR crossover's allpass of what they hear (the high-passed input); the returned sub
+	// passes the same allpass, and the Blend's dry is the HP Wet crossover's whole through it — so wet and dry are one
+	// signal and a 50% Blend is flat. Before, the sub was added raw and the dry never saw HP Wet: measured on the model,
+	// -9 dB at 394 Hz (HP Wet 400 Hz, low corner 200 Hz).
+	for (const long mode : { 5L, 6L, 7L, 8L, 14L }) {
+		for (const double hz : { 120.0, 200.0, 394.0, 700.0, 2000.0 }) {
+			CAPTURE(mode);
+			CAPTURE(hz);
+			Settings s = combAtRest(200.0, 400.0, mode);
+			s.blend = 0.5f;
+			s.hpWet = hpLog2(400.0);
+			s.subThru = true;
+			std::vector<float> in(48000);
+			for (size_t i = 0; i < in.size(); ++i) {
+				in[i] = static_cast<float>(0.3 * std::sin(2.0 * kPi * hz * static_cast<double>(i) / kRate));
+			}
+			const std::vector<float> out = throughDevice(s, in);
+			double re = 0.0;
+			double im = 0.0;
+			double win = 0.0;
+			for (size_t i = 24000; i < out.size(); ++i) {
+				const double w = 0.5 - 0.5 * std::cos(2.0 * kPi * static_cast<double>(i - 24000) / 24000.0);
+				re += w * out[i] * std::cos(2.0 * kPi * hz * static_cast<double>(i) / kRate);
+				im += w * out[i] * std::sin(2.0 * kPi * hz * static_cast<double>(i) / kRate);
+				win += w;
+			}
+			const double level = 2.0 * std::hypot(re, im) / win;
+			CHECK(std::fabs(20.0 * std::log10(level / 0.3)) < (mode == 5L || mode == 7L ? 1.0 : 0.1)); // the Fasts ripple
+		}
+	}
+}
+
+TEST_CASE("HP Wet is after the effect: the master clip hears the bass it then takes out") {
+	// A LOUD 60 Hz AND A QUIET 3 kHz, the bands at rest and the master clip on, HP Wet at 400 Hz, Sub Thru off. HP Wet runs
+	// after the effect (`fx/wet_highpass.h`, every device's), so the clip saw the bass: its peaks squeeze the 3 kHz,
+	// which comes out with sidebands 120 Hz either side — where a highpass in front of the split left the 3 kHz clean.
+	Settings s = combAtRest(220.0, 440.0);
+	s.softClip = true;
+	s.hpWet = hpLog2(400.0);
+	s.subThru = false;
+	std::vector<float> in(48000);
+	for (size_t i = 0; i < in.size(); ++i) {
+		const double t = static_cast<double>(i) / kRate;
+		in[i] = static_cast<float>(1.4 * std::sin(2.0 * kPi * 60.0 * t) + 0.05 * std::sin(2.0 * kPi * 3000.0 * t));
+	}
+	const std::vector<float> out = throughDevice(s, in);
+	const auto amp = [&](double hz) {
+		double re = 0.0;
+		double im = 0.0;
+		double win = 0.0;
+		for (size_t i = 24000; i < out.size(); ++i) {
+			const double w = 0.5 - 0.5 * std::cos(2.0 * kPi * static_cast<double>(i - 24000) / 24000.0);
+			re += w * out[i] * std::cos(2.0 * kPi * hz * static_cast<double>(i) / kRate);
+			im += w * out[i] * std::sin(2.0 * kPi * hz * static_cast<double>(i) / kRate);
+			win += w;
+		}
+		return 2.0 * std::hypot(re, im) / win;
+	};
+	CHECK(amp(60.0) < 0.01);                   // the bass itself is gone from the output
+	CHECK(amp(3120.0) > 0.02 * amp(3000.0));   // and it left its mark on the top, through the clip
 }
 
 TEST_CASE("HP Wet: the low end does not drive the detectors, and Sub Thru gives it back uncompressed") {

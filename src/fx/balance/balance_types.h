@@ -43,8 +43,9 @@
 // **THEN THE PAN** (`panGains`): a balance control after the correction, equal power, `gL = sqrt(2) cos(pi (1 + p) / 4)`, `gR = sqrt(2) sin(pi (1 + p) / 4)`,
 // so gL^2 + gR^2 = 2 at every position and p = 0 is exactly 1, 1 (no change). It places the corrected whole, lows included.
 //
-// **SIGNAL ORDER**: HP Wet / Sub Thru first (the lows bypass everything: no detector hears them), then the comb split, then each band's detector
-// and gains, then the sum, then the lows added back, then the Pan.
+// **SIGNAL ORDER**: the comb split of the whole input, then each band's detector (hearing the band high-passed while HP Wet runs, so no detector
+// measures the lows) and gains, then the sum, then HP Wet on it and the dry's crossover low added back (Sub Thru), then the Pan — HP Wet after
+// the effect, as in every device that has it (`fx/wet_highpass.h`).
 //
 // **RESONANCE IS NOT OFFERED.** A feedback comb rings: it puts the band's energy where the input is not, and a corrector that colours the band it measures
 // is no longer measuring what it corrects. The split here is the feedforward comb (and Comb Sharp, which is feedforward too), so the tail is finite and
@@ -303,8 +304,9 @@ inline constexpr device::ParamDesc kParamDescs[] = {
                 "Centre is untouched, at any Strength"},
     {.key = "balance_hp_wet", .name = "Balance HP Wet", .min = fx::kWetHighpassLog2Min, .max = fx::kWetHighpassLog2Max, .def = fx::kWetHighpassLog2Min,
      .stepped = false, .unit = device::Unit::LogHertz, .names = {}, .modulatable = true, .offsetsMayLeaveRange = false,
-     .tooltip = "A highpass in front of the comb split and the detectors: what sits below it is never measured and never corrected. "
-                "With Sub Thru on, it passes untouched; with it off, it is taken out. At the bottom there is no filter",
+     .tooltip = "Takes the low end out of the output, after the correction — and the detectors never measure it, so what sits below "
+                "it is never corrected. With Sub Thru on, the dry's own low end passes untouched; with it off, it is taken out. At the "
+                "bottom there is no filter",
      .shortName = "HP Wet"},
     {.key = "balance_sub_thru", .name = "Balance Sub Thru", .min = 0.0, .max = 1.0, .def = 0.0, .stepped = true, .unit = device::Unit::Choice,
      .names = kOffOnNames, .modulatable = false,

@@ -19,7 +19,13 @@ fi
 if [ -n "${FEATHERS_TOOLCHAIN_DIR:-}" ]; then
 	export PATH="$FEATHERS_TOOLCHAIN_DIR/cmake/bin:$FEATHERS_TOOLCHAIN_DIR/ninja-build/bin:$PATH"
 fi
-export CC=gcc-14 CXX=g++-14
+# THE COMPILER NAME, per host. The Ubuntu dev container names g++-14 from a PPA (its Dockerfile installs the
+# same). On macOS homebrew's gcc CANNOT parse the Apple SDK headers -- Swift-interop blocks (`^`) in
+# CoreServices/Foundation that the VST3 SDK and the Objective-C++ files pull in -- so this host builds with
+# the system Apple clang instead, which is what CI's macos leg uses too (it sets no CC/CXX at all).
+if [ "$(uname -s)" != "Darwin" ] && command -v g++-14 >/dev/null 2>&1; then
+	export CC=gcc-14 CXX=g++-14
+fi
 # THE RUST TOOLCHAIN for the optional example guest (cmake/ExampleGuest.cmake, -DFEATHERS_EXAMPLE_GUEST=ON). It lives under
 # ~/.local, which the dev container mounts from the host, so it survives a container recreate; nothing is set when it is absent.
 if [ -x "$HOME/.local/cargo/bin/cargo" ]; then

@@ -3345,7 +3345,11 @@ void checkHonesty(const HonestySweep& sweep, int examinedFloor, int arrangements
 /// sharded (MEASURED 2026-10-18 at load ~28: Drawn 185 s, Resonate 182 s, SKLITTER 110 s, the other twenty ~140 s
 /// together, in one case that was 485 s of the suite's 505). By NAME, and each named part REQUIREs that it found its
 /// device, so a rename goes red instead of quietly moving the device into the catch-all.
-constexpr std::string_view kHonestySweptAlone[] = { "Drawn", "Resonate", "SKLITTER" };
+///
+/// AND THE THREE SLOWEST OF THE REST, for the same reason: the Rack (twenty controls this fixture cannot hear, each
+/// rendered against every arrangement of a device that is slow to build), the Delay and the Eroder were over half of the
+/// catch-all's time between them. Alone, no part of the sweep is long enough to press a shard's time limit on a slow runner.
+constexpr std::string_view kHonestySweptAlone[] = { "Drawn", "Resonate", "SKLITTER", "Rack", "Delay", "Eroder" };
 
 HonestySweep honestySweepOf(std::string_view name) {
 	HonestySweep sweep = honestySweep([name](const device::Descriptor& d) { return deviceName(d) == name; });
@@ -3368,6 +3372,18 @@ TEST_CASE("Resonate: every declared control changes the sound in SOME arrangemen
 
 TEST_CASE("SKLITTER: every declared control changes the sound in SOME arrangement") {
 	checkHonesty(honestySweepOf("SKLITTER"), 30, 175);
+}
+
+TEST_CASE("Rack: every declared control changes the sound in SOME arrangement") {
+	checkHonesty(honestySweepOf("Rack"), 28, 195); // 29 examined over 201 arrangements
+}
+
+TEST_CASE("Delay: every declared control changes the sound in SOME arrangement") {
+	checkHonesty(honestySweepOf("Delay"), 29, 165); // 30 over 169
+}
+
+TEST_CASE("Eroder: every declared control changes the sound in SOME arrangement") {
+	checkHonesty(honestySweepOf("Eroder"), 75, 400); // 78 over 412
 }
 
 TEST_CASE("EVERY declared control of EVERY other device changes the sound in SOME arrangement") {

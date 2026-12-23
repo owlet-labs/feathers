@@ -152,14 +152,20 @@ TEST_CASE("pattern window: a trait pill marks the terrain's own value for the fo
 	u.set(pt::at(0, Field::Mode), static_cast<double>(gn::Mode::TbGlide));
 	// (TB reads Repeat, Accent, Glide; Chords reads Repeat, Answer, Accent.)
 	CHECK_FALSE(pill(gn::Pin::Answer).isVisible());
-	// From the group's heading: the phrase row above may wrap differently.
-	const auto under = [&](gn::Pin p) { return pill(p).y() - u.win->headingBoundsForTest()[2].y(); };
-	const float accentTb = under(gn::Pin::Accent);
-	const float glideTb = under(gn::Pin::Glide);
+	const auto follows = [&](gn::Pin below, gn::Pin above) { return pill(below).y() - pill(above).bottom() == 4.0f; };
+	CHECK(follows(gn::Pin::Accent, gn::Pin::Repeat));
+	CHECK(follows(gn::Pin::Glide, gn::Pin::Accent));
+	// EVERY TRAIT'S NAME HAS ITS OWN BAND, so the terrain's mark cannot run through it.
+	for (const auto& p : u.win->pills()) {
+		if (p->isVisible()) {
+			CHECK(p->captionBand() >= 14.0f);
+			CHECK(p->height() - p->captionBand() >= 10.0f);
+		}
+	}
 	u.set(pt::at(0, Field::Mode), static_cast<double>(gn::Mode::Chords));
 	CHECK_FALSE(pill(gn::Pin::Glide).isVisible());
-	CHECK(under(gn::Pin::Answer) == accentTb);
-	CHECK(under(gn::Pin::Accent) == glideTb);
+	CHECK(follows(gn::Pin::Answer, gn::Pin::Repeat));
+	CHECK(follows(gn::Pin::Accent, gn::Pin::Answer));
 }
 
 TEST_CASE("pattern window: More and Outputs start folded and open over the lane, one at a time, and the Outputs button marks a routed source and an armed one") {

@@ -133,11 +133,23 @@ public:
 	/// Where a normalised amount is drawn: itself on a plain pill, the bent result on a trait.
 	[[nodiscard]] float shownAt(double normalized) const;
 
+	/// **THE NAME ON ITS OWN BAND, THE FADER UNDER IT**: the fill, the terrain's mark and the bend are drawn in a track below the
+	/// caption, so none of them can run through a letter. Off (the default): the caption lies on the fader, as on every card.
+	void setStacked(bool stacked) {
+		if (stacked != stacked_) {
+			stacked_ = stacked;
+			redraw();
+		}
+	}
+	/// The height of the caption's own band: where the track starts. 0 unless stacked.
+	[[nodiscard]] float captionBand() const;
+
 	/// The amount drags in whole units (Shift keeps the fine, unrounded gearing): a Tune pill's semitones.
 	void setWholeSteps(bool whole) noexcept { wholeSteps_ = whole; }
 
 private:
 	bool wholeSteps_ = false;
+	bool stacked_ = false;
 	std::optional<float> terrain_;
 	enum class Target { None, Amount, Power };
 

@@ -409,6 +409,7 @@ public:
 	[[nodiscard]] std::vector<size_t> addressedParamsForTest() const;
 	/// The card's Wobble box and the Humanize cell beside it (by design).
 	[[nodiscard]] ValueBox& wobbleForTest() const { return *wobble_; }
+	[[nodiscard]] ValueBox& wobbleAmountForTest() const { return *wobbleAmount_; }
 	[[nodiscard]] ModeValueCell& humanizeForTest() const { return *humanize_; }
 	[[nodiscard]] const PatternLane& lane() const { return *lane_; }
 	[[nodiscard]] const PatternTabs& tabs() const { return *tabs_; }
@@ -458,7 +459,9 @@ private:
 	/// **WOBBLE ON THE CARD** (by design): a small box at Humanize's right, the window's Wobble too (the window is a
 	/// superset). Like Humanize it is the window's alone in a horizontal chain's unit.
 	std::unique_ptr<ValueBox> wobble_;
+	std::unique_ptr<ValueBox> wobbleAmount_; ///< under it; grey while Wobble is 0
 	static constexpr float kWobbleWidth = 50.0f;
+	static constexpr float kWobbleStackGap = 2.0f;
 	std::unique_ptr<SwitchChip> latch_;
 	/// PLAY MODE AS A CHIP (two states, so next and which are the same thing): lit, Cycle.
 	std::unique_ptr<SwitchChip> cycle_;

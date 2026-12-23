@@ -1100,9 +1100,22 @@ TEST_CASE("Wobble on the card (by design): a small box at Humanize's right on Pa
 		CHECK(wobble.bounds().x() >= cell.right()); // at its right, never on it
 		CHECK_FALSE(overlaps(wobble.bounds(), cell));
 		CHECK(wobble.width() >= 40.0f);
+		// ITS AMOUNT STACKED UNDER IT, grey while Wobble is 0.
+		ui::ValueBox& amount = card->wobbleAmountForTest();
+		CHECK(std::string(amount.control().desc().key) == "wobble_amount");
+		CHECK(amount.isVisible());
+		CHECK(inCard(*card, amount));
+		CHECK(amount.y() >= wobble.bottom());
+		CHECK(amount.x() == wobble.x());
+		CHECK(amount.bottom() <= card->humanizeForTest().bottom() + 0.5f);
+		(void)card->updateContent();
+		CHECK_FALSE(amount.enabled());
 		wobble.control().setValue(0.25);
 		CHECK(f.deviceHost.fieldAt(card->device(), pt::at(pt::Global::Wobble)) == doctest::Approx(0.25f));
+		(void)card->updateContent();
+		CHECK(amount.enabled());
 		checkFitsChainUnit(*card);
+		CHECK_FALSE(amount.isVisible());
 		CHECK_FALSE(wobble.isVisible()); // the unit leaves it to the window, as it does Humanize
 	}
 	SUBCASE("the classic Arp") {

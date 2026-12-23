@@ -732,7 +732,7 @@ TEST_CASE("every control a DEVICE declares has something on one of its surfaces 
 		Entry e { pt::kTraits.tag, {}, {}, false };
 		const std::vector<size_t> addressed = patCard->addressedParamsForTest();
 		std::set<size_t> card(addressed.begin(), addressed.end());
-		CHECK(card.size() == 4 * 8 + 8); // each tab: E, S, Mode, Scale, Rate, Length, and Cycle's Next and Repeats; Keys, Humanize, Amount, Free Phase, Wobble (by design), Latch, the selector and Play Mode
+		CHECK(card.size() == 4 * 8 + 9); // each tab: E, S, Mode, Scale, Rate, Length, and Cycle's Next and Repeats; Keys, Humanize, Amount, Free Phase, Wobble and its amount, Latch, the selector and Play Mode
 		e.reached.insert(card.begin(), card.end());
 		e.reached.insert(static_cast<size_t>(pt::kTraits.enableControl));
 		ui::WidgetRegistry patRegistry;

@@ -408,7 +408,6 @@ public:
 	static constexpr float kClusterWidth = 320.0f;
 	static constexpr float kPadHeight = 236.0f;
 	static constexpr float kColumnGap = 12.0f;
-	static constexpr float kTraitPillHeight = 30.0f;
 	static constexpr float kPillGap = 4.0f;
 	static constexpr float kLaneHeight = 100.0f; ///< the least; the lane takes a taller window's slack
 	static constexpr float kGrooveHead = 12.0f;

@@ -1154,6 +1154,7 @@ PatternExpanded::PatternExpanded(backplane::DeviceHost& host, WidgetRegistry& re
 	};
 	const auto ownPill = [&](pt::Global g, const char* caption) {
 		auto pill = std::make_unique<FaderPill>(control(pt::at(g)), caption);
+		pill->setStacked(true);
 		visage::Frame* f = pill.get();
 		addChild(f);
 		globalWidgets_.push_back(std::move(pill));
@@ -1319,7 +1320,9 @@ void PatternExpanded::buildPatternWidgets() {
 			height = ValueBox::kCompactHeight;
 		}
 		else {
-			widget = std::make_unique<FaderPill>(control(i), caption);
+			auto pill = std::make_unique<FaderPill>(control(i), caption);
+			pill->setStacked(true);
+			widget = std::move(pill);
 		}
 		phrase_.push_back({ i, widget.get(), width, height });
 		addChild(widget.get());
@@ -1364,6 +1367,7 @@ void PatternExpanded::buildPills() {
 		                                                      pt::pinAt(focus_, static_cast<gn::Pin>(i)), mod_, history_));
 		pinSwitches_.push_back(std::make_unique<PinSwitch>(host_, device_, focus_, i));
 		pills_.push_back(std::make_unique<FaderPill>(*pinAmounts_.back(), *pinSwitches_.back(), gn::kPinNames[i]));
+		pills_.back()->setStacked(true);
 		addChild(pills_.back().get());
 	}
 }
@@ -1556,6 +1560,14 @@ void PatternExpanded::layOut() {
 	} };
 	const float rightX = x0 + kClusterWidth + kColumnGap;
 	const float groupW = std::max(0.0f, (x0 + iw - rightX - 2.0f * kColumnGap * 0.5f) / static_cast<float>(kTraitGroups));
+	// THE TALLEST GROUP REACHES THE CLUSTER'S FOOT, and every pill is as tall as its pills: no hole under them.
+	size_t tallest = 1;
+	for (const auto& group : kGroups) {
+		tallest = std::max(tallest, static_cast<size_t>(std::count_if(group.begin(), group.end(), [mode](P pin) {
+			                return pin != P::kCount && gn::pinRead(mode, pin);
+		                })));
+	}
+	const float pillH = std::floor((clusterH - TerrainCluster::kHeaderHeight - static_cast<float>(tallest - 1) * kPillGap) / static_cast<float>(tallest));
 	for (size_t g = 0; g < kTraitGroups && pills_.size() == gn::kPinCount; ++g) { // (not yet built, mid-construction)
 		const float gx = rightX + static_cast<float>(g) * (groupW + kColumnGap * 0.5f);
 		groupHeads_[g] = { gx, terrainY + 1.0f, groupW, kSectionHeadingHeight };
@@ -1568,8 +1580,8 @@ void PatternExpanded::layOut() {
 			const bool read = gn::pinRead(mode, pin);
 			pill.setVisible(read);
 			if (read) {
-				pill.setBounds(gx, py, groupW, kTraitPillHeight);
-				py += kTraitPillHeight + kPillGap;
+				pill.setBounds(gx, py, groupW, pillH);
+				py += pillH + kPillGap;
 			}
 		}
 	}

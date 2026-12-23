@@ -1498,6 +1498,9 @@ PatternCard::PatternCard(backplane::DeviceHost& host, WidgetRegistry&, DeviceIns
 	addChild(humanize_.get());
 	wobble_ = std::make_unique<ValueBox>(control(pt::at(Global::Wobble)), "Wobble");
 	addChild(wobble_.get());
+	wobbleAmount_ = std::make_unique<ValueBox>(control(pt::at(Global::WobbleAmount)), "Amount");
+	addChild(wobbleAmount_.get());
+	wobbleAmount_->setDisabledReason("Nothing to scale while Wobble is 0");
 	latch_ = makeModulatedChip(control(pt::at(Global::Latch)), "Latch");
 	addChild(latch_.get());
 	cycle_ = makeModulatedChip(control(pt::at(Global::PlayMode)), "Cycle");
@@ -1600,6 +1603,7 @@ std::vector<size_t> PatternCard::addressedParamsForTest() const {
 		out.push_back(j);
 	}
 	add(&wobble_->control());
+	add(&wobbleAmount_->control());
 	add(&latch_->control());
 	for (const Knob* knob : knobs()) {
 		add(knob->control());
@@ -1675,6 +1679,7 @@ void PatternCard::layoutControls() {
 		cycle_->setVisible(open);
 		humanize_->setVisible(false);
 		wobble_->setVisible(false); // Humanize's neighbour: the window's, as Humanize is in the unit
+		wobbleAmount_->setVisible(false);
 		y += controlsHeight() + kGap;
 	}
 	else {
@@ -1698,8 +1703,11 @@ void PatternCard::layoutControls() {
 		const float wobbleW = std::min(kWobbleWidth, std::max(0.0f, cellW * 0.4f));
 		humanize_->setBounds(cellX, y, std::max(0.0f, cellW - wobbleW - kRowGap), controlsHeight());
 		humanize_->setVisible(open);
-		wobble_->setBounds(cellX + cellW - wobbleW, y + 0.5f * (controlsHeight() - ValueBox::kHeight), wobbleW, ValueBox::kHeight);
+		const float wobbleY = y + 0.5f * (controlsHeight() - 2.0f * ValueBox::kHeight - kWobbleStackGap);
+		wobble_->setBounds(cellX + cellW - wobbleW, wobbleY, wobbleW, ValueBox::kHeight);
 		wobble_->setVisible(open);
+		wobbleAmount_->setBounds(cellX + cellW - wobbleW, wobbleY + ValueBox::kHeight + kWobbleStackGap, wobbleW, ValueBox::kHeight);
+		wobbleAmount_->setVisible(open);
 		(void)humanize_->refresh();
 		y += controlsHeight() + kGap;
 	}
@@ -1805,6 +1813,9 @@ bool PatternCard::updateContent() {
 		row[i] = i < present ? host_.modulatedFieldAt(device_, i) : static_cast<float>(pt::kParamDescs[i].def);
 	}
 	const pt::Settings now = pt::settingsOf(row.data(), row.size());
+	// WOBBLE'S AMOUNT IS GREY WHILE WOBBLE IS 0: there is nothing to scale.
+	const size_t wobble = pt::at(Global::Wobble);
+	wobbleAmount_->setEnabled(host_.fieldAt(device_, wobble) != 0.0f || row[wobble] != 0.0f);
 	showTabOutputs(); // a Mode change moves which lanes the card shows
 	if (now.playMode == pt::PlayMode::Cycle) {
 		// ON CYCLE THE ROW DOES NOT SAY WHICH PLAYS — the song position does: the device's playhead (none while idle).

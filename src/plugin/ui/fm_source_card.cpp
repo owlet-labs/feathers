@@ -725,8 +725,17 @@ bool FmSourceCard::updateContent() {
 	if (kindNow() == kSampleKind && load_ != nullptr) {
 		const std::string before = sampleLine_;
 		tellSample();
-		if (sampleLine_ != before && samplePicture_ != nullptr) {
-			samplePicture_->redraw(); // a new file, or none: a new picture
+		// BOTH PICTURES, whenever what they draw moved (the Sampler card's shape): a new sample (its serial, 0 with none), a new word about it, or a control they show.
+		if (const DrawnSample now = drawnSampleNow(); now != drawnSample_) {
+			drawnSample_ = now;
+			if (samplePicture_ != nullptr) {
+				samplePicture_->redraw();
+				++samplePictureTold_;
+			}
+			if (sampleStrip_ != nullptr) {
+				sampleStrip_->redraw();
+				++sampleStripTold_;
+			}
 		}
 		changed = changed || sampleLine_ != before;
 	}
@@ -753,6 +762,23 @@ bool FmSourceCard::updateContent() {
 		redraw();
 	}
 	return changed;
+}
+
+FmSourceCard::DrawnSample FmSourceCard::drawnSampleNow() const {
+	DrawnSample out;
+	out.line = sampleLine_;
+	if (const void* storage = tableStorage(); storage != nullptr) {
+		uint64_t serial = 0;
+		(void)fsrc::adoptedSample(storage, &serial);
+		out.serial = serial;
+	}
+	out.loop = control(fsrc::Param::SampleLoop).value();
+	out.start = control(fsrc::Param::SampleStart).value();
+	out.end = control(fsrc::Param::SampleEnd).value();
+	out.loopStart = control(fsrc::Param::SampleLoopStart).value();
+	out.loopEnd = control(fsrc::Param::SampleLoopEnd).value();
+	out.crossfade = control(fsrc::Param::SampleCrossfade).value();
+	return out;
 }
 
 void FmSourceCard::tellTable() {

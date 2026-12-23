@@ -3451,6 +3451,117 @@ TEST_CASE("fm card: a FOLDED Sample oscillator's mini wave takes a dropped sampl
 	CHECK(dropTargetAt(*card, onLine, { "/tmp/notes.txt" }) == nullptr);
 }
 
+namespace {
+
+/// A SAMPLE OSCILLATOR'S CARD with a file loaded and adopted (the drain's own step), and the two pictures' repaint counts to compare against.
+struct SamplePictureRig {
+	FmFixture f;
+	feathers::ui::FmSourceCard* card = nullptr;
+	void* storage = nullptr;
+	SamplePictureRig() {
+		f.kind(0, static_cast<int>(fs::Kind::Sample) + 1);
+		f.head.lane(0)->drain();
+		f.stage.update();
+		card = f.card(0);
+		storage = f.head.lane(0)->containerSurfaceOf(f.head.source(0));
+		REQUIRE(storage != nullptr);
+	}
+	/// Load `path` and settle: the audio thread's adoption, then the card's beat. Returns whether the slot took it.
+	bool load(const std::string& path) {
+		const bool taken = card->loadSampleFile(path);
+		fs::adoptSample(storage);
+		(void)card->updateContent();
+		return taken;
+	}
+	static std::string fileIn(const std::string& dirName, const std::string& name, double turns) {
+		const std::string dir = std::filesystem::temp_directory_path().string() + "/" + dirName;
+		std::filesystem::create_directories(dir);
+		std::vector<float> samples(4800);
+		for (size_t i = 0; i < samples.size(); ++i) {
+			samples[i] = static_cast<float>(0.5 * std::sin(2.0 * kPi * turns * static_cast<double>(i) / static_cast<double>(samples.size())));
+		}
+		writeWav(dir + "/" + name, samples);
+		return dir + "/" + name;
+	}
+};
+
+} // namespace
+
+TEST_CASE("fm card: a sample swapped for another file of the SAME name leaves the line as it was and still repaints the mini wave and the strip; a swap to a different name repaints both too; nothing moved repaints nothing") {
+	SamplePictureRig r;
+	const std::string a = SamplePictureRig::fileIn("fm_redraw_a", "same.wav", 3.0);
+	const std::string b = SamplePictureRig::fileIn("fm_redraw_b", "same.wav", 11.0);
+	const std::string c = SamplePictureRig::fileIn("fm_redraw_c", "other.wav", 5.0);
+	REQUIRE(r.load(a));
+	const std::string line = r.card->sampleLineForTest();
+	const uint64_t serialA = r.card->drawnSampleSerialForTest();
+	REQUIRE(serialA != 0);
+	// NOTHING MOVED: a beat repaints nothing.
+	size_t strip = r.card->sampleStripToldForTest();
+	size_t mini = r.card->samplePictureToldForTest();
+	(void)r.card->updateContent();
+	CHECK(r.card->sampleStripToldForTest() == strip);
+	CHECK(r.card->samplePictureToldForTest() == mini);
+	// THE SAME NAME FROM ANOTHER FOLDER: the line is the same words, the serial is not, and both pictures are told.
+	REQUIRE(r.load(b));
+	CHECK(r.card->sampleLineForTest() == line);
+	CHECK(r.card->drawnSampleSerialForTest() != serialA);
+	CHECK(r.card->sampleStripToldForTest() == strip + 1);
+	CHECK(r.card->samplePictureToldForTest() == mini + 1);
+	// A DIFFERENT NAME: the line changes, and the strip is told too (it was only the mini wave before).
+	strip = r.card->sampleStripToldForTest();
+	mini = r.card->samplePictureToldForTest();
+	REQUIRE(r.load(c));
+	CHECK(r.card->sampleLineForTest() != line);
+	CHECK(r.card->sampleStripToldForTest() == strip + 1);
+	CHECK(r.card->samplePictureToldForTest() == mini + 1);
+	// CLEARED: serial 0, and both are told.
+	strip = r.card->sampleStripToldForTest();
+	fs::clearSample(r.storage);
+	fs::adoptSample(r.storage);
+	(void)r.card->updateContent();
+	CHECK(r.card->drawnSampleSerialForTest() == 0);
+	CHECK(r.card->sampleStripToldForTest() == strip + 1);
+}
+
+TEST_CASE("fm card: a FOLDED Sample oscillator's mini wave repaints when the sample is swapped for another file of the same name") {
+	SamplePictureRig r;
+	const std::string a = SamplePictureRig::fileIn("fm_redraw_fold_a", "same.wav", 3.0);
+	const std::string b = SamplePictureRig::fileIn("fm_redraw_fold_b", "same.wav", 11.0);
+	REQUIRE(r.load(a));
+	r.card->setFolded(true);
+	r.card->setBounds(r.card->x(), r.card->y(), 300.0f, r.card->laneHeightAt(300.0f));
+	REQUIRE(r.card->samplePictureForTest()->isVisible());
+	const std::string line = r.card->sampleLineForTest();
+	const size_t mini = r.card->samplePictureToldForTest();
+	REQUIRE(r.load(b));
+	CHECK(r.card->sampleLineForTest() == line);
+	CHECK(r.card->samplePictureToldForTest() == mini + 1);
+}
+
+TEST_CASE("fm card: Loop is an index (0 Off, 1 Forward, 2 Ping-pong): the strip shows the loop's markers for 1 and 2 and not for 0, and is told at each change") {
+	SamplePictureRig r;
+	const std::string a = SamplePictureRig::fileIn("fm_redraw_loop", "loop.wav", 3.0);
+	REQUIRE(r.load(a));
+	const auto setLoop = [&](double v) {
+		r.f.head.setSource(0, fs::Param::SampleLoop, v);
+		(void)r.card->updateContent();
+	};
+	setLoop(0.0);
+	CHECK_FALSE(r.card->sampleStripForTest()->loopShownForTest());
+	size_t strip = r.card->sampleStripToldForTest();
+	for (const double loop : { 1.0, 2.0 }) {
+		setLoop(loop);
+		CHECK(r.f.head.lane(0)->fieldAt(r.f.head.source(0), static_cast<size_t>(fs::Param::SampleLoop)) == loop); // the field is the index, not a share
+		CHECK(r.card->sampleStripForTest()->loopShownForTest());
+		CHECK(r.card->sampleStripToldForTest() == strip + 1);
+		strip = r.card->sampleStripToldForTest();
+	}
+	setLoop(0.0);
+	CHECK_FALSE(r.card->sampleStripForTest()->loopShownForTest());
+	CHECK(r.card->sampleStripToldForTest() == strip + 1);
+}
+
 TEST_CASE("fm card: a file dropped on a Sample oscillator's line loads by the Sampler's rule, a refused drop and each dialog-road failure leave the line with what was handed over, and a good load clears it") {
 	FmFixture f;
 	f.kind(0, static_cast<int>(fs::Kind::Sample) + 1);

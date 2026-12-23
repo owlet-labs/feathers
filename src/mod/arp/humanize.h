@@ -112,6 +112,8 @@ struct Feel {
 	/// **WOBBLE** (zone 2, backlog QA; terrain-arp design §12-ter): a second unbounded position, read by EVERY feel, that
 	/// walks orthogonal phi fields — timing, velocity, length. 0 changes nothing.
 	double wobble = 0.0;
+	/// **HOW MUCH OF WOBBLE**, 0..1: scales its push, level and clip toward none, and how often its extras fire. 1 is all of it.
+	double wobbleAmount = 1.0;
 	friend bool operator==(const Feel&, const Feel&) = default;
 };
 
@@ -165,8 +167,9 @@ inline constexpr double kRunRamp = 4.0;
 /// SLOT g'S PLACE IN ITS BAR, and the bar's steps, for a step `stepBeats` long (0: Hz, a bar read as sixteen steps).
 [[nodiscard]] int32_t gridOf(double stepBeats) noexcept;
 [[nodiscard]] int32_t stepInBar(int64_t g, int32_t grid) noexcept;
-/// **DOES EXTRA `f` FIRE AT STEP `j`** — its fixed-duty triangle over the half. Never at phase 0.
-[[nodiscard]] bool fires(Field f, int32_t j, double phase) noexcept;
+/// **DOES EXTRA `f` FIRE AT STEP `j`** — its fixed-duty triangle over the half at `amount` 1, over `1 - amount / 2` in general, so
+/// the share of the walk it fires on is proportional to the amount, and a smaller amount fires on a subset. Never at phase 0.
+[[nodiscard]] bool fires(Field f, int32_t j, double phase, double amount = 1.0) noexcept;
 /// The extra's triangle at step `j` (0..1), its duty `kExtraDuty[f]`.
 [[nodiscard]] double extraWave(Field f, int32_t j, double phase) noexcept;
 } // namespace wobble

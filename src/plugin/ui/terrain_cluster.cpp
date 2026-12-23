@@ -64,6 +64,26 @@ TerrainCluster::TerrainCluster(Parts parts) : parts_(std::move(parts)) {
 	setIgnoresMouseEvents(true, true); // the ground between the controls is nobody's: only they take a hand
 	addChild(&undo_);
 	addChild(&redo_);
+	adopt();
+}
+
+void TerrainCluster::rebind(Parts parts) {
+	std::vector<visage::Frame*> old { parts_.pad, parts_.rotate };
+	old.insert(old.end(), parts_.place.begin(), parts_.place.end());
+	for (const RowPart& p : parts_.verbs) {
+		old.push_back(p.frame);
+	}
+	for (visage::Frame* f : old) {
+		if (f != nullptr && f->parent() == this) {
+			removeChild(f);
+		}
+	}
+	parts_ = std::move(parts);
+	adopt();
+	resized();
+}
+
+void TerrainCluster::adopt() {
 	if (parts_.pad != nullptr) {
 		addChild(parts_.pad);
 	}
@@ -85,7 +105,7 @@ void TerrainCluster::resized() {
 	undo_.setBounds(width() - 2.0f * kButtonW - kGap, 0.0f, kButtonW, kButtonH);
 	float y = kHeaderHeight;
 	if (parts_.pad != nullptr) {
-		parts_.pad->setBounds(0.0f, y, width(), kPadHeight);
+		parts_.pad->setBounds(0.0f, y, width(), parts_.padHeight);
 	}
 	if (parts_.rotate != nullptr) {
 		parts_.rotate->setBounds(width() - kRotateWidth - kInset, y + kInset, kRotateWidth, parts_.rotateHeight);
@@ -93,7 +113,7 @@ void TerrainCluster::resized() {
 			onInset({ width() - kRotateWidth - kInset, kInset, kRotateWidth, parts_.rotateHeight });
 		}
 	}
-	y += kPadHeight + kGap;
+	y += parts_.padHeight + kGap;
 	const float boxW = (width() - 2.0f * kGap) / 3.0f;
 	for (size_t i = 0; i < parts_.place.size(); ++i) {
 		if (parts_.place[i] != nullptr) {

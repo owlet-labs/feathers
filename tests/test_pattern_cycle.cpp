@@ -774,7 +774,7 @@ TEST_CASE("cycle: Play Mode, Repeats and Next survive a save into a FRESH instan
 	CHECK(std::string(pat::kParamDescs[pat::at(pat::Global::PlayMode)].key) == "play_mode");
 	CHECK(std::string(pat::kParamDescs[pat::at(2, pat::Field::Repeats)].key) == "p3.repeats");
 	CHECK(std::string(pat::kParamDescs[pat::at(3, pat::Field::Next)].key) == "p4.next");
-	CHECK(pat::kParamCount == 292); // 242 with Cycle, + Transpose (device + tabs), + each tab's Span, Fill, Start, End, Fill Trigger, + Modulation's four, + Free Phase, + the note range's two
+	CHECK(pat::kParamCount == 293); // 242 with Cycle, + Transpose (device + tabs), + each tab's Span, Fill, Start, End, Fill Trigger, + Modulation's four, + Free Phase, + the note range's two, + Wobble's amount
 }
 
 TEST_CASE("cycle text: Play Mode and Next print their names and parse back; Repeats reads '3×' and parses '3', '3x', '3×'") {

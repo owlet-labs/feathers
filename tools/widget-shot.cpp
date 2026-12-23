@@ -350,6 +350,7 @@ int main(int argc, char** argv) {
 		            "       [--arp-play]  (with ARP: run it offline at its row, a chord latched at 140 bpm, publishing its steps)\n"
 		            "       [--pattern-like]  (with PAT's panel: record a like for the focused pattern, so the terrain lights)\n"
 		            "       [--pattern-focus 1-4]  (with PAT: focus that tab on the card and, if open, the window)\n"
+		            "       [--pattern-fold more|outputs]  (with PAT's panel: open that drawer of the window)\n"
 		            "       [--height <logical px>]  (a taller editor, so a tall card is photographed whole)\n"
 		            "       [--pattern-edit <step>]...  (with PAT's panel: click that step of the window's lane — a hand edit)\n"
 		            "       [--audio <seconds>]  (run the lane device's own DSP over a held, re-struck sawtooth chord for\n"
@@ -584,6 +585,8 @@ int main(int argc, char** argv) {
 	bool drumLikes = false;
 	/// `--pattern-focus <1-4>`: the Pattern card's (and window's) tab, through their own verb (`PagedControls`).
 	int patternFocus = 0;
+	/// `--pattern-fold more|outputs`: the Pattern window's drawer, opened before the grab.
+	std::string patternFold;
 	/// `--height <px>`: the editor's logical height asked of the host road (adjustSize), for a tall card.
 	uint32_t shotHeight = 0;
 	/// `--pattern-edit <step>`: click that step of the Pattern window's lane, through the lane's own press and release.
@@ -1158,6 +1161,10 @@ int main(int argc, char** argv) {
 		}
 		if (arg == "--height" && i + 1 < argc) {
 			shotHeight = static_cast<uint32_t>(std::max(0, std::atoi(argv[++i])));
+			continue;
+		}
+		if (arg == "--pattern-fold" && i + 1 < argc) {
+			patternFold = argv[++i];
 			continue;
 		}
 		if (arg == "--pattern-focus" && i + 1 < argc) {
@@ -3961,6 +3968,20 @@ int main(int argc, char** argv) {
 		}
 		const bool liked = window->terrain().like();
 		std::printf("like:     %s\n", liked ? "recorded for the focused pattern" : "REFUSED");
+		pump(300);
+	}
+	if (!patternFold.empty()) {
+		ui::PatternExpanded* window = findInTree<ui::PatternExpanded>(gui.root());
+		if (window == nullptr) {
+			std::printf("--pattern-fold: no Pattern window is open (shoot PAT with its panel)\n");
+			return 1;
+		}
+		if (patternFold == "outputs") {
+			window->setOutputsOpen(true);
+		}
+		else {
+			window->setMoreOpen(true);
+		}
 		pump(300);
 	}
 	if (drumLikes) {

@@ -32,10 +32,12 @@
 #include "plugin/ui/expanded_overlay.h"
 #include "plugin/ui/file_dialog.h"
 #include "plugin/ui/source_arm.h"
+#include "plugin/ui/knob.h"
 #include "plugin/ui/mode_value_cell.h"
 #include "plugin/ui/gamma_box.h"
 #include "plugin/ui/paged_controls.h"
 #include "plugin/ui/pattern_card.h"
+#include "plugin/ui/terrain_cluster.h"
 #include "plugin/ui/tooltip.h"
 
 #include <visage/ui.h>
@@ -49,15 +51,18 @@
 #include <string>
 #include <vector>
 
-// THE PATTERN DEVICE'S WINDOW: the tabs, the focused pattern's TERRAIN
-// and its lane above `GenericExpanded`'s grid of every control, so the window ⊇ the card at every focus by construction.
+// THE PATTERN DEVICE'S WINDOW: the tabs, the focused pattern's phrase row, its TERRAIN beside the trait pills, its lane, and the
+// device's own along the foot. Composed, and a superset of the card at every focus.
 //
-//     [ 1  E S ][ 2  E S ][ 3  E S ][ 4  E S ]
-//     ┌──────────────────────┐ ┌───────────────────────────────┐
-//     │   the terrain        │ │  the focused pattern's lane   │
-//     │   (its place: puck)  │ └───────────────────────────────┘
-//     └──────────────────────┘
-//     every control, every pattern (the grid)
+//     [ 1  F E S ][ 2 ... ][ 3 ... ][ 4 ... ]
+//     Mode  Scale  Root  Degree  Base  Rate  Length  Gate  Accent ...
+//     ┌ TERRAIN ──────────┐  PITCH       RHYTHM      PHRASE
+//     │ the pad           │  pills       pills       pills
+//     │ Zone Fine Gamma ♥ │
+//     └───────────────────┘
+//     [ the lane, full width                                        ]
+//     [ the selected step                                           ]
+//     Pattern   GROOVE[Humanize Wobble Amount]   Keys ...  Nudge Velocity
 
 namespace feathers::ui {
 
@@ -257,22 +262,28 @@ private:
 	size_t pin_;
 };
 
-/// **THE PATTERN'S WINDOW — COMPOSED AROUND ITS PICTURES**: compact controls (no single toggle holding a whole cell,
-/// slider banks where knobs would sprawl), and Rotate and the other terrain controls close to the terrain, even lying in
-/// it as in the other effects. Not
-/// GenericExpanded's grid: the house's composed windows (the Disperser's, the Phaser's, the Shaper's) are the pattern.
-///
-///   - THE TAB STRIP, every tab's E and S on it; under it THE FOCUSED PATTERN'S PANEL:
-///       - the TERRAIN, its own controls lying in it as the Shaper's and the Phaser's do — Rotate in its top-right corner
-///         (a `GammaBox`, their seating), the heart top-left, and along its foot Zone, Offset, Gamma (a `GammaBox`),
-///         Radius and Theta; the wheel zooms, and the zoom is read out in the corner;
-///       - beside it the LANE, and under the lane the pattern's own: its choices as compact boxes (the honesty rule
-///         hides what its Mode does not read), its switch as a chip, its continuous controls as a SLIDER BANK of
-///         FaderPills (Rate, Length, Gate, Accent, Glide);
-///       - under both, the PINS' bank.
-///   - THE DEVICE'S OWN, under the panel: the selector (a knob, which reads better), Humanize as SKLITTER's zone cell
-///     (`ModeValueCell`), the switches as one chip row, the rest as boxes and a slider bank.
-/// Every control the card offers is here at every focus (`a device's window offers every control its card offers`).
+/// **A DISCLOSURE** — a press opens a drawer over the lane; folded or open is the window's state, not the patch's. It can carry a
+/// mark for what is live behind it.
+class FoldButton final : public visage::Frame, public TooltipSource {
+public:
+	enum class Mark { None, Routed, Armed };
+	FoldButton(const char* caption, const char* tooltip);
+	std::function<void()> onPress;
+	void setOpen(bool open);
+	void setMark(Mark mark);
+	[[nodiscard]] Mark markForTest() const { return mark_; }
+	[[nodiscard]] bool openForTest() const { return open_; }
+	void draw(visage::Canvas& canvas) override;
+	const char* tooltipAt(visage::Point) const override { return tooltip_; }
+	void offeredControls(std::vector<Offered>&) const override {}
+
+private:
+	const char* caption_;
+	const char* tooltip_;
+	bool open_ = false;
+	Mark mark_ = Mark::None;
+};
+
 /// **ONE SETTING OF THE ACTIVE STEP, AS A CONTROL** (the active step's settings sit near the sequence view): the
 /// house widgets (a chip, a FaderPill, a box) draw it, and every write goes through the lane
 /// into the hand's edits (`pattern.edits.v3`) — one undo step a gesture. Not a device control: the step is the hand's.
@@ -305,7 +316,7 @@ private:
 /// a Drum cell: its Hit and Accent. With nothing selected it says how to select.
 class StepInspector final : public visage::Frame, public TooltipSource {
 public:
-	static constexpr float kHeight = 50.0f;
+	static constexpr float kHeight = 20.0f;
 	static constexpr const char* kHint = "Click a step to set it here; double-click to add or delete a note";
 	explicit StepInspector(PatternLane& lane);
 	/// Re-reads the selection: which widgets show, and what they read.
@@ -363,6 +374,10 @@ private:
 	mutable std::string tip_;
 };
 
+/// **THE PATTERN'S WINDOW**, composed around its picture: the focused tab's phrase row, its terrain (the shared cluster) beside the
+/// trait pills in their groups, the lane and its step inspector, and the device's own along the foot with the groove as one unit. The
+/// rarely touched globals fold behind More and the sources behind Outputs, each a drawer over the lane. Every control the card
+/// offers is here at every focus.
 class PatternExpanded final : public ExpandedView, public PagedControls {
 public:
 	PatternExpanded(backplane::DeviceHost& host, WidgetRegistry& registry, DeviceInstanceId id, Notifier* notifier = nullptr);
@@ -385,20 +400,33 @@ public:
 	[[nodiscard]] size_t pageCount() const override { return mod::arp::pat::kPatterns; }
 	void showPage(size_t page) override { setFocus(page); }
 
-	static constexpr float kPad = 12.0f;
+	static constexpr float kWidth = 820.0f;
+	static constexpr float kPad = 10.0f;
 	static constexpr float kGap = 6.0f;
-	/// The rows the sources' strip is given at the minimum width (43 handles: design §7.10).
-	static constexpr float kSourceRows = 6.0f;
 	static constexpr float kTabsHeight = 24.0f;
-	static constexpr float kTerrainWidth = 380.0f;
-	static constexpr float kTerrainHeight = 280.0f;
-	static constexpr float kLaneHeight = 110.0f;
-	static constexpr float kPillHeight = 26.0f;
+	static constexpr float kRowItem = 20.0f; ///< one row of the phrase, drum bank and drawer
+	static constexpr float kClusterWidth = 320.0f;
+	static constexpr float kPadHeight = 236.0f;
+	static constexpr float kColumnGap = 12.0f;
 	static constexpr float kPillGap = 4.0f;
-	static constexpr size_t kPillsPerRow = 4;
-	static constexpr float kOverlayInset = 6.0f;
-	static constexpr float kOverlayBoxWidth = 74.0f;
-	static constexpr float kRotateWidth = 110.0f;
+	static constexpr float kLaneHeight = 100.0f; ///< the least; the lane takes a taller window's slack
+	static constexpr float kGrooveHead = 12.0f;
+	static constexpr float kSelectorWidth = 80.0f;
+	static constexpr float kStripHeight = kGrooveHead + Knob::columnHeight(Knob::kEngineRailDiameter) + 4.0f;
+	/// The groups the trait pills stand in, in this order.
+	static constexpr size_t kTraitGroups = 3;
+	[[nodiscard]] TerrainCluster& clusterForTest() const { return *cluster_; }
+	/// The headings the window paints itself, for the clipping check.
+	[[nodiscard]] std::vector<visage::Bounds> headingBoundsForTest() const { return { groupHeads_.begin(), groupHeads_.end() }; }
+	[[nodiscard]] visage::Frame& rotateForTest() const { return *rotate_; }
+	[[nodiscard]] Knob& wobbleAmountForTest() const { return *wobbleAmount_; }
+	[[nodiscard]] FoldButton& moreForTest() const { return *moreButton_; }
+	[[nodiscard]] FoldButton& outputsForTest() const { return *outputsButton_; }
+	/// Opens or folds a drawer; opening one folds the other.
+	void setMoreOpen(bool open);
+	void setOutputsOpen(bool open);
+	/// The terrain's own value of pin `i` for the focused pattern, what its pill marks.
+	[[nodiscard]] float terrainTraitForTest(size_t i) const { return terrainTraits()[i]; }
 	/// THE FOCUSED PATTERN'S PINS (design §4), the ones its Mode reads shown.
 	[[nodiscard]] const std::vector<std::unique_ptr<FaderPill>>& pills() const { return pills_; }
 	/// The window's handle for `output` (null until a modulation state is bound).
@@ -431,6 +459,7 @@ private:
 	struct Seat {
 		size_t param = 0;
 		visage::Frame* widget = nullptr;
+		float width = 0.0f;
 		float height = 0.0f;
 	};
 	[[nodiscard]] DeviceControl& control(size_t index) const;
@@ -441,12 +470,17 @@ private:
 	void buildPatternWidgets();
 	void buildPills();
 	void layOut();
+	void layOutStrip(float top);
 	/// THE HONESTY RULE'S STATE (every control's gate, and the focused Mode): a change re-lays the window.
 	[[nodiscard]] std::vector<uint8_t> liveSet() const;
-	/// Lays `seats` (the live ones) left to right in rows of `cell`-wide cells from (x, y) across `w` — stretched to fill
-	/// each row, or `cell` exactly when `stretch` is false; returns the y below them.
-	float flow(std::vector<Seat>& seats, float x, float y, float w, float cell, bool stretch = true);
+	/// Lays `seats` (the live ones) left to right at their own widths from (x, y), wrapping at `w`; returns the y below them.
+	float flow(std::vector<Seat>& seats, float x, float y, float w);
 	void refreshReadouts();
+	[[nodiscard]] std::array<float, mod::arp::genes::kPinCount> terrainTraits() const;
+	/// The terrain's values on the pills, the groove's greying and the Outputs button's mark.
+	void refreshTraits();
+	void refreshOutputsMark();
+	void refreshGroove();
 
 	backplane::DeviceHost& host_;
 	DeviceInstanceId device_;
@@ -473,24 +507,26 @@ private:
 	std::unique_ptr<PatternLane> lane_;
 	std::unique_ptr<StepInspector> inspector_;
 	std::unique_ptr<LikeButton> heart_;
-	// THE TERRAIN'S OWN, lying in it — rebuilt for the focused pattern.
+	// THE TERRAIN'S OWN, under and on the pad — rebuilt for the focused pattern.
 	std::unique_ptr<GammaBox> rotate_;
 	std::unique_ptr<ValueBox> zone_;
 	std::unique_ptr<ValueBox> zoneOffset_;
 	std::unique_ptr<GammaBox> gamma_;
-	// THE FOCUSED PATTERN'S OWN, beside the terrain.
+	std::unique_ptr<TerrainCluster> cluster_; ///< after what it holds, so it goes first
+	// THE FOCUSED PATTERN'S PHRASE ROW.
 	std::vector<std::unique_ptr<visage::Frame>> patternWidgets_;
-	std::vector<Seat> patternBoxes_;
-	std::vector<Seat> patternChips_;
-	std::vector<Seat> patternBank_;
+	std::vector<Seat> phrase_;
 	// DRUM'S LANE BANK (shown in Drum alone): a chip and a note box a lane.
 	std::vector<std::unique_ptr<SwitchChip>> drumChips_;
 	std::vector<std::unique_ptr<ValueBox>> drumNotes_;
 	void buildDrumBank();
-	// THE PINS' BANK.
+	// THE PINS' PILLS.
 	std::vector<std::unique_ptr<DeviceControl>> pinAmounts_;
 	std::vector<std::unique_ptr<PinSwitch>> pinSwitches_;
 	std::vector<std::unique_ptr<FaderPill>> pills_;
+	std::array<visage::Bounds, kTraitGroups> groupHeads_ {};
+	visage::Bounds grooveBox_ {};
+	visage::Bounds drawer_ {};
 	/// **EVERY SOURCE'S HANDLE** (design §7.10: the card shows the open tab's, the window all 43), by output index — null
 	/// until a modulation state is bound (`ArpExpanded`'s rule), laid by the walk every host uses.
 	std::array<std::unique_ptr<SourceArm>, std::size(mod::arp::pat::kOutputs)> arms_ {};
@@ -500,13 +536,16 @@ private:
 	[[nodiscard]] uint64_t windowShown() const;
 	// THE DEVICE'S OWN.
 	std::vector<std::unique_ptr<visage::Frame>> globalWidgets_;
+	std::unique_ptr<DeviceControl> selectorControl_; ///< before the knob over it
 	std::unique_ptr<Knob> selector_;
 	std::unique_ptr<ModeValueCell> humanize_;
-	std::vector<Seat> globalBoxes_;
-	std::vector<Seat> globalChips_;
-	/// WIDE GLOBALS (Run's segmented row): their own row, cells wide enough for every choice's name.
-	std::vector<Seat> globalWide_;
-	std::vector<Seat> globalBank_;
+	std::unique_ptr<Knob> wobbleAmount_;
+	std::vector<Seat> strip_; ///< Wobble and its amount, Keys, Latch, Cycle, Nudge, Velocity
+	std::vector<Seat> more_;  ///< what More folds away
+	std::unique_ptr<FoldButton> moreButton_;
+	std::unique_ptr<FoldButton> outputsButton_;
+	bool moreOpen_ = false;
+	bool outputsOpen_ = false;
 	/// The panel the focused tab opens onto, as laid out.
 	visage::Bounds panel_ {};
 	std::vector<uint8_t> laidLive_;

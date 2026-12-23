@@ -1420,6 +1420,46 @@ TEST_CASE("arp Wobble: each step's onset, velocity and length are humanize's wob
 	}
 }
 
+TEST_CASE("arp Wobble Amount: at 50% each step's onset, velocity and length move half as far; at 0% they are the straight step's") {
+	namespace wb = feathers::mod::arp::humanize::wobble;
+	for (const float amount : { 0.0f, 0.5f }) {
+		CAPTURE(amount);
+		Drive d;
+		d.s.wobble = 4.44;
+		d.s.wobbleAmount = static_cast<double>(amount);
+		d.s.gate = 0.6f;
+		d.s.fixedVelocity = true;
+		d.s.velocity = 0.7f;
+		d.apply();
+		d.press({ 60, 64, 67 });
+		d.runTo(6000 * 33);
+		const double b = d.a.settingsForTest().wobble;
+		const double a = static_cast<double>(amount);
+		REQUIRE(d.a.settingsForTest().wobbleAmount == a);
+		const auto onsetOf = [&](int64_t g) { return static_cast<double>(g) + a * wb::shiftSteps(b, static_cast<int32_t>(g % 16), 16); };
+		const std::vector<Logged> ons = d.ons();
+		REQUIRE(ons.size() >= 32);
+		for (int64_t g = 0; g < 30; ++g) {
+			CAPTURE(g);
+			const Logged& on = ons[static_cast<size_t>(g)];
+			const auto j = static_cast<int32_t>(g % 16);
+			CHECK(on.sample == static_cast<int64_t>(std::ceil(onsetOf(g) * 6000.0 - 1e-6)));
+			CHECK(on.velocity == doctest::Approx(std::clamp(0.7 * (1.0 + a * (wb::velocity(b, j) - 1.0)), 0.0, 1.0)).epsilon(1e-6));
+			const double clipped = 0.6 * (1.0 + a * (wb::length(b, j) - 1.0));
+			const double off = onsetOf(g) + clipped * (onsetOf(g + 1) - onsetOf(g));
+			int64_t got = -1;
+			for (const Logged& l : d.all) {
+				if (l.kind == Kind::Off && l.key == on.key && l.sample > on.sample) {
+					got = l.sample;
+					break;
+				}
+			}
+			CHECK(std::llabs(got - static_cast<int64_t>(std::ceil(off * 6000.0 - 1e-6))) <= 1);
+		}
+		endAndCheck(d, { 60, 64, 67 });
+	}
+}
+
 TEST_CASE("arp in the synth: Pattern and the classic Arp leave no voice sounding when the transport stops, a preset reloads "
           "the strip, or the device leaves (Pattern must always send the note off)") {
 	// THE SYNTH'S LANE ROAD (`Synth::emitLaneNotes`), not the rack plugin's: what an arp made goes straight to the voices,

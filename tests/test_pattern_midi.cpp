@@ -710,3 +710,18 @@ TEST_CASE("midi: an unlatched patch saved after a chord was played loads with NO
 	CHECK(root.from == pat::MidiRoot::From::LastPlayed);
 	CHECK(root.key == 50);
 }
+
+TEST_CASE("midi: Wobble's amount is baked into the file — export equals the live notes at 50%, lands on the restated onsets, and at 0% is the straight export") {
+	namespace hz = feathers::mod::arp::humanize;
+	const auto at = [](double amount) {
+		return groovedSource([amount](pat::Settings& s) {
+			s.feel = { hz::Mode::Straight, 0.5, 0 };
+			s.feel.wobble = 5.5;
+			s.feel.wobbleAmount = amount;
+		});
+	};
+	const Parsed half = exportEqualsLive(at(0.5), 120.0);
+	CHECK(differsFromStraight(half));
+	checkOnsets(half, hz::Feel { hz::Mode::Straight, 0.5, 0, 0.0, static_cast<double>(5.5f), 0.5 });
+	CHECK_FALSE(differsFromStraight(exportEqualsLive(at(0.0), 120.0)));
+}

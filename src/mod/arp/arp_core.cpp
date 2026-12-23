@@ -43,6 +43,7 @@ Row rowOf(const Settings& s) {
 	row[at(Param::FeelAmount)] = s.feelAmount;
 	row[at(Param::FreePhase)] = static_cast<float>(s.freePhase);
 	row[at(Param::Wobble)] = static_cast<float>(s.wobble);
+	row[at(Param::WobbleAmount)] = static_cast<float>(s.wobbleAmount);
 	row[at(Param::FixedVelocity)] = s.fixedVelocity ? 1.0f : 0.0f;
 	row[at(Param::Velocity)] = s.velocity;
 	row[at(Param::Latch)] = s.latch ? 1.0f : 0.0f;
@@ -74,6 +75,7 @@ Settings settingsOf(const float* fields, size_t fieldsPresent) {
 	s.feelAmount = value(Param::FeelAmount);
 	s.freePhase = static_cast<double>(value(Param::FreePhase));
 	s.wobble = static_cast<double>(value(Param::Wobble));
+	s.wobbleAmount = static_cast<double>(value(Param::WobbleAmount));
 	s.fixedVelocity = value(Param::FixedVelocity) >= 0.5f;
 	s.velocity = value(Param::Velocity);
 	s.latch = value(Param::Latch) >= 0.5f;

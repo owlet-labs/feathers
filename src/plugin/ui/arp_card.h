@@ -82,6 +82,7 @@ private:
 	float amount_ = -1.0f;
 	float phase_ = 0.0f;
 	float wobble_ = 0.0f;
+	float wobbleAmount_ = 1.0f;
 	float timeBase_ = -1.0f;
 	float rate_ = -1.0f;
 };
@@ -133,6 +134,7 @@ public:
 	[[nodiscard]] Knob& gate() const { return *gate_; }
 	[[nodiscard]] ModeValueCell& feel() const { return *feel_; }
 	[[nodiscard]] ValueBox& wobbleForTest() const { return *wobble_; }
+	[[nodiscard]] Knob& wobbleAmountForTest() const { return *wobbleAmount_; }
 	[[nodiscard]] Knob& octaves() const { return *octaves_; }
 
 	[[nodiscard]] DeviceControl& control(size_t index) const;
@@ -160,6 +162,9 @@ private:
 	/// **WOBBLE ON THE CARD** (by design): a small box at the Feel cell's right; the window has it too.
 	std::unique_ptr<ValueBox> wobble_;
 	static constexpr float kWobbleWidth = 50.0f;
+	/// HOW MUCH OF WOBBLE, at its right: the groove's third cell.
+	std::unique_ptr<Knob> wobbleAmount_;
+	static constexpr float kWobbleAmountWidth = 54.0f;
 	std::unique_ptr<SwitchChip> latch_;
 	std::unique_ptr<Knob> rate_;
 	std::unique_ptr<Knob> gate_;

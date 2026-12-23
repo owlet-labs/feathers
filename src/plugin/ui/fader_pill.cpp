@@ -36,6 +36,8 @@ constexpr float kBendStrip = 3.0f;  ///< the lit line under a span bent DOWN
 constexpr float kRailRoom = 4.0f;   ///< the caption sits above the rail, not through it
 constexpr float kTraitInset = 6.0f;
 constexpr float kBentArrow = 7.0f;  ///< the "this trait is bent" arrow beside its name
+constexpr float kBandHeight = 17.0f; ///< a stacked pill's caption band
+constexpr float kThinTrack = 4.0f;   ///< the least track left under it
 } // namespace
 
 FaderPill::FaderPill(device::Modulatable& amount, device::Modulatable& power, std::string caption)
@@ -253,9 +255,14 @@ bool FaderPill::powerGlyphShown() const {
 	return p.isDestination && p.armed;
 }
 
+float FaderPill::captionBand() const {
+	return stacked_ ? std::max(0.0f, std::min(kBandHeight, static_cast<float>(height()) - kThinTrack)) : 0.0f;
+}
+
 visage::Bounds FaderPill::powerGlyph() const {
-	const float d = std::max(height() - 4.0f, 6.0f);
-	return { width() - d - 2.0f, (height() - d) * 0.5f, d, d };
+	const float band = stacked_ ? captionBand() : static_cast<float>(height());
+	const float d = std::max(band - (stacked_ ? 2.0f : 4.0f), 6.0f);
+	return { width() - d - 2.0f, (band - d) * 0.5f, d, d };
 }
 
 bool FaderPill::mappable(const device::Modulatable& control, bool altDown) {
@@ -298,6 +305,15 @@ void FaderPill::drawFace(visage::Canvas& canvas) {
 	canvas.roundedRectangle(0.0f, 0.0f, w, h, kRadius);
 
 	const float shown = shownAt(base);
+	// THE FADER'S PART OF THE FACE: all of it, or what lies under a stacked pill's caption band.
+	const float top = captionBand();
+	const float track = h - top;
+	const float textH = stacked_ ? top : h;
+	const float textRailH = stacked_ ? top : h - kRailRoom;
+	if (stacked_) {
+		canvas.setColor(withAlpha(kVoid, 0.45f));
+		canvas.roundedRectangle(0.0f, top, w, track, std::min(kRadius, track * 0.5f));
+	}
 
 	// THE AMOUNT — `kValue`, the knob's own value colour, never `kAccent`: the mini slider's face is
 	// the same colour as a normal knob's displacement, to prevent confusion under mod glow. Full
@@ -307,7 +323,7 @@ void FaderPill::drawFace(visage::Canvas& canvas) {
 	if (filled > 0.0f) {
 		const float alpha = on ? (active_ ? (terrain_ ? 0.45f : 0.85f) : 0.3f) : 0.22f;
 		canvas.setColor(withAlpha(kValue, alpha));
-		canvas.roundedRectangle(0.0f, 0.0f, std::max(filled * w, 2.0f * kRadius), h, kRadius);
+		canvas.roundedRectangle(0.0f, top, std::max(filled * w, 2.0f * kRadius), track, std::min(kRadius, track * 0.5f));
 	}
 
 	// THE REACH — how far a full-strength source would carry the amount, the box's full-height bar in
@@ -316,11 +332,11 @@ void FaderPill::drawFace(visage::Canvas& canvas) {
 		const device::Modulatable::Span span = amount_.amountSpan();
 		if (span.hi > span.lo) {
 			canvas.setColor(withAlpha(kModulation, lit ? 0.34f : 0.20f));
-			canvas.rectangle(shownAt(span.lo) * w, 0.0f, (shownAt(span.hi) - shownAt(span.lo)) * w, h);
+			canvas.rectangle(shownAt(span.lo) * w, top, (shownAt(span.hi) - shownAt(span.lo)) * w, track);
 		}
 		else if (mod.routedElsewhere || mod.amount != 0.0f) { // a route whose reach clamps is a route
 			canvas.setColor(withAlpha(kModulation, 0.5f));
-			canvas.circle(2.0f, 2.0f, 3.0f);
+			canvas.circle(2.0f, top + 2.0f, 3.0f);
 		}
 	}
 
@@ -334,18 +350,18 @@ void FaderPill::drawFace(visage::Canvas& canvas) {
 		const float bright = active_ ? 1.0f : 0.4f;
 		if (result > mark + 0.5f) {
 			canvas.setColor(withAlpha(kAccent, 0.9f * bright));
-			canvas.rectangle(mark, 0.0f, result - mark, h);
+			canvas.rectangle(mark, top, result - mark, track);
 		}
 		else if (result < mark - 0.5f) {
 			canvas.setColor(withAlpha(kAccent, 0.3f * bright));
-			canvas.rectangle(result, 0.0f, mark - result, h);
+			canvas.rectangle(result, top, mark - result, track);
 			canvas.setColor(withAlpha(kAccent, bright));
 			canvas.rectangle(result, h - kBendStrip, mark - result, kBendStrip);
 		}
 		canvas.setColor(withAlpha(kInk, 0.9f * bright));
-		canvas.rectangle(std::clamp(mark - 1.0f, 0.0f, w - 2.0f), 0.0f, 2.0f, h);
+		canvas.rectangle(std::clamp(mark - 1.0f, 0.0f, w - 2.0f), top, 2.0f, track);
 	}
-	else {
+	else if (!stacked_) {
 		// THE RAIL — what makes it read as a fader before it is touched, with the field's own (50%) ticked.
 		//
 		// **NO HANDLE.** There was one, standing at the amount: exactly at the fill's edge, so it rode the
@@ -366,9 +382,9 @@ void FaderPill::drawFace(visage::Canvas& canvas) {
 		if (std::fabs(live - base) > 1e-4) {
 			const float x = railLeft + (railRight - railLeft) * shownAt(live);
 			canvas.setColor(withAlpha(kVoid, 0.8f)); // the keyline, as the knob's dot wears
-			canvas.roundedRectangle(x - 2.0f, 1.0f, 4.0f, h - 2.0f, 1.5f);
+			canvas.roundedRectangle(x - 2.0f, top + 1.0f, 4.0f, std::max(0.0f, track - 2.0f), 1.5f);
 			canvas.setColor(kModulatedDot);
-			canvas.roundedRectangle(x - 1.0f, 2.0f, 2.0f, h - 4.0f, 1.0f);
+			canvas.roundedRectangle(x - 1.0f, top + 2.0f, 2.0f, std::max(0.0f, track - 4.0f), 1.0f);
 		}
 	}
 
@@ -384,25 +400,25 @@ void FaderPill::drawFace(visage::Canvas& canvas) {
 
 	canvas.setColor(!active_ ? kDisabled : (on ? kInk : kMuted));
 	if (terrain_) {
-		canvas.text(caption_, font(kKnobLabelSize), visage::Font::kLeft, kTraitInset, 0.0f, w - kTraitInset, h);
+		canvas.text(caption_, font(kKnobLabelSize), visage::Font::kLeft, kTraitInset, 0.0f, w - kTraitInset, textH);
 		// BENT SHOWS EVEN WHERE THE SPAN IS A SLIVER (a terrain already near an end): an arrow beside the name, the way it is bent.
 		if (std::fabs(base - 0.5) > 1e-3) {
 			const float x = kTraitInset + textWidth(caption_, font(kKnobLabelSize)) + 4.0f;
 			const float tip = base > 0.5 ? -3.0f : 3.0f;
 			canvas.setColor(active_ ? kInk : kDisabled);
-			canvas.triangle(x, h * 0.5f - tip, x + kBentArrow, h * 0.5f - tip, x + kBentArrow * 0.5f, h * 0.5f + tip);
+			canvas.triangle(x, textH * 0.5f - tip, x + kBentArrow, textH * 0.5f - tip, x + kBentArrow * 0.5f, textH * 0.5f + tip);
 		}
 	}
 	else if (readout_.empty()) {
-		canvas.text(caption_, font(kKnobLabelSize), visage::Font::kCenter, 0.0f, 0.0f, w, h - kRailRoom);
+		canvas.text(caption_, font(kKnobLabelSize), visage::Font::kCenter, 0.0f, 0.0f, w, textRailH);
 	}
 	else {
 		// CAPTION LEFT, READOUT RIGHT — clear of the power ring, which sits at the right end when it shows.
 		constexpr float kTextInset = 7.0f;
-		const float right = powerRingShown() ? std::max(h - 10.0f, 5.0f) + 6.0f : 0.0f;
-		canvas.text(caption_, font(kKnobLabelSize), visage::Font::kLeft, kTextInset, 0.0f, w * 0.5f, h - kRailRoom);
+		const float right = powerRingShown() ? std::max(textH - (stacked_ ? 5.0f : 10.0f), 5.0f) + 6.0f : 0.0f;
+		canvas.text(caption_, font(kKnobLabelSize), visage::Font::kLeft, kTextInset, 0.0f, w * 0.5f, textRailH);
 		canvas.text(readout_, font(kKnobLabelSize), visage::Font::kRight, w * 0.35f, 0.0f,
-		            std::max(0.0f, w * 0.65f - kTextInset - right), h - kRailRoom);
+		            std::max(0.0f, w * 0.65f - kTextInset - right), textRailH);
 	}
 
 	// **THE POWER'S MODULATION, SHOWN** — the power ('active') had no modulated-amount display.
@@ -417,9 +433,9 @@ void FaderPill::drawFace(visage::Canvas& canvas) {
 	if (powerRingShown()) {
 		// NOT ARMED: a small ring at the right end says "this switch is modulated", and its centre fills
 		// while modulation has it ON — so a gate on the power is seen opening and closing.
-		const float d = std::max(h - 10.0f, 5.0f);
+		const float d = std::max(textH - (stacked_ ? 5.0f : 10.0f), 5.0f);
 		const float x = w - d - 4.0f;
-		const float y = (h - d) * 0.5f;
+		const float y = (textH - d) * 0.5f;
 		canvas.setColor(withAlpha(kModulation, 0.9f));
 		canvas.ring(x, y, d, 1.0f);
 		if (on) {

@@ -785,6 +785,87 @@ TEST_CASE("wobble guards: phase 0 is exactly nothing; the downbeat never dips; n
 	}
 }
 
+TEST_CASE("wobble amount: 100% is the whole of Wobble to the bit and 0% none of it; in between push, level and clip shrink in proportion, and the extras fire on a subset, that share as often") {
+	namespace hz = feathers::mod::arp::humanize;
+	namespace wb = hz::wobble;
+	using F = wb::Field;
+	for (const double b : { 0.29, 3.71, -9.1, 63.25 }) {
+		CAPTURE(b);
+		for (int64_t g = 0; g < 64; ++g) {
+			CAPTURE(g);
+			const int j = static_cast<int>(g % 16);
+			const hz::Feel whole { hz::Mode::Straight, 0.0, 0, 0.0, b };
+			for (const double a : { 0.0, 0.25, 0.5, 1.0 }) {
+				CAPTURE(a);
+				const hz::Feel f { hz::Mode::Straight, 0.0, 0, 0.0, b, a };
+				CHECK(hz::shiftSteps(f, g, 0.125, 0.25) == doctest::Approx(a * WobbleRef::shift(b, j, 16)));
+				CHECK(hz::velocityScale(f, g, 0.25) == doctest::Approx(1.0 + a * (WobbleRef::velocity(b, j) - 1.0)));
+				CHECK(hz::lengthScale(f, g, 0.25) == doctest::Approx(1.0 + a * (WobbleRef::length(b, j) - 1.0)));
+				CHECK(hz::wobbleFires(f, F::Burst, g, 0.25) == (WobbleRef::extra(1.0 / 6.0, 0.16, j, b) > 1.0 - a / 2.0));
+				CHECK(hz::wobbleFires(f, F::Slide, g, 0.25) == (WobbleRef::extra(0.4, 0.5, j, b) > 1.0 - a / 2.0));
+			}
+			// TO THE BIT AT THE ENDS: 100% is what a feel that never heard of the amount reads, 0% what phase 0 reads.
+			const hz::Feel full { hz::Mode::Swing16, 0.7, 0, 0.0, b, 1.0 };
+			const hz::Feel unsaid { hz::Mode::Swing16, 0.7, 0, 0.0, b };
+			const hz::Feel none { hz::Mode::Swing16, 0.7, 0, 0.0, b, 0.0 };
+			const hz::Feel flat { hz::Mode::Swing16, 0.7, 0, 0.0, 0.0 };
+			CHECK(hz::shiftSteps(full, g, 0.125, 0.25) == hz::shiftSteps(unsaid, g, 0.125, 0.25));
+			CHECK(hz::velocityScale(full, g, 0.25) == hz::velocityScale(unsaid, g, 0.25));
+			CHECK(hz::lengthScale(full, g, 0.25) == hz::lengthScale(unsaid, g, 0.25));
+			CHECK(hz::shiftSteps(none, g, 0.125, 0.25) == hz::shiftSteps(flat, g, 0.125, 0.25));
+			CHECK(hz::velocityScale(none, g, 0.25) == 1.0);
+			CHECK(hz::lengthScale(none, g, 0.25) == 1.0);
+			CHECK_FALSE(hz::wobbleFires(none, F::Octave, g, 0.25));
+			CHECK(hz::velocityScale(whole, g, 0.25) == wb::velocity(b, j));
+		}
+	}
+	// HOW OFTEN: half the amount fires half as often (over the walk), and only where the whole amount fires.
+	for (const F f : { F::Burst, F::Octave, F::Strum, F::Slide }) {
+		CAPTURE(static_cast<int>(f));
+		int64_t all = 0;
+		int64_t half = 0;
+		for (double b = 0.0; b < 400.0; b += 0.01) {
+			for (int j = 0; j < 16; ++j) {
+				const bool w = wb::fires(f, j, b);
+				const bool h = wb::fires(f, j, b, 0.5);
+				REQUIRE((!h || w));
+				all += w ? 1 : 0;
+				half += h ? 1 : 0;
+			}
+		}
+		CHECK(static_cast<double>(half) / static_cast<double>(all) == doctest::Approx(0.5).epsilon(0.1));
+	}
+}
+
+TEST_CASE("wobble amount in the Pattern device: at 40% every note's onset and velocity, restated by hand at its step") {
+	namespace hz = feathers::mod::arp::humanize;
+	Drive d;
+	d.s.feel = { hz::Mode::Straight, 0.0, 0, 0.0, 3.71, 0.4 };
+	plainLine(d);
+	d.note(Kind::On, 60);
+	d.runTo(40 * kStep);
+	const double b = d.d.settingsForTest().feel.wobble;
+	const double a = d.d.settingsForTest().feel.wobbleAmount;
+	REQUIRE(a == static_cast<double>(0.4f));
+	const auto& cycle = d.d.cycleForTest(0);
+	REQUIRE(cycle.length > 0);
+	int moved = 0;
+	for (int64_t g = 2; g < 36; ++g) {
+		CAPTURE(g);
+		const int j = static_cast<int>(g % 16);
+		const auto want = static_cast<int64_t>(std::ceil((static_cast<double>(g) + a * WobbleRef::shift(b, j, 16)) * kStep - 1e-6));
+		const auto ons = d.onsAt(want);
+		REQUIRE(ons.size() == 1);
+		const auto& st = cycle.steps[static_cast<size_t>(g % static_cast<int64_t>(cycle.length))];
+		const double vel = std::clamp(static_cast<double>(st.velocity) * (1.0 + a * (WobbleRef::velocity(b, j) - 1.0)), 0.0, 1.0);
+		CHECK(ons[0].velocity == doctest::Approx(vel).epsilon(1e-6));
+		moved += want != g * kStep ? 1 : 0;
+	}
+	CHECK(moved > 10);
+	releaseAndDrain(d, { 60 });
+	checkBalanced(d.log);
+}
+
 TEST_CASE("wobble in the Pattern device: every note's onset, velocity and length, restated by hand at its step, under Straight") {
 	namespace hz = feathers::mod::arp::humanize;
 	const double b = 3.71;
@@ -2649,7 +2730,7 @@ TEST_CASE("transpose: the DAW reads '+2 steps', '−1 step', '+1 oct', '−2 oct
 	CHECK(b.d.settingsForTest().transposeOctaves == 2);
 	CHECK(std::string(pat::kParamDescs[steps].key) == "transpose_steps");
 	CHECK(std::string(pat::kParamDescs[oct].key) == "transpose_octaves");
-	CHECK(pat::kParamCount == 292); // + each tab's Transpose, Span, Fill, Start, End, Fill Trigger, Modulation's four, Free Phase, the note range's two
+	CHECK(pat::kParamCount == 293); // + Wobble's amount, each tab's Transpose, Span, Fill, Start, End, Fill Trigger, Modulation's four, Free Phase, the note range's two
 	a.note(Kind::On, 48);
 	b.note(Kind::On, 48);
 	a.runTo(16 * kStep);
@@ -2714,7 +2795,7 @@ TEST_CASE("transpose per pattern: a pattern's own steps and octaves move its not
 	CHECK(v == 4.0);
 	CHECK(std::string(pat::kParamDescs[pat::at(3, pat::Field::TransposeSteps)].key) == "p4.transpose_steps");
 	CHECK(std::string(pat::kParamDescs[pat::at(0, pat::Field::TransposeOctaves)].key) == "p1.transpose_octaves");
-	CHECK(pat::kParamCount == 292);
+	CHECK(pat::kParamCount == 293);
 	// DRUM HIDES THE PATTERN'S PAIR, as it hides its other pitch boxes.
 	CHECK(pat::drumHides(pat::at(1, pat::Field::TransposeSteps), genes::Mode::Drum));
 	CHECK_FALSE(pat::drumHides(pat::at(1, pat::Field::TransposeSteps), genes::Mode::Melody));

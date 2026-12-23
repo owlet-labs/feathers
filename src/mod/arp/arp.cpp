@@ -58,7 +58,7 @@ double Arp::shiftOf(const void* self, int64_t g) noexcept {
 	// THE BAR'S FEELS READ BEATS, NOT SECONDS: a synced step is measured in beats; under Hz a bar is read as sixteen
 	// steps (`humanize::shiftSteps`). The seconds argument is unused by every feel offered here.
 	const double beats = s.synced() ? stepBeats(s) : 0.0;
-	return humanize::shiftSteps(feelOf(s.feel, static_cast<double>(s.feelAmount), s.freePhase, s.wobble), g, 0.125, beats);
+	return humanize::shiftSteps(feelOf(s.feel, static_cast<double>(s.feelAmount), s.freePhase, s.wobble, s.wobbleAmount), g, 0.125, beats);
 }
 
 void Arp::playSlot(void* self, int64_t g, StepEmitter& e) noexcept {
@@ -76,7 +76,7 @@ void Arp::playSlot(void* self, int64_t g, StepEmitter& e) noexcept {
 	const double length = e.onset(g + 1) - on;
 	// WOBBLE (design §12-ter) clips a note and ghosts or rings it — never a gate over 100% (a tie into the next step).
 	const double beats = s.synced() ? stepBeats(s) : 0.0;
-	const humanize::Feel feel = feelOf(s.feel, static_cast<double>(s.feelAmount), s.freePhase, s.wobble);
+	const humanize::Feel feel = feelOf(s.feel, static_cast<double>(s.feelAmount), s.freePhase, s.wobble, s.wobbleAmount);
 	const double gate = static_cast<double>(s.gate);
 	const double clipped = gate <= 1.0 ? gate * humanize::lengthScale(feel, g, beats) : gate;
 	const double off = std::max(on + clipped * length, on + e.sampleSteps());

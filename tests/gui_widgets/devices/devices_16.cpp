@@ -247,6 +247,7 @@ TEST_CASE("Pattern's sources on the surfaces (design §7.10): the card shows the
 	auto* window = dynamic_cast<ui::PatternExpanded*>(view.get());
 	REQUIRE(window != nullptr);
 	window->setModulation(&mod, nullptr);
+	window->setOutputsOpen(true); // the arm strip is folded behind its button
 	const visage::Point min = window->minimumSize();
 	window->setBounds(0.0f, 0.0f, min.x, min.y);
 	const auto shownArms = [&]() {
@@ -611,6 +612,9 @@ TEST_CASE("Pattern's Run (Note mode replaces Only w/ Transport): one segmented r
 	ui::WidgetRegistry registry;
 	auto view = ui::makeExpandedView(f.deviceHost, &f.bridge, registry, dev, pt::kDescriptor);
 	REQUIRE(view != nullptr);
+	auto* window = dynamic_cast<ui::PatternExpanded*>(view.get());
+	REQUIRE(window != nullptr);
+	window->setMoreOpen(true); // Run is folded into More
 	view->setBounds(0.0f, 0.0f, std::max(view->minimumSize().x, 900.0f), std::max(view->minimumSize().y, 600.0f));
 	const size_t run = pt::at(pt::Global::Run);
 	std::vector<ui::SegmentedControl*> segs;
@@ -1096,9 +1100,22 @@ TEST_CASE("Wobble on the card (by design): a small box at Humanize's right on Pa
 		CHECK(wobble.bounds().x() >= cell.right()); // at its right, never on it
 		CHECK_FALSE(overlaps(wobble.bounds(), cell));
 		CHECK(wobble.width() >= 40.0f);
+		// ITS AMOUNT STACKED UNDER IT, grey while Wobble is 0.
+		ui::ValueBox& amount = card->wobbleAmountForTest();
+		CHECK(std::string(amount.control().desc().key) == "wobble_amount");
+		CHECK(amount.isVisible());
+		CHECK(inCard(*card, amount));
+		CHECK(amount.y() >= wobble.bottom());
+		CHECK(amount.x() == wobble.x());
+		CHECK(amount.bottom() <= card->humanizeForTest().bottom() + 0.5f);
+		(void)card->updateContent();
+		CHECK_FALSE(amount.enabled());
 		wobble.control().setValue(0.25);
 		CHECK(f.deviceHost.fieldAt(card->device(), pt::at(pt::Global::Wobble)) == doctest::Approx(0.25f));
+		(void)card->updateContent();
+		CHECK(amount.enabled());
 		checkFitsChainUnit(*card);
+		CHECK_FALSE(amount.isVisible());
 		CHECK_FALSE(wobble.isVisible()); // the unit leaves it to the window, as it does Humanize
 	}
 	SUBCASE("the classic Arp") {
@@ -1175,6 +1192,7 @@ TEST_CASE("Pattern's note range in the window: Lowest and Highest show as note n
 	REQUIRE(view != nullptr);
 	auto* window = dynamic_cast<ui::PatternExpanded*>(view.get());
 	REQUIRE(window != nullptr);
+	window->setMoreOpen(true); // Lowest and Highest are folded into More
 	window->setBounds(0.0f, 0.0f, std::max(window->minimumSize().x, 900.0f), std::max(window->minimumSize().y, 600.0f));
 	const auto boxOf = [&](const char* key) -> ui::ValueBox* {
 		std::vector<visage::Frame*> stack { window };

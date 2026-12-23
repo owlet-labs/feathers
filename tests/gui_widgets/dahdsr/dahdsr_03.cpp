@@ -686,7 +686,7 @@ TEST_CASE("every control a DEVICE declares has something on one of its surfaces 
 			card.insert(p);
 			e.reached.insert(p);
 		}
-		CHECK(card.size() == 10); // the Feel's list joined the card where Swing's knob was (2026-10-30); Free Phase its follower (backlog QA); Wobble beside it (by design)
+		CHECK(card.size() == 11); // the Feel's list joined the card where Swing's knob was (2026-10-30); Free Phase its follower (backlog QA); Wobble beside it (by design), and its amount
 		e.reached.insert(static_cast<size_t>(ap::kTraits.enableControl));
 		ui::ModState arpMod; // above the view: its handles watch this state and must die first
 		ui::WidgetRegistry arpRegistry;
@@ -734,7 +734,7 @@ TEST_CASE("every control a DEVICE declares has something on one of its surfaces 
 		Entry e { pt::kTraits.tag, {}, {}, false };
 		const std::vector<size_t> addressed = patCard->addressedParamsForTest();
 		std::set<size_t> card(addressed.begin(), addressed.end());
-		CHECK(card.size() == 4 * 8 + 8); // each tab: E, S, Mode, Scale, Rate, Length, and Cycle's Next and Repeats; Keys, Humanize, Amount, Free Phase, Wobble (by design), Latch, the selector and Play Mode
+		CHECK(card.size() == 4 * 8 + 9); // each tab: E, S, Mode, Scale, Rate, Length, and Cycle's Next and Repeats; Keys, Humanize, Amount, Free Phase, Wobble and its amount, Latch, the selector and Play Mode
 		e.reached.insert(card.begin(), card.end());
 		e.reached.insert(static_cast<size_t>(pt::kTraits.enableControl));
 		ui::WidgetRegistry patRegistry;

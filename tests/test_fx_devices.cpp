@@ -3171,6 +3171,15 @@ std::vector<std::string> honestyExpected() {
 	// Release has nothing to act on. A fixture limit, not a gate the code could drop. Asserted by value in `test_fx_balance.cpp`'s "Release is how fast the
 	// measurement follows a side getting quieter, Attack louder", against the closed form of the two lags in a row (swapping the roads goes red there).
 	expected.push_back("Wide Center :: Balance Release");
+	// **THE TRANSIENT SHAPER'S PUMP AND SUSTAIN SHAPE A HIT'S TAIL: A TRANSITION THIS FIXTURE DOES NOT MAKE.** Both phases are ratios of
+	// followers that trail the peak detector, whose 12 ms window (`tshaper::kHoldSeconds`) holds a hit's peak, and this probe is 256 frames
+	// (5 ms) of noise from silence: the peak never leaves the window, every tail ratio is exactly 1, and the amounts and their times have nothing to act on.
+	// A fixture limit, not a gate the code could drop. Asserted by value in `test_fx_tshaper.cpp`'s "the four followers and the output are
+	// what the detector's description says, sample for sample", "Pump and Sustain partition the tail" and "each timing knob moves ITS
+	// follower's step".
+	for (const char* control : { "Pump", "Sustain", "Pump Time", "Sustain Time" }) {
+		expected.push_back(std::string("Transient Shaper :: Transient Shaper ") + control);
+	}
 	// **SIDECHAIN INJECT'S GAIN (backlog NW) SCALES THE SIDECHAIN, WHICH THIS SWEEP NEVER HANDS IT**: the fixture runs devices
 	// on the bus road with no `setSidechain`, so the term Gain scales is silence at every arrangement (the Spectral vocoder's
 	// controls are on this list for the same reason). Its claim is asserted as the number it is: test_fx_inject's "Inject at

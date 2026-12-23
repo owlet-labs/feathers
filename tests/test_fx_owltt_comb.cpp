@@ -829,8 +829,9 @@ std::vector<float> throughDevice(const Settings& s, const std::vector<float>& in
 	Owltt o;
 	o.prepare(kRate);
 	o.setTarget(s);
+	// The last block is whatever is left: a fixed 256 would read and write past the input when its length is not a multiple.
 	for (size_t at = 0; at < l.size(); at += 256) {
-		o.processStereo(&l[at], &r[at], 256);
+		o.processStereo(&l[at], &r[at], static_cast<int>(std::min<size_t>(256, l.size() - at)));
 	}
 	return l;
 }

@@ -23,6 +23,7 @@
 #include "doctest.h"
 
 #include "dsp/fm_voice.h"
+#include "fx/fmsource/fm_source_slot.h"
 #include "test_heap.h"
 
 #include <algorithm>
@@ -886,4 +887,45 @@ TEST_CASE("sample voice: a read is held still at the release by its effective ad
 		CHECK(peakFrom(tail, static_cast<size_t>(fmx::kSilentTail) + 32) == 0.0f); // exact zero (a CHECK, so every speed here is reported)
 		CHECK_FALSE(v.sampleHolding());
 	}
+}
+
+TEST_CASE("sample play style: Keyed follows the note, Fixed ignores it and keeps Ratio, Coarse and Fine, Raw plays the file at its own speed whatever the pitch cells say, and every style starts the note at the play point") {
+	namespace fsrc = feathers::fx::fmsource;
+	const ClosedFormFile file { kRate / kA4, 4.0 * kRate };
+	// THE FRAMES A HOST SAMPLE MOVES THE READ, from a row's settings and a note: `n` samples rendered, the head's distance from Start over `n`.
+	const auto speed = [&](int style, double noteHz, int coarse, float fine, float keyFollow, int ratioNum = 1, int ratioDen = 1) {
+		fsrc::Settings st;
+		st.kind = static_cast<int>(fsrc::Kind::Sample);
+		st.sampleRoot = 69;
+		st.samplePlayStyle = style;
+		st.sampleKeyFollow = keyFollow;
+		st.coarse = coarse;
+		st.fine = fine;
+		st.ratioNum = ratioNum;
+		st.ratioDen = ratioDen;
+		fmx::Controls c = allOffSlots();
+		fmx::SlotControls sc = fsrc::slotControlsOf(st);
+		asSample(sc, file, 10);
+		sc.sampleStart = 1000.0;
+		c.slot[0] = sc;
+		fmx::Voice v = makeVoice(c, noteHz);
+		(void)render(v, 64);
+		CHECK(v.sampleStartForTest(0) == 1000.0); // EVERY NOTE STARTS AT THE PLAY POINT, whatever the style says of the pitch
+		return (v.sampleHeadForTest(0).frame - 1000.0) / 64.0;
+	};
+	const double octaveUp = 2.0 * kA4;
+	constexpr int kKeyed = 0, kFixed = 1, kRaw = 2;
+	// KEYED: the file at the note's pitch, by as much as Key Follow says.
+	CHECK(speed(kKeyed, kA4, 0, 0.0f, 1.0f) == doctest::Approx(1.0).epsilon(1e-4));
+	CHECK(speed(kKeyed, octaveUp, 0, 0.0f, 1.0f) == doctest::Approx(2.0).epsilon(1e-4));
+	CHECK(speed(kKeyed, octaveUp, 0, 0.0f, 0.5f) == doctest::Approx(std::sqrt(2.0)).epsilon(1e-4));
+	// FIXED: the note is ignored (and Key Follow with it), the pitch cells still move it.
+	CHECK(speed(kFixed, octaveUp, 0, 0.0f, 1.0f) == doctest::Approx(1.0).epsilon(1e-4));
+	CHECK(speed(kFixed, 0.5 * kA4, 0, 0.0f, 0.3f) == doctest::Approx(1.0).epsilon(1e-4));
+	CHECK(speed(kFixed, octaveUp, 12, 0.0f, 1.0f) == doctest::Approx(2.0).epsilon(1e-4));              // Coarse an octave up
+	CHECK(speed(kFixed, kA4, 0, 50.0f, 1.0f) == doctest::Approx(std::exp2(0.5 / 12.0)).epsilon(1e-4)); // Fine, in cents
+	CHECK(speed(kFixed, kA4, 0, 0.0f, 1.0f, 3, 2) == doctest::Approx(1.5).epsilon(1e-4));              // the harmonic ratio
+	// RAW: no pitch at all.
+	CHECK(speed(kRaw, octaveUp, 12, 50.0f, 1.0f) == doctest::Approx(1.0).epsilon(1e-4));
+	CHECK(speed(kRaw, 0.5 * kA4, -7, -30.0f, 0.2f, 3, 2) == doctest::Approx(1.0).epsilon(1e-4));
 }

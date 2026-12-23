@@ -1232,8 +1232,8 @@ inline constexpr fx::ParamDesc kParamDescs[] = {
 	 .unit = fx::ParamUnit::LogHertz, .names = {},
 	 .modulatable = true, .offsetsMayLeaveRange = false,
 	 .tooltip = "The note the twins ring at — each bird's a little off it, as far as Spread lets it. With Key on, the played "
-	            "note sets it instead", .shortName = "Pitch",
-	 .gateControl = static_cast<int16_t>(Param::TwinKey), .gateMask = 1u << 0},
+	            "note sets it instead",
+	 .gateControl = static_cast<int16_t>(Param::TwinKey), .gateMask = 1u << 0, .shortName = "Pitch"},
 	{.key = "murm_twin_key", .name = "Murmuration Twin Key",
 	 .min = 0.0, .max = 1.0, .def = 0.0, .stepped = true, .unit = fx::ParamUnit::Choice, .names = kOffOnNames,
 	 .modulatable = false, .offsetsMayLeaveRange = false,

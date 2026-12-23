@@ -162,10 +162,6 @@ FmSourceCard::FmSourceCard(backplane::DeviceHost& host, WidgetRegistry& registry
 	smpEndAt_ = indexOfKey(prefix + "smp_end");
 	smpLoopAt_ = indexOfKey(prefix + "smp_loop");
 	if (smpRootAt_ != npos && smpStartAt_ != npos && smpEndAt_ != npos && smpLoopAt_ != npos) {
-		load_ = std::make_unique<FmSampleChip>([this] { chooseSample(); });
-		addChild(load_.get());
-		sampleLineFrame_ = std::make_unique<FmSampleLine>([this](const std::string& path) { loadDroppedSample(path); }); // the picker's own road
-		addChild(sampleLineFrame_.get());
 		samplePicture_ = std::make_unique<FmSamplePicture>(
 		    [this] {
 			    const void* s = tableStorage();
@@ -180,7 +176,9 @@ FmSourceCard::FmSourceCard(backplane::DeviceHost& host, WidgetRegistry& registry
 			const void* s = tableStorage();
 			return s != nullptr ? fsrc::samplePeaks(s) : std::vector<float> {};
 		};
-		roads.label = [] { return std::string(); }; // the name line above says the file
+		roads.label = [] { return std::string(); }; // the file's name is a frame of the card's, drawn over the wave
+		roads.labelOverWave = true;
+		roads.hint = [this] { return load_ != nullptr ? std::string(load_->tooltipAt(visage::Point {})) : std::string(); };
 		roads.load = [this](const std::string& path) { loadDroppedSample(path); };
 		roads.open = [this] { chooseSample(); };
 		roads.loopOfRegion = true;
@@ -192,6 +190,14 @@ FmSourceCard::FmSourceCard(backplane::DeviceHost& host, WidgetRegistry& registry
 		sampleStrip_ = std::make_unique<SampleStrip>(std::move(roads), control(fsrc::Param::SampleStart), control(fsrc::Param::SampleEnd), control(fsrc::Param::SampleLoopStart),
 		                                             control(fsrc::Param::SampleLoopEnd), control(fsrc::Param::SampleLoop));
 		addChild(sampleStrip_.get());
+		// THE FILE'S NAME AND LOAD, drawn OVER THE PLOT (added after it, so they paint on it) and TRANSPARENT TO THE MOUSE: a press anywhere on the plot is the plot's, so a marker under either is still grabbed
+		// (`SampleStrip::markerAt` goes by x alone) and a click that catches no marker opens the file dialog, which is what Load does.
+		load_ = std::make_unique<FmSampleChip>([this] { chooseSample(); });
+		load_->setIgnoresMouseEvents(true, false);
+		addChild(load_.get());
+		sampleLineFrame_ = std::make_unique<FmSampleLine>([this](const std::string& path) { loadDroppedSample(path); }); // the picker's own road
+		sampleLineFrame_->setIgnoresMouseEvents(true, false);
+		addChild(sampleLineFrame_.get());
 		const auto box = [this](fsrc::Param p, const char* label) {
 			auto b = std::make_unique<ValueBox>(control(p), label);
 			b->setCompact(true);
@@ -466,11 +472,10 @@ float FmSourceCard::openHeightFor(int kind) const {
 		h += kRowGap + kSwitchHeight; // the octave switch
 	}
 	else if (kind == kSampleKind) {
-		h += kBoxHeight + kRowGap;                                  // the file's name, under Kind (before the knobs: added here, the knob row is counted above)
 		h += samplePlotHeight() + kRowGap;                          // the plot
 		h += 2.0f * (kBoxHeight + kRowGap);                         // [Start | Loop Start | Loop End | End], [Fade In | Crossfade | Fade Out]
 		h += kRowGap + kBoxHeight;                                  // [Root | Loop | Poly]
-		h += kRowGap + 2.0f * kBoxHeight + kBoxGap;                 // [Oct | Semi | n : d], [Coarse | Fine]
+		h += kRowGap + 3.0f * kBoxHeight + 2.0f * kBoxGap;          // [Oct | Semi | n : d], [Coarse | Fine], [Stack | Detune | Spread]
 	}
 	{
 		h += kRowGap + static_cast<float>(fsrc::kWarpSlots) * kWarpCellHeight + static_cast<float>(fsrc::kWarpSlots - 1) * kBoxGap; // the warps, under the controls
@@ -499,8 +504,8 @@ void FmSourceCard::layOut() {
 		table_->setBounds(left + kindWidth + kBoxGap, y, std::max(0.0f, room - kindWidth), kKindHeight);
 	}
 	else if (sample) {
-		// THE SAMPLE'S KIND ROW: [Kind | Keyed Fixed Raw]. The play style is a mode of this kind, so it stands beside the Kind box that made it the Sample kind; Load goes down to the
-		// name line, which is the file's own row (the three labels need about 107 px, which Kind and Load beside them would not leave).
+		// THE SAMPLE'S KIND ROW: [Kind | Keyed Fixed Raw]. The play style is a mode of this kind, so it stands beside the Kind box that made it the Sample kind; the file's name and Load are
+		// drawn over the plot below (`placeSampleOverlay`).
 		const float kindWidth = std::min(std::floor(width * 0.28f), 56.0f);
 		kind_->setBounds(left, y, kindWidth, kKindHeight);
 		table_->setBounds(left, y, 0.0f, kKindHeight);
@@ -511,9 +516,6 @@ void FmSourceCard::layOut() {
 	else {
 		kind_->setBounds(left, y, width, kKindHeight);
 		table_->setBounds(left, y, 0.0f, kKindHeight);
-	}
-	if (load_ != nullptr) {
-		load_->setVisible(open && sample); // placed with the name line below
 	}
 	kind_->setVisible(open);
 	table_->setVisible(open && table);
@@ -527,20 +529,7 @@ void FmSourceCard::layOut() {
 	if (surface) {
 		y += pictureHeight() + kRowGap;
 	}
-	// THE SAMPLE'S NAME LINE: drawn in `drawContent` (the file, or why it is silent).
-	const float lineWidth = sample ? std::max(0.0f, width - FmSampleChip::kWidth - kBoxGap) : width;
-	sampleLineBox_ = sample ? visage::Bounds(left, y, lineWidth, kBoxHeight) : visage::Bounds {};
-	if (sampleLineFrame_ != nullptr) {
-		sampleLineFrame_->setBounds(left, y, lineWidth, kBoxHeight);
-		sampleLineFrame_->setVisible(open && sample);
-	}
-	if (load_ != nullptr) {
-		load_->setBounds(left + width - FmSampleChip::kWidth, y, FmSampleChip::kWidth, kKindHeight); // beside the name it opens
-	}
-	if (sample) {
-		y += kBoxHeight + kRowGap;
-	}
-	// AND THE PLOT under it: the file with its four handles; under it the four points' boxes, then the three fades' (each a modulation target: a handle is not one).
+	// THE PLOT: the file with its four handles, the file's name and Load drawn over it (`placeSampleOverlay`); under it the four points' boxes, then the three fades' (each a modulation target: a handle is not one).
 	if (samplePicture_ != nullptr) {
 		// THE FOLDED CARD'S MINI WAVE, under the head (the open card has the plot); every state shows a picture.
 		samplePicture_->setBounds(left, foldedHeight() + 0.5f * kMiniWaveGap, width, kMiniWaveHeight);
@@ -549,6 +538,7 @@ void FmSourceCard::layOut() {
 	if (sampleStrip_ != nullptr) {
 		sampleStrip_->setBounds(left, y, width, samplePlotHeight());
 		sampleStrip_->setVisible(open && sample);
+		placeSampleOverlay();
 		if (sample) {
 			y += samplePlotHeight() + kRowGap;
 		}
@@ -632,7 +622,7 @@ void FmSourceCard::layOut() {
 			y += kBoxHeight + kRowGap;
 		}
 	}
-	// THE PITCH, THE RATIO AND THE STACK: three rows of compact cells (a Sample has the pitch and the ratio, and no stack: it plays one part).
+	// THE PITCH, THE RATIO AND THE STACK: three rows of compact cells (a Sample has them all: its parts read the file at their own detuned speeds).
 	for (std::unique_ptr<FmJoinedCell>& cell : pitchCell_) {
 		cell->setVisible(open && (surface || sample));
 	}
@@ -640,7 +630,7 @@ void FmSourceCard::layOut() {
 		ratioCell_->setVisible(open && (surface || sample));
 	}
 	if (stackCell_ != nullptr) {
-		stackCell_->setVisible(open && surface);
+		stackCell_->setVisible(open && (surface || sample));
 	}
 	octave_->setVisible(open && kind == 2);
 	if (sampleStyle_ != nullptr) {
@@ -672,6 +662,10 @@ void FmSourceCard::layOut() {
 		}
 		y += kBoxHeight + kBoxGap;
 		pitchCell_[1]->setBounds(left, y, width, kBoxHeight);
+		y += kBoxHeight + kBoxGap;
+		if (stackCell_ != nullptr) {
+			stackCell_->setBounds(left, y, width, kBoxHeight);
+		}
 		y += kBoxHeight;
 	}
 	layOutWarps(open, y + kRowGap);
@@ -739,6 +733,13 @@ bool FmSourceCard::updateContent() {
 		for (size_t i = 0; i < stack_.size(); ++i) {
 			stack_[i]->setEnabled(perNote);
 			stack_[i]->setDisabledReason("The stack is played per note: turn Poly on to use it.");
+		}
+		// A RAW SAMPLE PLAYS ONE PART (the file as it is): the whole stack greys, whatever is stored.
+		if (kindNow() == kSampleKind && controlAt(static_cast<size_t>(fsrc::Param::SamplePlayStyle)).value() >= 1.5) {
+			for (std::unique_ptr<ValueBox>& b : stack_) {
+				b->setEnabled(false);
+				b->setDisabledReason("Raw plays the file as it is: one part, with no stack.");
+			}
 		}
 	}
 	if (kindNow() != laidOutKind_ || warpSignature() != laidWarps_) {
@@ -933,6 +934,8 @@ void FmSampleDropFrame::dropFiles(const std::vector<std::string>& paths) {
 
 FmSampleLine::FmSampleLine(std::function<void(const std::string&)> load) : FmSampleDropFrame(std::move(load)) { installTooltipHover(*this, *this); }
 
+float FmSampleLine::wantedWidth() const { return textWidth(line_, font(kKnobReadoutSize)) + 8.0f; }
+
 std::string FmSampleLine::shownForTest() const {
 	const visage::Font& face = font(kKnobReadoutSize);
 	const float room = std::max(0.0f, width() - 8.0f);
@@ -954,10 +957,11 @@ std::string FmSampleLine::shownForTest() const {
 
 void FmSampleLine::draw(visage::Canvas& canvas) {
 	// THE SAMPLE'S LINE: the file's name in ink; a failure, or why there is no sound, muted.
-	canvas.setColor(kSurface);
-	canvas.roundedRectangle(0.0f, 0.0f, width(), height(), 4.0f);
+	// ON A BACKING OF ITS OWN, so it reads over the wave under it.
+	canvas.setColor(withAlpha(kVoid, 0.8f));
+	canvas.roundedRectangle(0.0f, 0.0f, width(), height(), 3.0f);
 	canvas.setColor(plays_ ? kInk : kMuted);
-	canvas.text(shownForTest(), font(kKnobReadoutSize), visage::Font::kCenter, 4.0f, 0.0f, std::max(0.0f, width() - 8.0f), height());
+	canvas.text(shownForTest(), font(kKnobReadoutSize), visage::Font::kLeft, 4.0f, 0.0f, std::max(0.0f, width() - 8.0f), height());
 }
 
 
@@ -983,9 +987,25 @@ const char* FmSampleChip::tooltipAt(visage::Point) const {
 
 void FmSampleChip::draw(visage::Canvas& canvas) {
 	canvas.setColor(kSurface);
-	canvas.roundedRectangle(0.0f, 0.0f, width(), height(), 4.0f);
+	canvas.roundedRectangle(0.0f, 0.0f, width(), height(), 3.0f);
 	canvas.setColor(available_ ? kInk : withAlpha(kMuted, 0.5f));
 	canvas.text("Load", font(kKnobReadoutSize), visage::Font::kCenter, 0.0f, 0.0f, width(), height());
+}
+
+void FmSourceCard::placeSampleOverlay() {
+	// THE NAME AT THE PLOT'S TOP LEFT AND LOAD AT ITS TOP RIGHT, over the wave: the name takes what it wants of the room Load leaves.
+	if (sampleStrip_ == nullptr || load_ == nullptr || sampleLineFrame_ == nullptr) {
+		return;
+	}
+	const bool show = sampleStrip_->isVisible();
+	const float x = sampleStrip_->x();
+	const float y = sampleStrip_->y() + 2.0f;
+	const float w = sampleStrip_->width();
+	load_->setBounds(x + w - FmSampleChip::kWidth - 2.0f, y, FmSampleChip::kWidth, FmSampleChip::kHeight);
+	load_->setVisible(show);
+	const float room = std::max(0.0f, w - FmSampleChip::kWidth - 8.0f);
+	sampleLineFrame_->setBounds(x + 2.0f, y, std::min(sampleLineFrame_->wantedWidth(), room), FmSampleLine::kHeight);
+	sampleLineFrame_->setVisible(show);
 }
 
 void FmSourceCard::tellSample() {
@@ -1010,6 +1030,7 @@ void FmSourceCard::tellSample() {
 	const bool plays = storage != nullptr && fsrc::hasSample(storage) && fsrc::sampleUnavailableReason(storage).empty() && fsrc::sampleLoadFailure(storage).empty();
 	if (sampleLineFrame_ != nullptr) {
 		sampleLineFrame_->setLine(line, plays);
+		placeSampleOverlay();
 	}
 	load_->setSays(line);
 	load_->setAvailable(storage != nullptr && FileDialog::available()); // live wherever a file dialog can be opened, with a file or without; elsewhere a drop on the plot loads

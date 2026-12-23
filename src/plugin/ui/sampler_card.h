@@ -69,6 +69,10 @@ public:
 		bool pointsNeedFile = false;
 		/// THE LOOP'S SEAM, while it has one: the crossfade as a share of the loop (0 with none, or when the loop has no seam). Drawn as a window before the loop's end.
 		std::function<double()> seam;
+		/// THE PLOT'S TOP BAND IS THE WAVE'S (the FM Oscillator's Sample row): the file's name and Load are frames drawn over the wave, not a band above it.
+		bool labelOverWave = false;
+		/// WHAT THE PLOT SAYS UNDER THE POINTER AWAY FROM EVERY MARKER (the tooltip), when it says anything.
+		std::function<std::string()> hint;
 	};
 	SampleStrip(Roads roads, DeviceControl& start, DeviceControl& end, DeviceControl& loopStart, DeviceControl& loopEnd, DeviceControl& loop);
 
@@ -116,6 +120,7 @@ private:
 	DeviceControl* loopEnd_;
 	DeviceControl* loop_;
 	int dragging_ = -1;
+	mutable std::string hint_;
 };
 
 /// **THE LOAD BUTTON** on the card and in its window (the window holds all the card does): a press opens the file dialog. It edits no

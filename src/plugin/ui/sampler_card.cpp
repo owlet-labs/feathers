@@ -158,7 +158,14 @@ void SampleStrip::dropFiles(const std::vector<std::string>& paths) {
 
 const char* SampleStrip::tooltipAt(visage::Point local) const {
 	const int m = markerAt(local.x);
-	return m >= 0 ? marker(m).desc().tooltip : nullptr;
+	if (m >= 0) {
+		return marker(m).desc().tooltip;
+	}
+	if (roads_.hint) {
+		hint_ = roads_.hint();
+		return hint_.empty() ? nullptr : hint_.c_str();
+	}
+	return nullptr;
 }
 
 void SampleStrip::offeredControls(std::vector<Offered>& out) const {
@@ -189,7 +196,7 @@ void SampleStrip::draw(visage::Canvas& canvas) {
 	const auto h = static_cast<float>(height());
 	canvas.setColor(withAlpha(kVoid, 0.6f));
 	canvas.roundedRectangle(0.0f, 0.0f, w, h, 3.0f);
-	const float top = kLabelHeight + 2.0f;
+	const float top = roads_.labelOverWave ? kInset : kLabelHeight + 2.0f;
 	const float wave = std::max(1.0f, h - top - kInset);
 	const float mid = top + 0.5f * wave;
 	const std::vector<float> peaks = roads_.peaks ? roads_.peaks() : std::vector<float> {};

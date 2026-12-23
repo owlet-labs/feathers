@@ -153,8 +153,8 @@ std::set<fs::Param> cardShows(int kind) {
 		out.insert(fs::Param::Level);
 	}
 	else if (kind == static_cast<int>(fs::Kind::Sample)) {
-		// A SAMPLE: its file's controls and a Basic slot's pitch; one part (no stack), no start phase, no shapes.
-		for (const fs::Param p : { fs::Param::Level, fs::Param::PitchOct, fs::Param::PitchSemi, fs::Param::Coarse, fs::Param::Fine, fs::Param::RatioNum, fs::Param::RatioDen, fs::Param::SampleRoot, fs::Param::SampleStart, fs::Param::SampleEnd, fs::Param::SampleLoop,
+		// A SAMPLE: its file's controls, a Basic slot's pitch and its stack; no start phase, no shapes.
+		for (const fs::Param p : { fs::Param::StackCount, fs::Param::StackDetune, fs::Param::StackSpread, fs::Param::Level, fs::Param::PitchOct, fs::Param::PitchSemi, fs::Param::Coarse, fs::Param::Fine, fs::Param::RatioNum, fs::Param::RatioDen, fs::Param::SampleRoot, fs::Param::SampleStart, fs::Param::SampleEnd, fs::Param::SampleLoop,
 		                         fs::Param::SamplePlay, fs::Param::SampleLoopStart, fs::Param::SampleLoopEnd, fs::Param::SampleCrossfade, fs::Param::SampleFadeIn, fs::Param::SampleFadeOut,
 		                         fs::Param::SampleSpeed, fs::Param::SampleReverse, fs::Param::SampleKeyFollow, fs::Param::SamplePlayStyle }) {
 			out.insert(p);
@@ -2765,6 +2765,18 @@ TEST_CASE("fm card: in the rack the Oscillator's card holds the unit's 336 at it
 			for (size_t j = i + 1; j < frames.size(); ++j) {
 				const visage::Bounds b = frames[j]->bounds();
 				const bool apart = a.right() <= b.x() + 0.5f || b.right() <= a.x() + 0.5f || a.bottom() <= b.y() + 0.5f || b.bottom() <= a.y() + 0.5f;
+				// THE FILE'S NAME AND LOAD ARE DRAWN OVER THE PLOT, by design: they overlap it (and are inside it), and nothing else.
+				const visage::Frame* strip = card->sampleStripForTest();
+				const auto overlay = [&](const visage::Frame* fr) { return fr == card->sampleLineFrameForTest() || fr == card->loadChipForTest(); };
+				if (overlay(frames[i]) != overlay(frames[j]) && (frames[i] == strip || frames[j] == strip)) {
+					const visage::Bounds inner = overlay(frames[i]) ? a : b;
+					const visage::Bounds outer = overlay(frames[i]) ? b : a;
+					CHECK(inner.x() >= outer.x() - 0.01f);
+					CHECK(inner.right() <= outer.right() + 0.01f);
+					CHECK(inner.y() >= outer.y() - 0.01f);
+					CHECK(inner.bottom() <= outer.bottom() + 0.01f);
+					continue;
+				}
 				CHECK(apart);
 			}
 		}
@@ -3494,7 +3506,7 @@ TEST_CASE("fm card: a FOLDED Sample oscillator's mini wave takes a dropped sampl
 	feathers::ui::FmSampleLine* line = card->sampleLineFrameForTest();
 	REQUIRE(line->isVisible());
 	const visage::Point onLine { line->x() + 0.5f * line->width(), line->y() + 0.5f * line->height() };
-	CHECK(dropTargetAt(*card, onLine, { path }) == line);
+	CHECK(dropTargetAt(*card, onLine, { path }) == card->sampleStripForTest()); // the name is drawn over the plot and passes the mouse to it: the plot takes the drop
 	CHECK(dropTargetAt(*card, onLine, { "/tmp/notes.txt" }) == nullptr);
 }
 
@@ -3586,7 +3598,7 @@ TEST_CASE("fm card: a FOLDED Sample oscillator's mini wave repaints when the sam
 	CHECK(r.card->samplePictureToldForTest() == mini + 1);
 }
 
-TEST_CASE("fm card: the Sample's Play style greys what it does not use, with a reason, and hides nothing: Key Follow only in Keyed, the pitch cells (Octave, Semitones, ratio, Coarse, Fine) only not in Raw") {
+TEST_CASE("fm card: the Sample's Play style greys what it does not use, with a reason, and hides nothing: Key Follow only in Keyed, the pitch cells (Octave, Semitones, ratio, Coarse, Fine) and the stack (Stack, Detune, Spread) only not in Raw") {
 	SamplePictureRig r;
 	const std::string a = SamplePictureRig::fileIn("fm_style_a", "style.wav", 3.0);
 	REQUIRE(r.load(a));
@@ -3610,19 +3622,40 @@ TEST_CASE("fm card: the Sample's Play style greys what it does not use, with a r
 		(void)r.card->updateContent();
 		CHECK(r.f.head.lane(0)->fieldAt(r.f.head.source(0), static_cast<size_t>(fs::Param::SamplePlayStyle)) == v); // the control is the row's: an index into Keyed, Fixed, Raw
 	};
+	const auto stackBoxes = [&] {
+		std::vector<feathers::ui::ValueBox*> out;
+		for (size_t i = 0; i < 3; ++i) {
+			out.push_back(r.card->stackBoxForTest(i));
+			REQUIRE(out.back() != nullptr);
+		}
+		return out;
+	};
 	setStyle(0.0); // KEYED: everything live
 	CHECK(key->enabled());
+	for (feathers::ui::ValueBox* b : stackBoxes()) {
+		CHECK(b->enabled());
+		CHECK(b->isVisible());
+	}
 	for (feathers::ui::ValueBox* b : pitchCells()) {
 		REQUIRE(b != nullptr);
 		CHECK(b->enabled());
 	}
-	setStyle(1.0); // FIXED: Key Follow has nothing to follow; the pitch cells still move it
+	setStyle(1.0); // FIXED: Key Follow has nothing to follow; the pitch cells and the stack still move it
+	for (feathers::ui::ValueBox* b : stackBoxes()) {
+		CHECK(b->enabled());
+	}
 	CHECK_FALSE(key->enabled());
 	CHECK(key->isVisible()); // greyed, not hidden
 	for (feathers::ui::ValueBox* b : pitchCells()) {
 		CHECK(b->enabled());
 	}
-	setStyle(2.0); // RAW: no pitch at all
+	setStyle(2.0); // RAW: no pitch at all, and one part: the whole stack greys, whatever is stored
+	for (feathers::ui::ValueBox* b : stackBoxes()) {
+		CHECK_FALSE(b->enabled());
+		CHECK(b->isVisible());
+		REQUIRE(b->disabledReason() != nullptr);
+		CHECK(std::string(b->disabledReason()).find("Raw plays the file as it is") == 0);
+	}
 	CHECK_FALSE(key->enabled());
 	CHECK(key->isVisible());
 	for (feathers::ui::ValueBox* b : pitchCells()) {
@@ -3684,6 +3717,9 @@ TEST_CASE("fm card: in the rack the Sample's pitch cells and its play style besi
 	f.head.setSource(0, fs::Param::Fine, -100.0);
 	f.head.setSource(0, fs::Param::RatioNum, 16.0);
 	f.head.setSource(0, fs::Param::RatioDen, 16.0);
+	f.head.setSource(0, fs::Param::StackCount, 8.0);
+	f.head.setSource(0, fs::Param::StackDetune, 50.0);
+	f.head.setSource(0, fs::Param::StackSpread, 1.0);
 	for (const float scale : { 1.0f, 1.75f }) {
 		editor.setDpiScale(scale);
 		for (const double style : { 0.0, 1.0, 2.0 }) {
@@ -3707,6 +3743,18 @@ TEST_CASE("fm card: in the rack the Sample's pitch cells and its play style besi
 				REQUIRE(box != nullptr);
 				CHECK(layout_check::textFault(*box).empty());
 			}
+			// THE STACK ROW (Stack, Detune 10.00, Spread) at its longest values: each box's text whole, and the three in the card.
+			for (const fs::Param sp : { fs::Param::StackCount, fs::Param::StackDetune, fs::Param::StackSpread }) {
+				visage::Frame* box = card->widgetForTest(sp);
+				REQUIRE(box != nullptr);
+				CHECK(box->isVisible());
+				CHECK(box->bounds().bottom() <= feathers::ui::kCardUnitHeight + 0.01f);
+			}
+			{
+				const visage::Frame* cell = card->widgetForTest(fs::Param::StackCount); // the joined cell
+				REQUIRE(cell != nullptr);
+				CHECK(layout_check::textFault(*cell).empty());
+			}
 			feathers::ui::SegmentedControl* seg = card->sampleStyleForTest();
 			REQUIRE(seg != nullptr);
 			CHECK(seg->isVisible());
@@ -3719,6 +3767,67 @@ TEST_CASE("fm card: in the rack the Sample's pitch cells and its play style besi
 			CHECK(card->loadChipForTest()->y() > seg->bottom()); // Load stands on the name line, under the Kind row
 			CHECK(layout_check::textFault(*kindBox).empty());
 			CHECK(seg->labelsFit());
+		}
+	}
+	home->addChild(card);
+}
+
+TEST_CASE("fm card: the file's name and Load are drawn over the plot in the rack and pass the mouse to it: a marker under either is still the plot's, and a long name keeps its end, at 1x and 1.75x") {
+	SamplePictureRig r;
+	const std::string path = SamplePictureRig::fileIn("fm_overlay", "feathers-fixture-sample-with-a-very-long-name-1091581.wav", 3.0);
+	REQUIRE(r.load(path));
+	feathers::ui::FmSourceCard* card = r.card;
+	visage::ApplicationEditor editor;
+	editor.setBounds(0.0f, 0.0f, 400.0f, 700.0f);
+	visage::Frame* home = card->parent();
+	editor.addChild(card);
+	card->setPlace(-1, feathers::ui::FmLaneSends {});
+	card->setLaneAxis(feathers::ui::FxCard::LaneAxis::Horizontal);
+	r.f.head.setSource(0, fs::Param::SampleStart, 0.0);
+	r.f.head.setSource(0, fs::Param::SampleEnd, 1.0);
+	for (const float scale : { 1.0f, 1.75f }) {
+		CAPTURE(scale);
+		editor.setDpiScale(scale);
+		card->setBounds(10.0f, 10.0f, card->laneExtent(feathers::ui::kCardUnitHeight), feathers::ui::kCardUnitHeight);
+		card->resized();
+		(void)card->updateContent();
+		CHECK(card->laneHeightAt(card->width()) <= feathers::ui::kCardUnitHeight);
+		feathers::ui::SampleStrip* strip = card->sampleStripForTest();
+		feathers::ui::FmSampleLine* line = card->sampleLineFrameForTest();
+		feathers::ui::FmSampleChip* chip = card->loadChipForTest();
+		REQUIRE((strip != nullptr && line != nullptr && chip != nullptr));
+		// OVER THE PLOT: both inside it, the name left of Load.
+		CHECK(line->x() >= strip->x());
+		CHECK(chip->right() <= strip->right() + 0.01f);
+		CHECK(line->bottom() <= strip->bottom());
+		CHECK(chip->bottom() <= strip->bottom());
+		CHECK(line->right() <= chip->x() + 0.01f);
+		// A LONG NAME KEEPS ITS END: cut from the start, the extension and the last digits whole, and the text inside the frame.
+		const std::string whole = feathers::fx::sampler::displayName(path);
+		const std::string shown = line->shownForTest();
+		CHECK(shown.rfind("...", 0) == 0);
+		CHECK(shown.substr(shown.size() - 12) == whole.substr(whole.size() - 12));
+		CHECK(feathers::ui::textWidth(shown, feathers::ui::font(feathers::ui::kKnobReadoutSize)) <= line->width() - 8.0f);
+		CHECK(std::abs(static_cast<float>(line->nativeWidth()) - scale * line->width()) <= 1.0f);
+		// THE MARKERS UNDER THEM: End at the plot's right edge sits under Load, Start at its left under the name. The hit goes to the plot (the overlays ignore the mouse), which catches the marker by x.
+		struct Under {
+			int marker;
+			double fraction;
+			const visage::Frame* over;
+		};
+		for (const Under u : { Under { 1, 1.0, chip }, Under { 0, 0.0, line } }) {
+			CAPTURE(u.marker);
+			const float x = strip->xOf(u.fraction);
+			const visage::Point inCard { strip->x() + x, u.over->y() + 0.5f * u.over->height() };
+			CHECK(u.over->x() <= inCard.x);
+			CHECK(inCard.x <= u.over->right());
+			CHECK(card->frameAtPoint(inCard) == strip);
+			CHECK(strip->markerAt(x) == u.marker);
+			// AND IT MOVES: dragged to the middle, its control follows.
+			strip->dragForTest(u.marker, x, strip->xOf(0.5));
+			const fs::Param moved = u.marker == 0 ? fs::Param::SampleStart : fs::Param::SampleEnd;
+			CHECK(r.f.head.lane(0)->fieldAt(r.f.head.source(0), static_cast<size_t>(moved)) == doctest::Approx(0.5).epsilon(0.02));
+			r.f.head.setSource(0, moved, u.fraction);
 		}
 	}
 	home->addChild(card);
@@ -4015,6 +4124,11 @@ TEST_CASE("fm card: a Sample oscillator's card at the lane's widths and in the r
 			CHECK(b.x() + b.width() <= card->width() + 0.01f);
 			for (size_t j = i + 1; j < frames.size(); ++j) {
 				CAPTURE(j);
+				// THE NAME AND LOAD ARE OVER THE PLOT by design (inside it: the case for the plot's hits is its own).
+				const auto overlay = [&](const visage::Frame* fr) { return fr == card->sampleLineFrameForTest() || fr == card->loadChipForTest(); };
+				if (overlay(frames[i]) || overlay(frames[j])) {
+					continue;
+				}
 				CHECK_FALSE(overlaps(b, frames[j]->bounds()));
 			}
 		}
@@ -4084,10 +4198,11 @@ TEST_CASE("fm card: captures of a Sample oscillator's card: open with a file in 
 		bool folded;
 		bool rack;
 		int style = 0; ///< the Play style: 0 Keyed, 1 Fixed, 2 Raw
+		int stack = 1; ///< the stack's part count
 	};
 	for (const Shot s : { Shot { "fm_sample_loop_off", true, 0, false, false }, Shot { "fm_sample_loop_forward", true, 1, false, false }, Shot { "fm_sample_loop_pingpong", true, 2, false, false },
 	                      Shot { "fm_sample_folded", true, 1, true, false }, Shot { "fm_sample_rack", true, 1, false, true }, Shot { "fm_sample_nofile", false, 0, false, false },
-	                      Shot { "fm_sample_rack_raw", true, 1, false, true, 2 }, Shot { "fm_sample_rack_fixed", true, 1, false, true, 1 } }) {
+	                      Shot { "fm_sample_rack_raw", true, 1, false, true, 2 }, Shot { "fm_sample_rack_fixed", true, 1, false, true, 1 }, Shot { "fm_sample_rack_keyed_stack4", true, 1, false, true, 0, 4 } }) {
 		visage::ApplicationEditor editor;
 		const float w = 320.0f, h = 640.0f;
 		editor.setBounds(0.0f, 0.0f, w, h);
@@ -4112,6 +4227,7 @@ TEST_CASE("fm card: captures of a Sample oscillator's card: open with a file in 
 		f.head.setSource(0, fs::Param::SampleEnd, 0.9);
 		f.head.setSource(0, fs::Param::SampleLoop, s.loop);
 		f.head.setSource(0, fs::Param::SamplePlayStyle, s.style);
+		f.head.setSource(0, fs::Param::StackCount, s.stack);
 		f.head.setSource(0, fs::Param::SampleLoopStart, 0.3);
 		f.head.setSource(0, fs::Param::SampleLoopEnd, 0.7);
 		f.head.setSource(0, fs::Param::SampleCrossfade, 0.2); // a seam drawn for Forward, none for Ping-pong

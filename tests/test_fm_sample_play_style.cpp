@@ -21,7 +21,7 @@
 //   FIXED  travel = |speed| * (fileRate / hostRate) * cells                       (the note is ignored; Ratio, Octave, Semitones, Coarse and Fine still move it)
 //   RAW    travel = |speed| * (fileRate / hostRate)                               (no note, no cells; the speed and Reverse are the read's own and still apply)
 // where cells = ratio * 2^((12 oct + semi + coarse + fine / 100) / 12). The rows go through `slotControlsOf`, the road a card's controls take to the voice.
-// A STACKED SAMPLE reads the file once a part: each part from the play point, at the style's speed times its place in the fan (2^(fan x cents / 1200), fan = p/(n-1) - 1/2); Raw has no pitch, so no detune.
+// A STACKED SAMPLE reads the file once a part: each part from the play point, at the style's speed times its place in the fan (2^(fan x cents / 1200), fan = p/(n-1) - 1/2); Raw plays one part, whatever stack is stored.
 
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include "doctest.h"
@@ -69,6 +69,7 @@ struct Row {
 	int ratioNum = 1, ratioDen = 1;
 	int stackCount = 1;
 	float stackDetune = 0.0f;
+	float stackSpread = 0.0f;
 	double speed = 1.0;
 	bool reverse = false;
 };
@@ -87,6 +88,7 @@ fmx::Controls controlsOf(const Row& r) {
 	st.ratioDen = r.ratioDen;
 	st.stackCount = r.stackCount;
 	st.stackDetune = r.stackDetune;
+	st.stackSpread = r.stackSpread;
 	st.sampleSpeed = static_cast<float>(r.speed);
 	st.sampleReverse = r.reverse;
 	fmx::Controls c;
@@ -283,15 +285,23 @@ TEST_CASE("sample play style: in Keyed and Fixed each part of a stack reads the 
 	}
 }
 
-TEST_CASE("sample play style: in Raw every part of a stack plays the file at its own rate, the stack's detune taken out with the pitch cells") {
-	for (const int n : { 1, 2, 8 }) {
+TEST_CASE("sample play style: Raw plays one part at any stored stack, sample for sample as a stack of one does, and it reads the file at its own rate") {
+	for (const int n : { 2, 4, 8 }) {
 		CAPTURE(n);
-		const Row r = stackedRow(kRaw, n, 40.0f);
-		fmx::Voice v = makeVoice(controlsOf(r), 1.3 * kA4);
-		for (int p = 0; p < n; ++p) {
-			CAPTURE(p);
-			CHECK(std::fabs(partTravelOf(v, p) - fileOverHost()) * kBlock < kTol);
+		const Row one = stackedRow(kRaw, 1, 0.0f);
+		Row many = stackedRow(kRaw, n, 40.0f);
+		many.stackSpread = 0.8f;
+		fmx::Voice a = makeVoice(controlsOf(one), 1.3 * kA4);
+		fmx::Voice b = makeVoice(controlsOf(many), 1.3 * kA4);
+		CHECK(b.partsForTest(0) == 1);
+		std::vector<float> oa(4096), ob(4096);
+		for (size_t at = 0; at < oa.size(); at += 32) {
+			a.renderMono(oa.data() + at, 32);
+			b.renderMono(ob.data() + at, 32);
 		}
+		CHECK(oa == ob); // the same level and the same samples
+		CHECK(*std::max_element(oa.begin(), oa.end()) > 0.01f); // not vacuous: it sounds
+		CHECK(std::fabs(partTravelOf(b, 0) - fileOverHost()) * kBlock < kTol);
 	}
 }
 
@@ -322,7 +332,8 @@ TEST_CASE("sample play style: every part of a stack starts at the play point, in
 		const Row r = stackedRow(style, 5, 40.0f);
 		fmx::Voice v = makeVoice(controlsOf(r), kA4);
 		render(v, 64);
-		for (int p = 0; p < 5; ++p) {
+		REQUIRE(v.partsForTest(0) == (style == kRaw ? 1 : 5)); // Raw plays one part
+		for (int p = 0; p < v.partsForTest(0); ++p) {
 			CAPTURE(p);
 			// 64 host samples at under 3 frames each: every part is within about 200 frames of the play point, none ahead of its own speed's distance.
 			const double at = v.samplePartHeadForTest(0, p).frame - 1000.0;
@@ -332,7 +343,7 @@ TEST_CASE("sample play style: every part of a stack starts at the play point, in
 		render(v, 5000);
 		v.noteOn(kA4, 9); // a retrigger: every part from the play point again
 		render(v, 64);
-		for (int p = 0; p < 5; ++p) {
+		for (int p = 0; p < v.partsForTest(0); ++p) {
 			CAPTURE(p);
 			const double at = v.samplePartHeadForTest(0, p).frame - 1000.0;
 			CHECK(at > 0.0);

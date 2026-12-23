@@ -104,7 +104,10 @@ namespace feathers::fx::fmsource {
 		if (style == 2) {
 			a.coarseSemitones = 0.0f;
 			a.fineCents = 0.0f;
-			a.detuneCents = 0.0f; // the stack's detune is a pitch too: its parts then play the file at the same speed, and Parts and Spread still thicken and widen them
+			// RAW PLAYS ONE PART: identical copies would only add up louder (a coherent sum) and a spread of them only moves level, so the whole stack is taken out, whatever count is stored.
+			a.parts = 1;
+			a.detuneCents = 0.0f;
+			a.spread = 0.0f;
 		}
 	}
 	return a;

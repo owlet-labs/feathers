@@ -540,6 +540,28 @@ struct SweepTally {
 	size_t named = 0;
 };
 
+/// **A SELECTOR WHOSE FACE PRINTS A SHORT NAME SAYS THE CHOSEN NAME IN FULL FIRST** (`ZoneSelect::tooltipAt`: the Eroder's
+/// "Soft" stays as it is, where Murmuration's "Shim" answers "Shimmer - ..."). The full name is restated from the
+/// CONTROL — its declared choice at its value — and set against what the face prints; empty where the face prints
+/// that name whole, so a selector that prefixes a name it already shows fails.
+std::string chosenNameBehindShortFace(visage::Frame* leaf, const device::Modulatable& control) {
+	auto* select = dynamic_cast<ui::ZoneSelect*>(leaf);
+	if (auto* cell = dynamic_cast<ui::ModeValueCell*>(leaf)) {
+		select = &cell->select();
+	}
+	if (select == nullptr || &select->control() != &control) {
+		return {};
+	}
+	const device::ParamDesc& d = control.desc();
+	if (d.unit != device::Unit::Choice || d.names.empty()) {
+		return {};
+	}
+	const long last = static_cast<long>(d.names.size()) - 1;
+	const char* name = d.names[static_cast<size_t>(std::clamp(std::lround(control.value() - d.min), 0L, last))];
+	const std::string chosen = name != nullptr ? name : "";
+	return !chosen.empty() && select->faceText() != chosen ? chosen : std::string {};
+}
+
 /// HOVER, WAIT, READ; then PRESS, READ — for every reachable leaf of `host`. `desc` is the device the
 /// host shows, and every text shown must be one of ITS declared tooltips.
 void sweepHost(visage::Frame* host, const device::Descriptor& desc, SweepTally& tally, const std::string& where) {
@@ -593,10 +615,15 @@ void sweepHost(visage::Frame* host, const device::Descriptor& desc, SweepTally& 
 			const char* why = control->unavailable();
 			// AND A SHORTENED OR CUT LABEL'S FULL NAME AT ITS START.
 			// AND A SURFACE'S OWN TEXT (`setTooltipOverride`: a mode's wording, Pattern's Degree and Thru) when it has set one.
-			CHECK(layer.text() == expectedWithFull(full, why != nullptr       ? std::string(why)
-			                                             : reasoned           ? std::string(vb->disabledReason())
-			                                             : control->tooltipOverride() != nullptr ? std::string(control->tooltipOverride())
-			                                                                  : declaredText(control->desc())));
+			// AND A SHORT-FACED SELECTOR'S CHOSEN NAME before all of it (`chosenNameBehindShortFace`).
+			std::string expected = why != nullptr                          ? std::string(why)
+			                       : reasoned                              ? std::string(vb->disabledReason())
+			                       : control->tooltipOverride() != nullptr ? std::string(control->tooltipOverride())
+			                                                               : declaredText(control->desc());
+			if (const std::string chosen = chosenNameBehindShortFace(leaf, *control); !chosen.empty()) {
+				expected = chosen + " - " + expected;
+			}
+			CHECK(layer.text() == expectedWithFull(full, expected));
 		}
 		else {
 			// THE REST AFTER A FULL-NAME PREFIX is the declaration (a pill answers for two).

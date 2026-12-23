@@ -1361,13 +1361,40 @@ TEST_CASE("the obstacles' and the space's laws, restated: none of anything at Am
 	}
 	CHECK(marble::gapsOf(0, 0.5f, 1.0f).count == 3); // the value deals how many
 	CHECK(marble::gapsOf(0, -0.5f, 1.0f).count == 1);
-	// BUMPERS: the first throw Amount x (0.15 + 0.35 x ½), each next 0.6 of the last at 0, none under kMinBump
+	// BUMPERS: the first throw Amount x (0.15 + 0.35 x ½), each next 0.6 of the last at 0
 	const marble::Bumper b = marble::bumperOf(0.0f, 1.0f);
 	CHECK(b.reach == doctest::Approx(0.325));
 	CHECK(b.decay == doctest::Approx(0.6));
 	CHECK(marble::bumpReach(b, 2) == doctest::Approx(0.325 * 0.36));
-	CHECK(marble::bumpReach(b, 9) == 0.0);
 	CHECK(marble::bumperOf(0.0f, 0.0f).reach == 0.0);
+	{
+		// THE ROLL BACK: in its time a marble from a quarter of a 1 s ramp's mean speed, gaining speed evenly so it crosses
+		// (1 - kLandAt) of the ramp in the ramp's time, covers exactly the throw (restated: v0 t + a t² / 2).
+		const double roll = kSampleRate;
+		const double v0 = 0.25 / roll;
+		const double a = 2.0 * (1.0 - marble::kLandAt) * 0.75 / ((1.0 - marble::kLandAt) * roll * (1.0 - marble::kLandAt) * roll);
+		for (const double r : { 0.325, 0.05, 0.001 }) {
+			CAPTURE(r);
+			const double t = marble::bumpSamplesOf(r, 1.0, roll);
+			CHECK(v0 * t + 0.5 * a * t * t == doctest::Approx(r).epsilon(1e-9));
+			// at twice the speed, half the distance in the same time... and a small throw is nearly r / v0: a coin's
+			// geometric gaps
+			CHECK(marble::bumpSamplesOf(r, 2.0, roll) < t);
+		}
+		CHECK(marble::bumpSamplesOf(0.001, 1.0, roll) == doctest::Approx(0.001 / v0).epsilon(0.02));
+		// IT THROWS WHILE THE ROLL BACK IS A KNOCK OF ITS OWN, kMinBumpSeconds or more; never past kMaxBumps.
+		int last = 0;
+		while (marble::bumpThrows(b, last, 1.0, roll, kSampleRate)) {
+			++last;
+		}
+		CHECK(marble::bumpSamplesOf(marble::bumpReach(b, last - 1), 1.0, roll) >= 0.012 * kSampleRate);
+		CHECK(marble::bumpSamplesOf(marble::bumpReach(b, last), 1.0, roll) < 0.012 * kSampleRate);
+		CHECK(last > 4); // a rattle, not two or three knocks
+		const marble::Bumper sticky { 0.5, 0.8 };
+		CHECK_FALSE(marble::bumpThrows(sticky, 48, 1.0, 1.0e9, kSampleRate)); // never past kMaxBumps
+		CHECK(marble::bumpThrows(sticky, 47, 1.0, 1.0e9, kSampleRate));
+		CHECK_FALSE(marble::bumpThrows(marble::Bumper {}, 0, 1.0, roll, kSampleRate));
+	}
 	// RAMP VAR: the knob's slope at Amount 0, each ramp within Amount x ½ of it otherwise
 	for (int level = 0; level < marble::kMaxLevels; ++level) {
 		CHECK(marble::rampSlopeOf(level, 0.4f, 1.3f, 0.0f) == 0.4f);
@@ -1484,7 +1511,7 @@ TEST_CASE("Gaps: a rolling marble over a hole drops straight through, onto the r
 	CHECK(static_cast<double>(below - top) < crossing + fall - 100.0);
 }
 
-TEST_CASE("Bumpers: a ramp's end throws the marble back, each throw the decay of the last, until it falls off") {
+TEST_CASE("Bumpers: a ramp's end throws the marble back, each throw the decay of the last, and it settles like a coin - each knock sooner and quieter, into a buzz - then falls off") {
 	marble::Settings s = allWet();
 	s.levels = 1;
 	s.bounce = 0.0f;
@@ -1495,21 +1522,47 @@ TEST_CASE("Bumpers: a ramp's end throws the marble back, each throw the decay of
 	prepared(e, s);
 	(void)render(e, hitAt(static_cast<size_t>(3.0 * kSampleRate), 1000));
 	const marble::Bumper b = marble::bumperOf(0.0f, 1.0f);
+	// THE ROLL BACK, RESTATED: from rest at the throw, the k-th sample on moves v0 + a k (the ramp's own start speed and
+	// even gain), so it is back at the bumper on the first n with n v0 + a n (n - 1) / 2 >= the throw.
+	const double roll = marble::rollSecondsOf(s.slope) * kSampleRate;
+	const double cross = (1.0 - marble::kLandAt) * roll;
+	const double v0 = 0.25 / roll;
+	const double a = 2.0 * (1.0 - marble::kLandAt) * 0.75 / (cross * cross);
+	const auto backAfter = [&](double r) {
+		const double t = (std::sqrt(v0 * v0 + 2.0 * a * r) - v0) / a;
+		return t;
+	};
+	// IT THROWS WHILE THE ROLL BACK IS 12 ms OR MORE.
 	int expected = 0;
-	while (marble::bumpReach(b, expected) > 0.0) {
+	while (backAfter(b.reach * std::pow(b.decay, expected)) >= 0.012 * kSampleRate) {
 		++expected;
 	}
-	REQUIRE(expected >= 3);
+	REQUIRE(expected >= 6);
 	CHECK(e.bumpsForTest() == static_cast<uint64_t>(expected));
 	int k = 0;
+	uint64_t prev = 0;
+	double prevGap = 1.0e18;
 	for (const auto& x : eventsOf(e)) {
 		if (x.cause != Engine::Cause::Bump) {
 			continue;
 		}
 		CAPTURE(k);
-		CHECK(x.gain == doctest::Approx(marble::bumpReach(b, k) / b.reach)); // the top ramp's gain is 1
+		CHECK(x.gain == doctest::Approx(b.reach * std::pow(b.decay, k) / b.reach)); // the top ramp's gain is 1
+		if (k > 0) {
+			// EACH KNOCK THE ROLL BACK OVER THE LAST THROW AFTER THE ONE BEFORE, to within a sample — sooner each time
+			const double gap = static_cast<double>(x.at - prev);
+			CHECK(std::fabs(gap - backAfter(b.reach * std::pow(b.decay, k - 1))) <= 1.5);
+			CHECK(gap < prevGap);
+			prevGap = gap;
+		}
+		prev = x.at;
 		++k;
 	}
+	CHECK(k == expected);
+	// IT ENDS IN THE BUZZ: the last throw's roll back is 12 ms or more and the throw after it would be under, so the last
+	// gap heard — the roll back over the throw before the last — is under 12 ms / decay² (each roll back about decay of
+	// the one before)
+	CHECK(prevGap < 0.012 * kSampleRate / (b.decay * b.decay));
 	CHECK(e.onTrackForTest() == 0); // and it fell off in the end
 }
 

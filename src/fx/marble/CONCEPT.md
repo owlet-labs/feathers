@@ -37,7 +37,8 @@ engine has them, so what you see rolling is what you hear.
   tones).
 - **Obstacles** (what is on the track: a kind with its own value, and Amount): Gaps (holes in the
   ramps a marble drops straight through), Bumpers (posts at the ramps' ends that throw a marble back up for another
-  pass), Ramp Var (each ramp its own slope), Gravity (every fall, bounce and roll stretched or squeezed), or Twist
+  pass, each throw shorter: it settles as a coin does on a table, each knock sooner and quieter, rattling into a buzz
+  before it falls off the end), Ramp Var (each ramp its own slope), Gravity (every fall, bounce and roll stretched or squeezed), or Twist
   (all four at once, each shaped by its own value, Twist's value walking through combinations of them). The
   picture draws them: the holes as breaks, the bumpers as posts, each ramp at its own tilt.
 - **Space** (where the run is: the same shape): Depth (lower ramps further away, quieter and darker), Spread (each

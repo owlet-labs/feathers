@@ -710,8 +710,13 @@ struct Gaps {
 //-- BUMPERS ----------------------------------------------------------------------------------------//
 
 /// A BUMPER AT A RAMP'S END throws the marble back up it: the first throw Amount x its reach (0.15 .. 0.5 of the ramp,
-/// from the value), each next one `decay` (0.4 .. 0.8) of the last, until a throw would be under kMinBump and it falls.
-inline constexpr double kMinBump = 0.03;
+/// from the value), each next one `decay` (0.4 .. 0.8) of the last. IT SETTLES AS A COIN DOES ON A TABLE: a small throw
+/// rolls back at about the ramp's starting speed, so each knock comes `decay` sooner than the last and `decay` quieter,
+/// a rattle quickening into a buzz — and the train ends when the roll back would be under kMinBumpSeconds, the buzz's
+/// own grain, and the marble falls off the end. Never more than kMaxBumps (a ramp's roll far longer than a song's
+/// patience still ends).
+inline constexpr double kMinBumpSeconds = 0.012;
+inline constexpr int kMaxBumps = 48;
 struct Bumper {
 	double reach = 0.0;
 	double decay = 0.0;
@@ -721,10 +726,25 @@ struct Bumper {
 	const double a = static_cast<double>(std::clamp(amount, 0.0f, 1.0f));
 	return { a * (0.15 + 0.35 * clackTriangle(c * 0.5 + 0.25)), 0.4 + 0.4 * clackTriangle(c * kPhiHalfDown + 0.25) };
 }
-/// THE THROW AFTER `bumps` THROWS ALREADY, along the ramp; 0 when it is too small and the marble falls instead.
+/// THE THROW AFTER `bumps` THROWS ALREADY, along the ramp — whether it is thrown is `bumpThrows`.
 [[nodiscard]] inline double bumpReach(const Bumper& b, int bumps) noexcept {
-	const double r = b.reach * std::pow(b.decay, bumps);
-	return r >= kMinBump ? r : 0.0;
+	return b.reach * std::pow(b.decay, bumps);
+}
+/// HOW LONG A THROW OF `reach` TAKES TO ROLL BACK TO THE BUMPER, in samples: from the ramp's starting speed, gaining
+/// speed as every roll does (`speedOf`), at `share` of the ramp's speed over a roll of `rollSamples`.
+[[nodiscard]] inline double bumpSamplesOf(double reach, double share, double rollSamples) noexcept {
+	const double v0 = speedOf(share, 0.0, rollSamples);
+	const double a = speedOf(share, 1.0, rollSamples) - v0;
+	if (!(reach > 0.0) || !(v0 > 0.0)) {
+		return 0.0;
+	}
+	return a > 0.0 ? (std::sqrt(v0 * v0 + 2.0 * a * reach) - v0) / a : reach / v0;
+}
+/// WHETHER THE BUMPER THROWS AGAIN after `bumps` throws: the roll back is still a knock of its own, not the buzz.
+[[nodiscard]] inline bool bumpThrows(const Bumper& b, int bumps, double share, double rollSamples,
+                                     double sampleRate) noexcept {
+	return b.reach > 0.0 && bumps < kMaxBumps
+	       && bumpSamplesOf(bumpReach(b, bumps), share, rollSamples) >= kMinBumpSeconds * sampleRate;
 }
 
 //-- RAMP VAR ---------------------------------------------------------------------------------------//
@@ -1077,7 +1097,7 @@ inline constexpr fx::ParamDesc kParamDescs[] = {
 	{.key = "marble_obstacle_bumpers", .name = "Marble Run Bumpers",
 	 .min = -kKindCoordMax, .max = kKindCoordMax, .def = 0.0, .stepped = false, .unit = fx::ParamUnit::Number,
 	 .names = {}, .modulatable = true, .offsetsMayLeaveRange = false,
-	 .tooltip = "Bumpers: posts at the ramps' ends that throw a marble back up for another pass; its value sets how far and how fast they fade. It keeps turning, never the same twice",
+	 .tooltip = "Bumpers: posts at the ramps' ends that throw a marble back up for another pass, each throw shorter, so it rattles quicker and quieter into a buzz like a coin settling, then falls off; its value sets how far and how fast they fade. It keeps turning, never the same twice",
 	 .zones = 0, .modSpan = 1.0, .gateControl = kObstacleKindControl,
 	 .gateMask = (1u << static_cast<unsigned>(ObstacleKind::Bumpers)) | kObstacleTwistBit, .shortName = "Bumpers"},
 	{.key = "marble_obstacle_ramp_var", .name = "Marble Run Ramp Var",

@@ -708,10 +708,10 @@ void MarbleRun::processFrames(float* left, float* right, int frames, bool mono) 
 					dropToNext(s, levels, acrossOf(s.level, s.x));
 				}
 				else if (s.x >= 1.0) {
-					const double reach = bumpersOn_ ? bumpReach(bumper_, s.bumps) : 0.0;
-					if (reach > 0.0) {
+					if (bumpersOn_ && bumpThrows(bumper_, s.bumps, s.share, rollOf(s), sampleRate_)) {
+						const double reach = bumpReach(bumper_, s.bumps);
 						// A BUMPER THROWS IT BACK UP THE RAMP: a knock of its own (a replay and, with Clack up, a tick),
-						// and from there it rolls down again from slow.
+						// and from there it rolls down again from slow — each throw shorter, so each knock sooner: it settles.
 						const double share = reach / std::max(1.0e-12, bumper_.reach);
 						s.x = 1.0 - reach;
 						s.rampT = 0.0;

@@ -1,0 +1,28 @@
+# Schema ledger for pond (backlog JF, split per device by NY.1). Checked by tests/test_state_ledger.cpp, whose banner says what each
+# difference means: a new line is pasted, a harmless change is refreshed (FEATHERS_LEDGER_WRITE=1), a MEANING change is a new key or a schema bump.
+device pond - schema=1
+param pond pond_enabled unit=choice choice=Off|On
+param pond pond_size unit=log_hertz min=4.906890595608519 max=10.965784284662087 stepped=0
+param pond pond_key unit=choice choice=Off|On
+param pond pond_semis unit=number min=-24 max=24 stepped=0
+param pond pond_shore unit=choice choice=Square|Round
+param pond pond_length unit=percent min=0 max=1 stepped=0
+param pond pond_surface unit=percent min=0 max=1 stepped=0
+param pond pond_decay unit=log_seconds min=-4.321928094887363 max=4.321928094887363 stepped=0
+param pond pond_murk unit=percent min=0 max=1 stepped=0
+param pond pond_stone_x unit=percent min=0 max=1 stepped=0
+param pond pond_stone_y unit=percent min=0 max=1 stepped=0
+param pond pond_throw unit=percent min=0 max=1 stepped=0
+param pond pond_splash unit=percent min=0 max=1 stepped=0
+param pond pond_rain unit=percent min=0 max=1 stepped=0
+param pond pond_left_x unit=percent min=0 max=1 stepped=0
+param pond pond_left_y unit=percent min=0 max=1 stepped=0
+param pond pond_right_x unit=percent min=0 max=1 stepped=0
+param pond pond_right_y unit=percent min=0 max=1 stepped=0
+param pond pond_bob unit=percent min=0 max=1 stepped=0
+param pond pond_bob_rate unit=log_hertz min=-3.321928094887362 max=2 stepped=0
+param pond pond_still unit=choice choice=Off|On
+param pond pond_hp_wet unit=log_hertz min=4.321928094887362 max=12.965784284662087 stepped=0
+param pond pond_sub_thru unit=choice choice=Off|On
+param pond pond_mix unit=percent min=0 max=1 stepped=0
+param pond pond_seed unit=number min=0 max=9999 stepped=1

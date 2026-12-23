@@ -8199,3 +8199,112 @@ TEST_CASE("Murmuration's Arp and Motion are mode cells: short names on the face,
 	CHECK(motion->activeParam() == static_cast<long>(mur::Param::Glint));
 	CHECK(motion->boxFor(static_cast<size_t>(mur::Param::Glint))->control().value() == doctest::Approx(7.5));
 }
+
+TEST_CASE("Murmuration's card: the flock's handles are modulation targets - an arm reaches and lights them, an armed press routes along the handle's own axis") {
+	namespace mur = fx::murmuration;
+	Fixture f;
+	f.editor.setBounds(0, 0, rack::RackEditor::kWidth, kEditorHeight);
+	const DeviceInstanceId id = f.add(mur::kTraits.tag);
+	REQUIRE(id != kNoInstance);
+	f.editor.syncCards();
+	f.editor.resized();
+	auto* card = dynamic_cast<ui::MurmurationCard*>(f.editor.cardOfDeviceForTest(id));
+	REQUIRE(card != nullptr);
+	ui::FlockView* view = card->viewForTest();
+	REQUIRE(view != nullptr);
+	using H = ui::FlockView::Handle;
+	const int handles[] = { H::WingspanRight, H::WingspanLeft, H::AltitudeTop, H::AltitudeBottom, H::ReactionRim };
+	// THE PICTURE IS ON THE MODULATION STATE'S WATCHERS, as every knob and box is: an arm or disarm repaints it, so the
+	// halo shows when the source is armed and not at the next mouse move. A repaint cannot be seen headlessly; the
+	// subscription is what a case can check (`FrameWatchers::watches`).
+	CHECK(f.mod.watches(view));
+	// NOTHING ARMED (Grains, the default: Altitude is live): every handle a destination, and quiet.
+	for (const int h : handles) {
+		CAPTURE(h);
+		const ui::ModHandlePlan quiet = view->modPlanOf(h);
+		REQUIRE(quiet.axes.size() == 1);
+		CHECK(quiet.axes[0].offered);
+		CHECK_FALSE(quiet.halo);
+		CHECK_FALSE(quiet.axes[0].hasStroke);
+	}
+	// ARMED: every handle lights.
+	const backplane::Source macro = backplane::Source::core(0);
+	const auto dest = [&](mur::Param p) { return backplane::Destination::control(id, static_cast<size_t>(p)); };
+	f.mod.focus(macro);
+	(void)f.mod.arm(true);
+	REQUIRE(f.mod.armed());
+	REQUIRE(f.bridge.mayRoute(macro, dest(mur::Param::Wingspan)));
+	for (const int h : handles) {
+		CAPTURE(h);
+		CHECK(view->modPlanOf(h).halo);
+	}
+	const auto at = [](visage::Point p) {
+		visage::MouseEvent e;
+		e.position = p;
+		return e;
+	};
+	const auto field = [&](mur::Param p) { return f.bridge.fieldAt(id, static_cast<size_t>(p)); };
+	SUBCASE("Wingspan's right handle: more Wingspan sits further right, so a drag right is more; the value does not move") {
+		const visage::Point c = view->handleCentre(H::WingspanRight);
+		const float before = field(mur::Param::Wingspan);
+		view->onMouseDown().callback(at(c));
+		view->onMouseDrag().callback(at({ c.x + 20.0f, c.y }));
+		view->onMouseUp().callback(at({ c.x + 20.0f, c.y }));
+		f.bridge.drain();
+		CHECK(f.bridge.routeAmount(macro, dest(mur::Param::Wingspan))
+		      == doctest::Approx(ui::Knob::kRouteSeedAmount + 20.0f / ui::Knob::kRouteDragRange));
+		CHECK(field(mur::Param::Wingspan) == before);
+		CHECK(f.bridge.routeAmount(macro, dest(mur::Param::Altitude)) == 0.0f);
+		CHECK(view->modPlanOf(H::WingspanRight).axes[0].hasStroke);
+	}
+	SUBCASE("Altitude's top handle: more Altitude sits higher, so a drag up is more") {
+		const visage::Point c = view->handleCentre(H::AltitudeTop);
+		const float before = field(mur::Param::Altitude);
+		view->onMouseDown().callback(at(c));
+		view->onMouseDrag().callback(at({ c.x, c.y - 20.0f }));
+		view->onMouseUp().callback(at({ c.x, c.y - 20.0f }));
+		f.bridge.drain();
+		CHECK(f.bridge.routeAmount(macro, dest(mur::Param::Altitude))
+		      == doctest::Approx(ui::Knob::kRouteSeedAmount + 20.0f / ui::Knob::kRouteDragRange));
+		CHECK(field(mur::Param::Altitude) == before);
+		CHECK(f.bridge.routeAmount(macro, dest(mur::Param::Wingspan)) == 0.0f);
+		CHECK(view->modPlanOf(H::AltitudeTop).axes[0].hasStroke);
+	}
+	SUBCASE("Reaction's handle: a press and release routes it at the seeded amount") {
+		const visage::Point c = view->handleCentre(H::ReactionRim);
+		view->onMouseDown().callback(at(c));
+		view->onMouseUp().callback(at(c));
+		f.bridge.drain();
+		CHECK(f.bridge.routeAmount(macro, dest(mur::Param::Reaction)) == doctest::Approx(ui::Knob::kRouteSeedAmount));
+		CHECK(f.bridge.routeAmount(macro, dest(mur::Param::Wingspan)) == 0.0f);
+		CHECK(view->modPlanOf(H::ReactionRim).axes[0].hasStroke);
+	}
+	// DISARMED, THE HALO GOES.
+	(void)f.mod.arm(false);
+	for (const int h : handles) {
+		CAPTURE(h);
+		CHECK_FALSE(view->modPlanOf(h).halo);
+	}
+}
+
+TEST_CASE("Murmuration's window: the flock is on the modulation state's watchers and its handles light when a source is armed") {
+	namespace mur = fx::murmuration;
+	Fixture f;
+	const DeviceInstanceId id = f.add(mur::kTraits.tag);
+	REQUIRE(id != kNoInstance);
+	ui::WidgetRegistry registry;
+	ui::MurmurationExpanded window(f.bridge, registry, id);
+	window.setBounds(0, 0, window.minimumSize().x, window.minimumSize().y);
+	window.resized();
+	window.setModulation(&f.mod, &f.history);
+	ui::FlockView* view = window.viewForTest();
+	REQUIRE(view != nullptr);
+	CHECK(f.mod.watches(view));
+	CHECK_FALSE(view->modPlanOf(ui::FlockView::WingspanRight).halo);
+	f.mod.focus(backplane::Source::core(0));
+	(void)f.mod.arm(true);
+	CHECK(view->modPlanOf(ui::FlockView::WingspanRight).halo);
+	CHECK(view->modPlanOf(ui::FlockView::ReactionRim).halo);
+	(void)f.mod.arm(false);
+	CHECK_FALSE(view->modPlanOf(ui::FlockView::WingspanRight).halo);
+}

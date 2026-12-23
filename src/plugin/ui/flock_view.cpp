@@ -21,6 +21,7 @@
 
 #include "plugin/ui/flock_view.h"
 
+#include "plugin/ui/mod_route_menu.h"
 #include "plugin/ui/plot_grid.h"
 #include "plugin/ui/theme.h"
 #include "plugin/ui/value_announce.h"
@@ -278,7 +279,17 @@ const char* FlockView::tooltipAt(visage::Point local) const {
 // THE READINGS AND THE DRAWING.                                                                      //
 //--------------------------------------------------------------------------------------------------//
 
+void FlockView::refreshWatch() {
+	ModState* state = routingStateOf(wingspan_);
+	if (state == watched_) {
+		return;
+	}
+	watched_ = state;
+	watch_ = state != nullptr ? state->watch(this) : Watch {};
+}
+
 bool FlockView::refresh() {
+	refreshWatch(); // a state installed after the card or window bound one is found here
 	const size_t count = host_.readingCountAt(device_);
 	if (count < static_cast<size_t>(mur::Reading::kCount)) {
 		// NOTHING PUBLISHED (the device is not running): no flock to draw, rather than a frozen one.
@@ -325,6 +336,7 @@ bool FlockView::refresh() {
 }
 
 void FlockView::draw(visage::Canvas& canvas) {
+	refreshWatch();
 	const visage::Bounds plot = plotBounds();
 	if (plot.width() <= 0.0f || plot.height() <= 0.0f) {
 		return;

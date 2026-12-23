@@ -135,6 +135,7 @@ void MurmurationExpanded::modulationBound(ModState* mod, EditHistory* history) {
 	for (size_t i = 0; i < static_cast<size_t>(mur::Param::kCount); ++i) {
 		control(static_cast<mur::Param>(i)).setModulation(mod, history);
 	}
+	view_->refreshWatch(); // after the adapters: the picture finds the state through them
 }
 
 visage::Point MurmurationExpanded::minimumSize() const {

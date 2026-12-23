@@ -74,6 +74,8 @@ void MarbleRun::prepare(double sampleRate) {
 	attackSamples_ = std::max(1, static_cast<int>(std::lround(kAttackSeconds * sampleRate_)));
 	releaseSamples_ = std::max(1, static_cast<int>(std::lround(kReleaseSeconds * sampleRate_)));
 	poisson_.setSampleRate(sampleRate_);
+	echoMax_ = std::max(2, static_cast<int>(std::ceil(kEchoMaxComb * sampleRate_)) + 1);
+	echoBuffer_.assign(static_cast<size_t>(2 * kEchoCombs) * static_cast<size_t>(echoMax_), 0.0f);
 	clackHoldTicks_ = std::max(1, static_cast<int>(std::lround(kClackCooldownSeconds * sampleRate_ / kTickSamples)));
 	quietLimit_ = static_cast<uint64_t>(std::lround(kQuietSeconds * sampleRate_));
 	mix_.prepare(sampleRate_);
@@ -114,7 +116,14 @@ void MarbleRun::reset() noexcept {
 	norm_ = 1.0;
 	powerOfSum_ = sumOfPowers_ = 0.0;
 	sounding_ = 0;
-	rollSamples_ = rollSecondsOf(target_.slope) * sampleRate_;
+	rollSamples_.fill(rollSecondsOf(target_.slope) * sampleRate_);
+	std::fill(echoBuffer_.begin(), echoBuffer_.end(), 0.0f);
+	echoAt_ = {};
+	echoQuiet_ = echoMax_;
+	fallThroughs_ = 0;
+	lastFallFrom_ = 0.0;
+	bumpsTotal_ = 0;
+	latchSpace();
 	sampleCount_ = 0;
 	tickPhase_ = 0;
 	alive_ = false;
@@ -148,12 +157,12 @@ double MarbleRun::fallSeconds() const noexcept {
 }
 
 double MarbleRun::rollPerSample(const Slot& s) const noexcept {
-	return speedOf(s.share, s.rampT, rollSamples_);
+	return speedOf(s.share, s.rampT, rollOf(s));
 }
 
 void MarbleRun::setSpeed(Slot& s, double speed) noexcept {
 	// A SPEED SET (a meeting, a knock): the scale that gives it at this moment of the ramp, never under kMinRollShare.
-	const double unit = speedOf(1.0, s.rampT, rollSamples_);
+	const double unit = speedOf(1.0, s.rampT, rollOf(s));
 	s.share = std::max(kMinRollShare, speed / std::max(1.0e-12, unit));
 }
 
@@ -166,7 +175,8 @@ int MarbleRun::onTrackForTest() const noexcept {
 }
 
 void MarbleRun::startFall(Slot& s) noexcept {
-	s.fall = fallSeconds();
+	s.fall = fallSeconds() * gravityTime_; // GRAVITY stretches or squeezes the fall, and so every bounce after it
+	s.bumps = 0;
 	s.e = restitutionOf(bounceOf(target_.bounce, target_.bounceVar, s.bounceU));
 	s.train = landingsOf(s.fall, s.e, rampGain(s.level));
 	s.k = 0;
@@ -249,6 +259,14 @@ void MarbleRun::trigger(int index, Cause cause, double gain, double rate) noexce
 		s.old = s.cur;
 		s.old.length = std::min(s.old.length, s.old.t + releaseSamples_);
 	}
+	// DOPPLER: a marble moving across bends its replays as it nears the listening point or leaves it.
+	if (dopplerOn_ && (s.phase == Phase::Bouncing || s.phase == Phase::Rolling)) {
+		const double cross = (1.0 - kLandAt) * rollOf(s);
+		const double top = speedOf(1.0, cross, rollOf(s));
+		const double acrossSpeed = (s.level % 2 == 0 ? 1.0 : -1.0) * rollPerSample(s);
+		rate *= dopplerOf(acrossOf(s.level, s.x), acrossSpeed, top, target_.spaceValues[static_cast<size_t>(SpaceKind::Doppler)],
+		                  target_.spaceAmount);
+	}
 	Playhead& p = s.cur;
 	p.on = true;
 	p.pos = 0.0;
@@ -264,8 +282,27 @@ void MarbleRun::trigger(int index, Cause cause, double gain, double rate) noexce
 	++eventCount_;
 }
 
+void MarbleRun::dropToNext(Slot& s, int levels, double across) noexcept {
+	if (s.level + 1 < levels) {
+		++s.level;
+		s.x = acrossOf(s.level, across); // the same place across, on the ramp running the other way
+		startFall(s);
+	}
+	else {
+		s.x = 1.0;
+		s.phase = Phase::Cup;
+	}
+}
+
 void MarbleRun::land(int index) noexcept {
 	Slot& s = slots_[static_cast<size_t>(index)];
+	// A LANDING OVER A GAP is no landing: the marble drops straight through to the ramp below.
+	if (gapsOn_ && s.phase == Phase::Bouncing && inGap(gaps_[static_cast<size_t>(s.level)], s.x)) {
+		lastFallFrom_ = s.x;
+		++fallThroughs_;
+		dropToNext(s, std::clamp(target_.levels, 1, kMaxLevels), acrossOf(s.level, s.x));
+		return;
+	}
 	if (s.phase == Phase::Falling) {
 		s.rampT = 0.0; // it starts moving along this ramp now, from kStartShare of its speed
 	}
@@ -344,7 +381,7 @@ void MarbleRun::collide() noexcept {
 				// ONE LANDED ON THE OTHER: the one that was there first is knocked off along the ramp, at kKnockShare of the
 				// ramp's mean speed.
 				Slot& resident = sa.serial < sb.serial ? sa : sb;
-				setSpeed(resident, kKnockShare / std::max(1.0, rollSamples_));
+				setSpeed(resident, kKnockShare / std::max(1.0, rollOf(resident)));
 				startRoll(resident);
 			}
 			else {
@@ -378,7 +415,7 @@ void MarbleRun::tick() noexcept {
 	if (target_.seed != seedLatched_) {
 		seedFrom(target_.seed);
 	}
-	rollSamples_ = rollSecondsOf(target_.slope) * sampleRate_;
+	latchSpace();
 
 	// HP WET, LATCHED ON THE TICK. Off at the bottom; a filter going off holds no past, so it comes back in clean.
 	const double log2Hz = std::clamp(static_cast<double>(target_.hpWet), fx::kWetHighpassLog2Min, fx::kWetHighpassLog2Max);
@@ -403,6 +440,12 @@ void MarbleRun::tick() noexcept {
 		}
 		// THE SNAP: a clack rung down to nothing is set to exactly nothing, so a tail ends.
 		bool ringing = false;
+		if (std::fabs(s.depthState) < static_cast<double>(kSnap)) {
+			s.depthState = 0.0;
+		}
+		else {
+			ringing = true;
+		}
 		for (float& c : s.clack) {
 			if (std::fabs(c) < kSnap) {
 				c = 0.0f;
@@ -420,11 +463,56 @@ void MarbleRun::tick() noexcept {
 		any = true;
 		sounding += (s.cur.on || s.old.on) ? 1 : 0;
 		s.pan = panOf(s.level, s.x, target_.width);
+		if (spreadOn_) {
+			const auto space = static_cast<size_t>(SpaceKind::Spread);
+			s.pan = std::clamp(s.pan + spreadOf(s.serial, target_.spaceValues[space], target_.spaceAmount), -1.0, 1.0);
+		}
 		const PanGains g = panGains(s.pan);
 		s.gains = { g.left * kSqrt2, g.right * kSqrt2 };
 	}
-	alive_ = any;
+	alive_ = any || echoQuiet_ < echoMax_;
 	sounding_ = sounding;
+}
+
+void MarbleRun::latchSpace() noexcept {
+	// THE OBSTACLE, AND THE SPACE, as they are this tick: only the chosen kind of each, and only above Amount 0.
+	const auto obstacle = static_cast<ObstacleKind>(std::clamp(target_.obstacleKind, 0, static_cast<int>(kObstacleKinds) - 1));
+	const float obstacleValue = target_.obstacleValues[static_cast<size_t>(obstacle)];
+	const float obstacleAmount = std::clamp(target_.obstacleAmount, 0.0f, 1.0f);
+	const bool obstacleOn = obstacleAmount > 0.0f;
+	gravityTime_ = obstacleOn && obstacle == ObstacleKind::Gravity ? gravityTimeOf(obstacleValue, obstacleAmount) : 1.0;
+	const bool rampVar = obstacleOn && obstacle == ObstacleKind::RampVar;
+	for (int level = 0; level < kMaxLevels; ++level) {
+		const float slope = rampVar ? rampSlopeOf(level, target_.slope, obstacleValue, obstacleAmount) : target_.slope;
+		rollSamples_[static_cast<size_t>(level)] = rollSecondsOf(slope) * sampleRate_ * gravityTime_;
+	}
+	gapsOn_ = obstacleOn && obstacle == ObstacleKind::Gaps;
+	for (int level = 0; level < kMaxLevels; ++level) {
+		gaps_[static_cast<size_t>(level)] = gapsOn_ ? gapsOf(level, obstacleValue, obstacleAmount) : Gaps {};
+	}
+	bumpersOn_ = obstacleOn && obstacle == ObstacleKind::Bumpers;
+	bumper_ = bumpersOn_ ? bumperOf(obstacleValue, obstacleAmount) : Bumper {};
+
+	const auto space = static_cast<SpaceKind>(std::clamp(target_.spaceKind, 0, static_cast<int>(kSpaceKinds) - 1));
+	const float spaceValue = target_.spaceValues[static_cast<size_t>(space)];
+	const float spaceAmount = std::clamp(target_.spaceAmount, 0.0f, 1.0f);
+	const bool spaceOn = spaceAmount > 0.0f;
+	depthOn_ = spaceOn && space == SpaceKind::Depth;
+	for (int level = 0; level < kMaxLevels; ++level) {
+		const Depth d = depthOf(level, spaceValue, depthOn_ ? spaceAmount : 0.0f);
+		depthGain_[static_cast<size_t>(level)] = d.gain;
+		depthCoef_[static_cast<size_t>(level)] = 1.0 - std::exp(-kTwoPi * std::min(d.hz, 0.45 * sampleRate_) / sampleRate_);
+	}
+	spreadOn_ = spaceOn && space == SpaceKind::Spread;
+	dopplerOn_ = spaceOn && space == SpaceKind::Doppler;
+	echoAmount_ = spaceOn && space == SpaceKind::Echo ? static_cast<double>(spaceAmount) : 0.0;
+	if (echoAmount_ > 0.0 || echoQuiet_ < echoMax_) {
+		const Echo e = echoOf(space == SpaceKind::Echo ? spaceValue : target_.spaceValues[static_cast<size_t>(SpaceKind::Echo)]);
+		for (size_t i = 0; i < e.seconds.size(); ++i) {
+			echoLength_[i] = std::clamp(static_cast<int>(std::lround(e.seconds[i] * sampleRate_)), 1, echoMax_);
+		}
+		echoFeedback_ = e.feedback;
+	}
 }
 
 void MarbleRun::beginBlock() noexcept {
@@ -572,16 +660,35 @@ void MarbleRun::processFrames(float* left, float* right, int frames, bool mono) 
 			if (moves) {
 				s.x += rollPerSample(s);
 				s.rampT += 1.0;
-				if (s.x >= 1.0) {
-					if (s.level + 1 < levels) {
-						// OFF THE END AND ONTO THE RAMP BELOW, which runs the other way.
-						++s.level;
-						s.x = kLandAt;
-						startFall(s);
+				if (gapsOn_ && s.phase == Phase::Rolling && inGap(gaps_[static_cast<size_t>(s.level)], s.x)) {
+					// A ROLLING MARBLE OVER A GAP drops straight through, onto the ramp below at the same place across.
+					lastFallFrom_ = s.x;
+					++fallThroughs_;
+					dropToNext(s, levels, acrossOf(s.level, s.x));
+				}
+				else if (s.x >= 1.0) {
+					const double reach = bumpersOn_ ? bumpReach(bumper_, s.bumps) : 0.0;
+					if (reach > 0.0) {
+						// A BUMPER THROWS IT BACK UP THE RAMP: a knock of its own (a replay and, with Clack up, a tick),
+						// and from there it rolls down again from slow.
+						const double share = reach / std::max(1.0e-12, bumper_.reach);
+						s.x = 1.0 - reach;
+						s.rampT = 0.0;
+						++s.bumps;
+						++bumpsTotal_;
+						trigger(i, Cause::Bump, rampGain(s.level) * share, spinRate(target_.spin, s.landings));
+						if (target_.clack > 0.0f) {
+							const int material = std::clamp(target_.clackMaterial, 0, static_cast<int>(kClackKinds) - 1);
+							ringClack(s, kRampClackGain * share * clackColour(target_.clackValues[static_cast<size_t>(material)]).ramp,
+							          kRampClackOctaves);
+						}
 					}
 					else {
-						s.x = 1.0;
-						s.phase = Phase::Cup;
+						// OFF THE END AND ONTO THE RAMP BELOW, which runs the other way: at its top end, the same side.
+						dropToNext(s, levels, acrossOf(s.level, 1.0));
+						if (s.phase == Phase::Falling) {
+							s.x = kLandAt;
+						}
 					}
 				}
 			}
@@ -622,6 +729,12 @@ void MarbleRun::processFrames(float* left, float* right, int frames, bool mono) 
 				s.clack[c + 1] = a * ci + b * cr;
 				v += static_cast<double>(s.clack[c + 1]);
 			}
+			if (depthOn_) {
+				// DEPTH: a lower ramp further away — quieter, and through a lowpass that closes with the ramp.
+				const auto level = static_cast<size_t>(std::clamp(s.level, 0, kMaxLevels - 1));
+				s.depthState += (v * depthGain_[level] - s.depthState) * depthCoef_[level];
+				v = s.depthState;
+			}
 			wetL += v * s.gains.left;
 			wetR += v * s.gains.right;
 			sum += v;
@@ -643,6 +756,41 @@ void MarbleRun::processFrames(float* left, float* right, int frames, bool mono) 
 		wetR *= norm_;
 		if (mono) {
 			wetL = 0.5 * (wetL + wetR);
+		}
+		// THE ECHO: the marbles fed into kEchoCombs feedback combs a side at Amount, the room's sum added to them. A comb
+		// value this small is set to exactly nothing, so the room's tail ends.
+		if (echoAmount_ > 0.0 || echoQuiet_ < echoMax_) {
+			bool held = false;
+			const auto side = [&](int ch, double in) {
+				double out = 0.0;
+				for (int k = 0; k < kEchoCombs; ++k) {
+					const size_t comb = static_cast<size_t>(ch * kEchoCombs + k);
+					float* buf = echoBuffer_.data() + comb * static_cast<size_t>(echoMax_);
+					int& at = echoAt_[comb];
+					if (at >= echoLength_[comb]) {
+						at = 0;
+					}
+					const double y = buf[at];
+					double w = in + echoFeedback_ * y;
+					if (std::fabs(w) < 1.0e-9) {
+						w = 0.0;
+					}
+					held = held || w != 0.0;
+					buf[at] = static_cast<float>(w);
+					++at;
+					out += y;
+				}
+				return out / kEchoCombs;
+			};
+			const double inL = echoAmount_ * wetL;
+			const double inR = echoAmount_ * (mono ? wetL : wetR);
+			const double roomL = side(0, inL);
+			wetL += roomL;
+			if (!mono) {
+				wetR += side(1, inR);
+			}
+			echoQuiet_ = held ? 0 : echoQuiet_ + 1;
+			alive_ = alive_ || held;
 		}
 
 		const float m = mix_.next();

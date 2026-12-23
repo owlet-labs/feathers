@@ -62,7 +62,7 @@ public:
 
 	// TEST SEAMS — the quantities the laws are stated on.
 	/// ONE REPLAY STARTED: when (samples since reset), by which slot, why, at what gain and rate, for how long.
-	enum class Cause : uint8_t { Landing, Rumble };
+	enum class Cause : uint8_t { Landing, Rumble, Bump };
 	struct Event {
 		uint64_t at = 0;
 		int slot = -1;
@@ -82,6 +82,13 @@ public:
 	[[nodiscard]] uint64_t hitsForTest() const noexcept { return hits_; }
 	[[nodiscard]] uint64_t clacksForTest() const noexcept { return clacks_; }
 	[[nodiscard]] uint64_t rampTicksForTest() const noexcept { return rampTicks_; }
+	[[nodiscard]] uint64_t fallThroughsForTest() const noexcept { return fallThroughs_; }
+	/// WHERE ALONG ITS RAMP THE LAST MARBLE THAT DROPPED THROUGH A GAP WAS.
+	[[nodiscard]] double lastFallFromForTest() const noexcept { return lastFallFrom_; }
+	[[nodiscard]] uint64_t bumpsForTest() const noexcept { return bumpsTotal_; }
+	[[nodiscard]] double rollSamplesForTest(int level) const noexcept { return rollSamples_[static_cast<size_t>(level)]; }
+	[[nodiscard]] double fallForTest(int slot) const noexcept { return slots_[static_cast<size_t>(slot)].fall; }
+	[[nodiscard]] const std::array<int, 2 * kEchoCombs>& echoLengthsForTest() const noexcept { return echoLength_; }
 	/// ONE MEETING: the two marbles' speeds (ramp per sample) and places just before it, and whether each was bouncing.
 	struct Meeting {
 		double speedA = 0.0;
@@ -149,6 +156,8 @@ private:
 		double x = kLandAt;     ///< along the ramp, 0..1
 		double share = 1.0;     ///< its speed scale (`speedOf`): 1 the ramp's own, Wobble and meetings move it
 		double rampT = 0.0;     ///< samples it has moved on this ramp since its first landing (`speedOf`)
+		int bumps = 0;          ///< bumpers' throws on this ramp
+		double depthState = 0.0; ///< Depth's lowpass on its sound
 		double fall = 0.1;      ///< this ramp's fall, seconds, latched when it left the ramp above
 		double e = 0.5;         ///< this ramp's restitution, latched with it
 		int train = 1;          ///< landings in this ramp's train
@@ -191,6 +200,12 @@ private:
 	[[nodiscard]] double fallSeconds() const noexcept;
 	[[nodiscard]] double rollPerSample(const Slot& s) const noexcept;
 	void setSpeed(Slot& s, double speed) noexcept;
+	[[nodiscard]] double rollOf(const Slot& s) const noexcept {
+		return rollSamples_[static_cast<size_t>(std::clamp(s.level, 0, kMaxLevels - 1))];
+	}
+	/// OFF THIS RAMP AND ONTO THE NEXT (through a gap, or off its end): straight down, so the same place across.
+	void dropToNext(Slot& s, int levels, double across) noexcept;
+	void latchSpace() noexcept;
 	[[nodiscard]] size_t bufferAt(int slot) const noexcept {
 		return static_cast<size_t>(slot) * static_cast<size_t>(maxSlice_);
 	}
@@ -251,7 +266,30 @@ private:
 	double powerOfSum_ = 0.0; ///< the marbles' sum, squared, followed
 	double sumOfPowers_ = 0.0; ///< each marble's own square, summed, followed
 	int sounding_ = 0;        ///< marbles with a replay playing, counted on the tick
-	double rollSamples_ = 1.0; ///< a ramp's roll at the ramp's own speed, samples (Slope, latched on the tick)
+	/// EACH RAMP's ROLL, samples (Slope, Ramp Var and Gravity, latched on the tick), and what the obstacles and the space
+	/// are this tick.
+	std::array<double, kMaxLevels> rollSamples_ {};
+	double gravityTime_ = 1.0;
+	bool gapsOn_ = false;
+	std::array<Gaps, kMaxLevels> gaps_ {};
+	bool bumpersOn_ = false;
+	Bumper bumper_ {};
+	bool depthOn_ = false;
+	std::array<double, kMaxLevels> depthGain_ {};
+	std::array<double, kMaxLevels> depthCoef_ {};
+	bool spreadOn_ = false;
+	bool dopplerOn_ = false;
+	// THE ECHO: kEchoCombs combs a side, sized in `prepare` for the longest; each its length and write place.
+	std::vector<float> echoBuffer_;
+	int echoMax_ = 1;
+	std::array<int, 2 * kEchoCombs> echoLength_ {};
+	std::array<int, 2 * kEchoCombs> echoAt_ {};
+	double echoFeedback_ = kEchoMinFeedback;
+	double echoAmount_ = 0.0;
+	int64_t echoQuiet_ = 0; ///< samples since a comb last held anything but zero
+	uint64_t fallThroughs_ = 0;
+	double lastFallFrom_ = 0.0;
+	uint64_t bumpsTotal_ = 0;
 	int attackSamples_ = 1;
 	int releaseSamples_ = 1;
 	dsp::RandomEvents poisson_ {}; ///< the clock's drops under Poisson, its own stream from the seed

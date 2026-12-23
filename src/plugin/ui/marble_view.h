@@ -95,6 +95,16 @@ public:
 	[[nodiscard]] float rampGap() const;
 	/// HOW FAR A RAMP DROPS over its length, at a Slope of 0..1.
 	[[nodiscard]] float tiltOf(double slope) const;
+	/// RAMP `level`'s OWN SLOPE: the knob's, or under Ramp Var its own (`marble::rampSlopeOf`, the engine's law).
+	[[nodiscard]] double slopeAt(int level) const;
+	/// WHAT OF RAMP `level` IS DRAWN, as spans across the picture (0..1): the whole ramp, or the pieces between its gaps.
+	struct Span {
+		double from = 0.0;
+		double to = 1.0;
+	};
+	[[nodiscard]] std::vector<Span> spansOf(int level) const;
+	/// THE BUMPER AT RAMP `level`'s LOW END, its height in pixels (0: none).
+	[[nodiscard]] float bumperHeight() const;
 	/// A POINT ON RAMP `level`, `across` 0 (left) .. 1 (right) of the picture.
 	[[nodiscard]] visage::Point onRamp(int level, double across) const;
 	/// WHERE A MARBLE IS DRAWN: on ramp `level`, `along` it (the engine's x), `height` above it (0..1 of its fall).

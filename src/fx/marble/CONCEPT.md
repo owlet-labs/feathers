@@ -33,6 +33,13 @@ engine has them, so what you see rolling is what you hear.
   walks that material's parameter, its colour and how hard its landings tick on the ramp) and Clack Var (how
   different each marble's tick is, higher or lower and ringing longer or shorter, so a pile-up is a scatter of
   tones).
+- **Obstacles** (what is on the track: one at a time, a kind with its own value, and Amount): Gaps (holes in the
+  ramps a marble drops straight through), Bumpers (posts at the ramps' ends that throw a marble back up for another
+  pass), Ramp Var (each ramp its own slope) and Gravity (every fall, bounce and roll stretched or squeezed). The
+  picture draws them: the holes as breaks, the bumpers as posts, each ramp at its own tilt.
+- **Space** (where the run is: the same shape): Depth (lower ramps further away, quieter and darker), Spread (each
+  marble its own line across the field), Doppler (a moving marble bends up as it nears the listening point and
+  down as it leaves) and Echo (a short room of combs).
 - **What only shapes the result**: HP Wet and Sub Thru (the house's highpass on the marbles, after them and inside
   the mix), Mix, Seed.
 
@@ -99,4 +106,8 @@ engine has them, so what you see rolling is what you hear.
   settles in the cup and the output snaps to 0.
 - **The clock drops only while the input sounds**, so a Clock run over silence carries no marbles of silence (whose
   clacks would tick on nothing) and the tail still ends.
+- **Obstacles and Space are pure laws of their value and Amount** (`gapsOf`, `bumperOf`, `rampSlopeOf`,
+  `gravityTimeOf`, `depthOf`, `spreadOf`, `dopplerOf`, `echoOf`), each value's phi triangles placing and shaping its
+  kind, shared by the engine and the picture. The Echo's combs are sized at activate and snap to exact zero. At
+  Amount 0 none of either is computed into the render (a test asserts it to the bit).
 - The onset detector is Murmuration's predator. Every addition (Rumble, Clack, Spin, Wobble, both Vars) is inert at 0.

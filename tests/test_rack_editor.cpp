@@ -8913,3 +8913,77 @@ TEST_CASE("Marble Run's window: the picture is on the modulation state's watcher
 	CHECK(view->modPlanOf(ui::MarbleView::Height).halo);
 	CHECK(view->modPlanOf(ui::MarbleView::Slope).halo);
 }
+
+TEST_CASE("Marble Run's picture draws the obstacles the engine runs: Gaps' holes, Bumpers' posts, Ramp Var's tilts") {
+	namespace mbl = fx::marble;
+	Fixture f;
+	const DeviceInstanceId id = f.add(mbl::kTraits.tag);
+	REQUIRE(id != kNoInstance);
+	f.bridge.setField(id, static_cast<size_t>(mbl::Param::Levels), 3.0f);
+	f.bridge.setField(id, static_cast<size_t>(mbl::Param::ObstacleAmount), 0.8f);
+	f.bridge.setField(id, static_cast<size_t>(mbl::Param::ObstacleKind), static_cast<float>(mbl::ObstacleKind::Gaps));
+	f.bridge.setField(id, static_cast<size_t>(mbl::Param::ObstacleGaps), 0.5f);
+	f.bridge.drain();
+	ui::WidgetRegistry registry;
+	ui::MarbleExpanded window(f.bridge, registry, id);
+	window.setBounds(0, 0, window.minimumSize().x, window.minimumSize().y);
+	window.resized();
+	ui::MarbleView* view = window.viewForTest();
+	REQUIRE(view != nullptr);
+	// GAPS: each ramp drawn in pieces between the engine's holes, mirrored across on the odd ramps
+	for (int level = 0; level < 3; ++level) {
+		CAPTURE(level);
+		const mbl::Gaps g = mbl::gapsOf(level, 0.5f, 0.8f);
+		const std::vector<ui::MarbleView::Span> spans = view->spansOf(level);
+		REQUIRE(g.count >= 1);
+		// WHAT IS DRAWN AND WHAT IS A HOLE COVER THE RAMP EXACTLY (holes that overlap are one break): measured on a grid
+		double drawn = 0.0;
+		for (const auto& sp : spans) {
+			drawn += sp.to - sp.from;
+		}
+		int holeCells = 0;
+		int wrong = 0;
+		constexpr int kGrid = 20000;
+		for (int i = 0; i < kGrid; ++i) {
+			const double across = (i + 0.5) / kGrid;
+			const bool hole = mbl::inGap(g, mbl::acrossOf(level, across)); // the engine's x at this place across
+			bool shown = false;
+			for (const auto& sp : spans) {
+				shown = shown || (across >= sp.from && across < sp.to);
+			}
+			holeCells += hole ? 1 : 0;
+			wrong += (shown == hole) ? 1 : 0; // drawn exactly where there is no hole
+		}
+		CHECK(wrong <= 2); // the grid's edges at a hole's ends
+		CHECK(drawn + static_cast<double>(holeCells) / kGrid == doctest::Approx(1.0).epsilon(1e-3));
+		for (int j = 0; j < g.count; ++j) {
+			const double a = mbl::acrossOf(level, g.gap[static_cast<size_t>(j)].from);
+			const double b = mbl::acrossOf(level, g.gap[static_cast<size_t>(j)].to);
+			const double mid = 0.5 * (a + b);
+			bool covered = false;
+			for (const auto& s : spans) {
+				covered = covered || (mid >= s.from && mid <= s.to);
+			}
+			CHECK_FALSE(covered); // a hole's middle is not drawn
+		}
+	}
+	CHECK(view->bumperHeight() == 0.0f);
+	// BUMPERS: a post, as tall as the first throw is far
+	f.bridge.setField(id, static_cast<size_t>(mbl::Param::ObstacleKind), static_cast<float>(mbl::ObstacleKind::Bumpers));
+	f.bridge.drain();
+	CHECK(view->spansOf(0).size() == 1);
+	CHECK(view->bumperHeight() == doctest::Approx(std::max(3.0, mbl::bumperOf(0.0f, 0.8f).reach * 0.8 * view->rampGap())));
+	// RAMP VAR: each ramp tilted by its own slope, the engine's law
+	f.bridge.setField(id, static_cast<size_t>(mbl::Param::ObstacleKind), static_cast<float>(mbl::ObstacleKind::RampVar));
+	f.bridge.setField(id, static_cast<size_t>(mbl::Param::ObstacleRampVar), 0.4f);
+	f.bridge.drain();
+	const float slope = f.bridge.fieldAt(id, static_cast<size_t>(mbl::Param::Slope));
+	for (int level = 0; level < 3; ++level) {
+		CAPTURE(level);
+		const double want = mbl::rampSlopeOf(level, slope, 0.4f, 0.8f);
+		CHECK(view->slopeAt(level) == doctest::Approx(want));
+		const float drop = std::fabs(view->onRamp(level, 1.0).y - view->onRamp(level, 0.0).y);
+		CHECK(drop == doctest::Approx(view->tiltOf(want)));
+	}
+	CHECK(view->slopeAt(0) != doctest::Approx(view->slopeAt(1)));
+}

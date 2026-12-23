@@ -163,11 +163,60 @@ float MarbleView::tiltOf(double s) const {
 	return rampGap() * (kMinTilt + (kMaxTilt - kMinTilt) * static_cast<float>(std::clamp(s, 0.0, 1.0)));
 }
 
+double MarbleView::slopeAt(int level) const {
+	const auto field = [&](mbl::Param p) { return host_.fieldAt(device_, static_cast<size_t>(p)); };
+	const int kind = static_cast<int>(std::lround(field(mbl::Param::ObstacleKind)));
+	const float amount = field(mbl::Param::ObstacleAmount);
+	if (kind != static_cast<int>(mbl::ObstacleKind::RampVar) || !(amount > 0.0f)) {
+		return slope();
+	}
+	return mbl::rampSlopeOf(level, static_cast<float>(slope()), field(mbl::Param::ObstacleRampVar), amount);
+}
+
+std::vector<MarbleView::Span> MarbleView::spansOf(int level) const {
+	const auto field = [&](mbl::Param p) { return host_.fieldAt(device_, static_cast<size_t>(p)); };
+	const int kind = static_cast<int>(std::lround(field(mbl::Param::ObstacleKind)));
+	if (kind != static_cast<int>(mbl::ObstacleKind::Gaps)) {
+		return { Span {} };
+	}
+	const mbl::Gaps g = mbl::gapsOf(level, field(mbl::Param::ObstacleGaps), field(mbl::Param::ObstacleAmount));
+	// THE GAPS ARE ALONG THE RAMP (the engine's x); the picture's spans are across it, so an odd ramp's are mirrored.
+	std::vector<Span> holes;
+	for (int j = 0; j < g.count; ++j) {
+		const double a = mbl::acrossOf(level, g.gap[static_cast<size_t>(j)].from);
+		const double b = mbl::acrossOf(level, g.gap[static_cast<size_t>(j)].to);
+		holes.push_back({ std::min(a, b), std::max(a, b) });
+	}
+	std::sort(holes.begin(), holes.end(), [](const Span& x, const Span& y) { return x.from < y.from; });
+	std::vector<Span> out;
+	double at = 0.0;
+	for (const Span& h : holes) {
+		if (h.from > at) {
+			out.push_back({ at, h.from });
+		}
+		at = std::max(at, h.to);
+	}
+	if (at < 1.0) {
+		out.push_back({ at, 1.0 });
+	}
+	return out;
+}
+
+float MarbleView::bumperHeight() const {
+	const auto field = [&](mbl::Param p) { return host_.fieldAt(device_, static_cast<size_t>(p)); };
+	const int kind = static_cast<int>(std::lround(field(mbl::Param::ObstacleKind)));
+	if (kind != static_cast<int>(mbl::ObstacleKind::Bumpers)) {
+		return 0.0f;
+	}
+	const mbl::Bumper b = mbl::bumperOf(field(mbl::Param::ObstacleBumpers), field(mbl::Param::ObstacleAmount));
+	return b.reach > 0.0 ? std::max(3.0f, static_cast<float>(b.reach) * 0.8f * rampGap()) : 0.0f;
+}
+
 visage::Point MarbleView::onRamp(int level, double across) const {
 	const double a = std::clamp(across, 0.0, 1.0);
 	// AN EVEN RAMP'S TOP END IS ON THE LEFT, an odd one's on the right: each runs downhill the way a marble rolls it.
 	const double down = level % 2 == 0 ? a : 1.0 - a;
-	return { leftX() + static_cast<float>(a) * (rightX() - leftX()), rampTop(level) + static_cast<float>(down) * tiltOf(slope()) };
+	return { leftX() + static_cast<float>(a) * (rightX() - leftX()), rampTop(level) + static_cast<float>(down) * tiltOf(slopeAt(level)) };
 }
 
 visage::Point MarbleView::marbleAt(int level, double along, double h) const {
@@ -178,7 +227,7 @@ visage::Point MarbleView::marbleAt(int level, double along, double h) const {
 		fall = handleShown(Height) ? base.y - heightY(controlOf(Height).value()) : 0.7f * kDropShare * plotBounds().height();
 	}
 	else {
-		fall = base.y - (rampTop(level - 1) + tiltOf(slope()));
+		fall = base.y - (rampTop(level - 1) + tiltOf(slopeAt(level - 1)));
 	}
 	fall = std::max(0.0f, fall - kMarbleRadius);
 	return { base.x, base.y - kMarbleRadius - static_cast<float>(std::clamp(h, 0.0, 1.0)) * fall };
@@ -324,11 +373,24 @@ void MarbleView::draw(visage::Canvas& canvas) {
 	// THE RAMPS, top to bottom, and the drop between each one's low end and the next one's start.
 	canvas.setColor(withAlpha(kLine, 0.9f));
 	for (int level = 0; level < n; ++level) {
-		const visage::Point a = onRamp(level, 0.0);
-		const visage::Point b = onRamp(level, 1.0);
-		canvas.segment(a.x, a.y, b.x, b.y, 1.5f, true);
+		// IN PIECES where Gaps opens holes in it.
+		for (const Span& span : spansOf(level)) {
+			const visage::Point a = onRamp(level, span.from);
+			const visage::Point b = onRamp(level, span.to);
+			canvas.segment(a.x, a.y, b.x, b.y, 1.5f, true);
+		}
+	}
+	// THE BUMPERS: a post at each ramp's low end, as tall as its first throw is far.
+	if (const float post = bumperHeight(); post > 0.0f) {
+		canvas.setColor(withAlpha(kAccent, 0.8f));
+		for (int level = 0; level < n; ++level) {
+			const visage::Point end = onRamp(level, level % 2 == 0 ? 1.0 : 0.0);
+			canvas.segment(end.x, end.y, end.x, end.y - post, 2.0f, true);
+		}
+		canvas.setColor(withAlpha(kLine, 0.9f));
 	}
 	// THE CUP, under the last ramp's low end.
+	canvas.setColor(withAlpha(kLine, 0.8f));
 	const visage::Point lastLow = onRamp(n - 1, (n - 1) % 2 == 0 ? 1.0 : 0.0);
 	const float cupW = 16.0f;
 	const float cupX = std::clamp(lastLow.x - 0.5f * cupW, plot.x() + 1.0f, plot.right() - cupW - 1.0f);

@@ -86,6 +86,18 @@ enum class Param : int {
 	ClackStone,
 	ClackTin,
 	ClackVar,    ///< 0..1: how far each marble's own tick strays in pitch and ring, fixed at its drop
+	ObstacleKind,    ///< what is on the track (`ObstacleKind`), a mode cell: each kind keeps its own value below
+	ObstacleGaps,    ///< each kind's own value, unbounded: the phi triangles behind it place and shape that obstacle
+	ObstacleBumpers,
+	ObstacleRampVar,
+	ObstacleGravity,
+	ObstacleAmount,  ///< 0..1: how much of the obstacle there is; 0 none
+	SpaceKind,       ///< where the run is (`SpaceKind`), a mode cell: each kind keeps its own value below
+	SpaceDepth,      ///< each kind's own value, unbounded
+	SpaceSpread,
+	SpaceDoppler,
+	SpaceEcho,
+	SpaceAmount,     ///< 0..1: how much of it; 0 none
 	HpWet,       ///< log2(Hz): the marbles' highpass, after them and inside the mix (`fx/wet_highpass.h`); bottom off
 	SubThru,     ///< Off/On: give back from the dry what HP Wet took
 	Mix,         ///< dry to marbles, 0..1
@@ -113,6 +125,8 @@ inline constexpr size_t kHeightDivisionCount = 18;
 static_assert(kHeightDivisionCount <= device::kDivisionCount);
 inline constexpr std::span<const char* const> kHeightDivisionNames { device::kDivisionNames, kHeightDivisionCount };
 inline constexpr int16_t kClackMaterialControl = static_cast<int16_t>(Param::ClackMaterial);
+inline constexpr int16_t kObstacleKindControl = static_cast<int16_t>(Param::ObstacleKind);
+inline constexpr int16_t kSpaceKindControl = static_cast<int16_t>(Param::SpaceKind);
 
 //--------------------------------------------------------------------------------------------------//
 // THE NUMBERS.                                                                                    //
@@ -541,6 +555,197 @@ inline constexpr double kClackCeiling = 0.45;
 }
 
 //--------------------------------------------------------------------------------------------------//
+// OBSTACLES AND SPACE — a kind each, each kind its own value, and an Amount (0 is none).              //
+//--------------------------------------------------------------------------------------------------//
+//
+// The kinds are Murmuration's Motion shape again (a mode cell): the dropdown picks what is on the track, or where the
+// run is, and each kind keeps its own unbounded value, whose phi triangles place and shape it. Amount is how much; at 0
+// nothing of either is computed into the render.
+
+enum class ObstacleKind : int { Gaps, Bumpers, RampVar, Gravity, kCount };
+inline constexpr uint32_t kObstacleKinds = static_cast<uint32_t>(ObstacleKind::kCount);
+inline constexpr const char* kObstacleKindNames[] = { "Gaps", "Bumpers", "Ramp Var", "Gravity" };
+inline constexpr const char* kObstacleKindFaceNames[] = { "Gaps", "Bump", "RampV", "Grav" };
+static_assert(std::size(kObstacleKindNames) == kObstacleKinds);
+enum class SpaceKind : int { Depth, Spread, Doppler, Echo, kCount };
+inline constexpr uint32_t kSpaceKinds = static_cast<uint32_t>(SpaceKind::kCount);
+inline constexpr const char* kSpaceKindNames[] = { "Depth", "Spread", "Doppler", "Echo" };
+inline constexpr const char* kSpaceKindFaceNames[] = { "Depth", "Sprd", "Dopp", "Echo" };
+static_assert(std::size(kSpaceKindNames) == kSpaceKinds);
+inline constexpr double kKindCoordMax = 8388608.0;
+
+inline constexpr double kPhiInv = 0.6180339887498949;      // φ^-1
+inline constexpr double kPhiInvSq = 0.3819660112501051;    // φ^-2
+inline constexpr double kPhiHalfDown = 0.7861513777574233; // φ^-½
+inline constexpr double kPhiHalfUp = 1.272019649514069;    // φ^½
+inline constexpr double kPhiOne = 1.618033988749895;       // φ
+
+/// A BIPOLAR TRIANGLE, -1..1: 0 at 0 and rising — the value banks' middle-at-0 reading.
+[[nodiscard]] inline double bipolarAt(double x) noexcept {
+	return 2.0 * clackTriangle(x + 0.25) - 1.0;
+}
+
+//-- GAPS -------------------------------------------------------------------------------------------//
+
+/// UP TO kMaxGaps HOLES A RAMP, each up to kMaxGapWidth of it wide at full Amount, kept off the ramp's ends.
+inline constexpr int kMaxGaps = 3;
+inline constexpr double kMaxGapWidth = 0.12;
+inline constexpr double kGapFrom = 0.18;
+inline constexpr double kGapTo = 0.92;
+struct Gap {
+	double from = 0.0; ///< along the ramp, 0..1
+	double to = 0.0;
+};
+struct Gaps {
+	int count = 0;
+	std::array<Gap, kMaxGaps> gap {};
+};
+/// RAMP `level`'s HOLES at a value and Amount: how many (1..3, two at 0) from the value's first triangle, each placed by
+/// the golden sequence of its ramp and its index and turned by the value, as wide as Amount says. None at Amount 0.
+[[nodiscard]] inline Gaps gapsOf(int level, float value, float amount) noexcept {
+	Gaps g {};
+	const double a = static_cast<double>(std::clamp(amount, 0.0f, 1.0f));
+	if (a <= 0.0) {
+		return g;
+	}
+	const double c = std::isfinite(value) ? static_cast<double>(value) : 0.0;
+	g.count = std::clamp(1 + static_cast<int>(2.999 * clackTriangle(c * 0.5 + 0.25)), 1, kMaxGaps);
+	const double width = a * kMaxGapWidth;
+	for (int j = 0; j < g.count; ++j) {
+		const double u = clackTriangle((level + 1) * kPhiInv + (j + 1) * kPhiInvSq + c * kPhiHalfDown);
+		const double centre = kGapFrom + 0.5 * width + u * (kGapTo - kGapFrom - width);
+		g.gap[static_cast<size_t>(j)] = { centre - 0.5 * width, centre + 0.5 * width };
+	}
+	return g;
+}
+[[nodiscard]] inline bool inGap(const Gaps& g, double x) noexcept {
+	for (int j = 0; j < g.count; ++j) {
+		if (x >= g.gap[static_cast<size_t>(j)].from && x < g.gap[static_cast<size_t>(j)].to) {
+			return true;
+		}
+	}
+	return false;
+}
+
+//-- BUMPERS ----------------------------------------------------------------------------------------//
+
+/// A BUMPER AT A RAMP'S END throws the marble back up it: the first throw Amount x its reach (0.15 .. 0.5 of the ramp,
+/// from the value), each next one `decay` (0.4 .. 0.8) of the last, until a throw would be under kMinBump and it falls.
+inline constexpr double kMinBump = 0.03;
+struct Bumper {
+	double reach = 0.0;
+	double decay = 0.0;
+};
+[[nodiscard]] inline Bumper bumperOf(float value, float amount) noexcept {
+	const double c = std::isfinite(value) ? static_cast<double>(value) : 0.0;
+	const double a = static_cast<double>(std::clamp(amount, 0.0f, 1.0f));
+	return { a * (0.15 + 0.35 * clackTriangle(c * 0.5 + 0.25)), 0.4 + 0.4 * clackTriangle(c * kPhiHalfDown + 0.25) };
+}
+/// THE THROW AFTER `bumps` THROWS ALREADY, along the ramp; 0 when it is too small and the marble falls instead.
+[[nodiscard]] inline double bumpReach(const Bumper& b, int bumps) noexcept {
+	const double r = b.reach * std::pow(b.decay, bumps);
+	return r >= kMinBump ? r : 0.0;
+}
+
+//-- RAMP VAR ---------------------------------------------------------------------------------------//
+
+/// EACH RAMP ITS OWN SLOPE: the knob's, moved by up to Amount x kRampVarReach (of Slope's span) by a triangle of its own
+/// ramp's golden place and the value.
+inline constexpr double kRampVarReach = 0.5;
+[[nodiscard]] inline float rampSlopeOf(int level, float slope, float value, float amount) noexcept {
+	const double c = std::isfinite(value) ? static_cast<double>(value) : 0.0;
+	const double a = static_cast<double>(std::clamp(amount, 0.0f, 1.0f));
+	const double s = static_cast<double>(slope) + a * kRampVarReach * bipolarAt((level + 1) * kPhiOne + c * kPhiHalfUp);
+	return static_cast<float>(std::clamp(s, 0.0, 1.0));
+}
+
+//-- GRAVITY ----------------------------------------------------------------------------------------//
+
+/// EVERY FALL, BOUNCE AND ROLL x this: up to kGravityOctaves longer (floaty) or shorter (heavy) at full Amount, the value
+/// walking from floaty at 0 to heavy and back.
+inline constexpr double kGravityOctaves = 1.0;
+[[nodiscard]] inline double gravityTimeOf(float value, float amount) noexcept {
+	const double c = std::isfinite(value) ? static_cast<double>(value) : 0.0;
+	const double a = static_cast<double>(std::clamp(amount, 0.0f, 1.0f));
+	return std::exp2(-a * kGravityOctaves * (2.0 * clackTriangle(c * 0.5) - 1.0));
+}
+
+//-- DEPTH ------------------------------------------------------------------------------------------//
+
+/// LOWER RAMPS FURTHER AWAY: ramp L's sound x `gain` and through a lowpass at `hz`, both falling with L x Amount; the
+/// value's triangle shares the distance between quieter and darker.
+inline constexpr double kDepthTopHz = 18000.0;
+inline constexpr double kDepthOctavesPerRamp = 1.5;
+inline constexpr double kDepthHalvingsPerRamp = 0.5;
+struct Depth {
+	double gain = 1.0;
+	double hz = kDepthTopHz;
+};
+[[nodiscard]] inline Depth depthOf(int level, float value, float amount) noexcept {
+	const double c = std::isfinite(value) ? static_cast<double>(value) : 0.0;
+	const double a = static_cast<double>(std::clamp(amount, 0.0f, 1.0f));
+	const double dark = clackTriangle(c * 0.5 + 0.25); // 0.5 at 0
+	const double far = a * static_cast<double>(level);
+	return { std::exp2(-far * kDepthHalvingsPerRamp * (1.5 - dark)), kDepthTopHz * std::exp2(-far * kDepthOctavesPerRamp * (0.5 + dark)) };
+}
+
+//-- SPREAD -----------------------------------------------------------------------------------------//
+
+/// EACH MARBLE ITS OWN LINE ACROSS THE FIELD: its pan moved by Amount x a triangle of its drop's golden place and the value.
+[[nodiscard]] inline double spreadOf(uint64_t serial, float value, float amount) noexcept {
+	const double c = std::isfinite(value) ? static_cast<double>(value) : 0.0;
+	const double a = static_cast<double>(std::clamp(amount, 0.0f, 1.0f));
+	return a * bipolarAt(static_cast<double>(serial % 100000u) * kPhiInv + c * kPhiHalfUp);
+}
+
+//-- DOPPLER ----------------------------------------------------------------------------------------//
+
+/// A MOVING MARBLE's REPLAYS BEND as it nears the listening point and away from it: up to kDopplerOctaves at full Amount
+/// and the ramp's top speed, the listening point across the picture from the value's triangle (the middle at 0).
+inline constexpr double kDopplerOctaves = 0.15;
+[[nodiscard]] inline double listenerOf(float value) noexcept {
+	const double c = std::isfinite(value) ? static_cast<double>(value) : 0.0;
+	return clackTriangle(c * 0.5 + 0.25);
+}
+/// THE RATE FACTOR for a marble at `across` moving across at `acrossSpeed` (picture widths a sample, signed), on a ramp
+/// whose top speed is `topSpeed` (ramp per sample).
+[[nodiscard]] inline double dopplerOf(double across, double acrossSpeed, double topSpeed, float value, float amount) noexcept {
+	const double a = static_cast<double>(std::clamp(amount, 0.0f, 1.0f));
+	if (a <= 0.0 || topSpeed <= 0.0) {
+		return 1.0;
+	}
+	const double towards = listenerOf(value) - across; // the side the listener is on
+	const double closing = (towards == 0.0 ? 0.0 : (towards > 0.0 ? acrossSpeed : -acrossSpeed)) / topSpeed;
+	return std::exp2(a * kDopplerOctaves * std::clamp(closing, -1.0, 1.0));
+}
+
+//-- ECHO -------------------------------------------------------------------------------------------//
+
+/// A SHORT ROOM: kEchoCombs feedback combs a side, each its own length (kEchoMinSeconds .. kEchoMaxSeconds) from the
+/// golden sequence and the value, the feedback (kEchoMinFeedback .. kEchoMaxFeedback) from the value's ring triangle; the
+/// marbles fed in at Amount and the room's sum added to them.
+inline constexpr int kEchoCombs = 4;
+inline constexpr double kEchoMinSeconds = 0.019;
+inline constexpr double kEchoMaxSeconds = 0.071;
+inline constexpr double kEchoMinFeedback = 0.45;
+inline constexpr double kEchoMaxFeedback = 0.82;
+inline constexpr double kEchoMaxComb = kEchoMaxSeconds;
+struct Echo {
+	std::array<double, 2 * kEchoCombs> seconds {}; ///< left's combs, then right's
+	double feedback = kEchoMinFeedback;
+};
+[[nodiscard]] inline Echo echoOf(float value) noexcept {
+	const double c = std::isfinite(value) ? static_cast<double>(value) : 0.0;
+	Echo e {};
+	for (size_t i = 0; i < e.seconds.size(); ++i) {
+		const double u = clackTriangle(static_cast<double>(i + 1) * kPhiInv + c * kPhiHalfDown);
+		e.seconds[i] = kEchoMinSeconds + u * (kEchoMaxSeconds - kEchoMinSeconds);
+	}
+	e.feedback = kEchoMinFeedback + (kEchoMaxFeedback - kEchoMinFeedback) * clackTriangle(c * 0.5 + 0.25);
+	return e;
+}
+
+//--------------------------------------------------------------------------------------------------//
 // THE DESCRIPTOR.                                                                                  //
 //--------------------------------------------------------------------------------------------------//
 
@@ -728,6 +933,73 @@ inline constexpr fx::ParamDesc kParamDescs[] = {
 	 .modulatable = true, .offsetsMayLeaveRange = false,
 	 .tooltip = "How different each marble's tick is: higher or lower and ringing longer or shorter, fixed when it drops, "
 	            "so a pile-up is a scatter of tones. 0: every marble alike", .shortName = "C. Var"},
+	{.key = "marble_obstacle_kind", .name = "Marble Run Obstacle",
+	 .min = 0.0, .max = static_cast<double>(kObstacleKinds - 1), .def = 0.0, .stepped = true, .unit = fx::ParamUnit::Choice,
+	 .names = kObstacleKindNames, .modulatable = true, .offsetsMayLeaveRange = false,
+	 .tooltip = "What is on the track: Gaps the marbles drop through, Bumpers that throw them back, Ramp Var — each ramp its "
+	            "own slope — or Gravity. Each keeps its own value; Amount is how much", .shortName = "Obstacle", .modeCell = true},
+	{.key = "marble_obstacle_gaps", .name = "Marble Run Gaps",
+	 .min = -kKindCoordMax, .max = kKindCoordMax, .def = 0.0, .stepped = false, .unit = fx::ParamUnit::Number,
+	 .names = {}, .modulatable = true, .offsetsMayLeaveRange = false,
+	 .tooltip = "Gaps: holes in the ramps that a marble drops straight through to the ramp below; its value sets how many and where. It keeps turning, never the same twice",
+	 .zones = 0, .modSpan = 1.0, .gateControl = kObstacleKindControl,
+	 .gateMask = 1u << static_cast<unsigned>(ObstacleKind::Gaps), .shortName = "Gaps"},
+	{.key = "marble_obstacle_bumpers", .name = "Marble Run Bumpers",
+	 .min = -kKindCoordMax, .max = kKindCoordMax, .def = 0.0, .stepped = false, .unit = fx::ParamUnit::Number,
+	 .names = {}, .modulatable = true, .offsetsMayLeaveRange = false,
+	 .tooltip = "Bumpers: posts at the ramps' ends that throw a marble back up for another pass; its value sets how far and how fast they fade. It keeps turning, never the same twice",
+	 .zones = 0, .modSpan = 1.0, .gateControl = kObstacleKindControl,
+	 .gateMask = 1u << static_cast<unsigned>(ObstacleKind::Bumpers), .shortName = "Bumpers"},
+	{.key = "marble_obstacle_ramp_var", .name = "Marble Run Ramp Var",
+	 .min = -kKindCoordMax, .max = kKindCoordMax, .def = 0.0, .stepped = false, .unit = fx::ParamUnit::Number,
+	 .names = {}, .modulatable = true, .offsetsMayLeaveRange = false,
+	 .tooltip = "Ramp Var: each ramp its own slope; its value picks which are steeper. It keeps turning, never the same twice",
+	 .zones = 0, .modSpan = 1.0, .gateControl = kObstacleKindControl,
+	 .gateMask = 1u << static_cast<unsigned>(ObstacleKind::RampVar), .shortName = "Ramp Var"},
+	{.key = "marble_obstacle_gravity", .name = "Marble Run Gravity",
+	 .min = -kKindCoordMax, .max = kKindCoordMax, .def = 0.0, .stepped = false, .unit = fx::ParamUnit::Number,
+	 .names = {}, .modulatable = true, .offsetsMayLeaveRange = false,
+	 .tooltip = "Gravity: every fall, bounce and roll stretched or squeezed; its value walks from floaty at 0 to heavy. It keeps turning, never the same twice",
+	 .zones = 0, .modSpan = 1.0, .gateControl = kObstacleKindControl,
+	 .gateMask = 1u << static_cast<unsigned>(ObstacleKind::Gravity), .shortName = "Gravity"},
+	{.key = "marble_obstacle_amount", .name = "Marble Run Obstacle Amount",
+	 .min = 0.0, .max = 1.0, .def = 0.0, .stepped = false, .unit = fx::ParamUnit::Percent, .names = {},
+	 .modulatable = true, .offsetsMayLeaveRange = false,
+	 .tooltip = "How much of the obstacle: wider gaps, harder bumpers, more different ramps, stronger gravity. 0: none",
+	 .shortName = "Amount"},
+	{.key = "marble_space_kind", .name = "Marble Run Space",
+	 .min = 0.0, .max = static_cast<double>(kSpaceKinds - 1), .def = 0.0, .stepped = true, .unit = fx::ParamUnit::Choice,
+	 .names = kSpaceKindNames, .modulatable = true, .offsetsMayLeaveRange = false,
+	 .tooltip = "Where the run is: Depth — lower ramps further away — Spread, Doppler or Echo. Each keeps its own value; "
+	            "Amount is how much", .shortName = "Space", .modeCell = true},
+	{.key = "marble_space_depth", .name = "Marble Run Depth",
+	 .min = -kKindCoordMax, .max = kKindCoordMax, .def = 0.0, .stepped = false, .unit = fx::ParamUnit::Number,
+	 .names = {}, .modulatable = true, .offsetsMayLeaveRange = false,
+	 .tooltip = "Depth: lower ramps further away, quieter and darker; its value shares the distance between the two. It keeps turning, never the same twice",
+	 .zones = 0, .modSpan = 1.0, .gateControl = kSpaceKindControl,
+	 .gateMask = 1u << static_cast<unsigned>(SpaceKind::Depth), .shortName = "Depth"},
+	{.key = "marble_space_spread", .name = "Marble Run Spread",
+	 .min = -kKindCoordMax, .max = kKindCoordMax, .def = 0.0, .stepped = false, .unit = fx::ParamUnit::Number,
+	 .names = {}, .modulatable = true, .offsetsMayLeaveRange = false,
+	 .tooltip = "Spread: each marble rolls its own line across the field; its value deals the lines. It keeps turning, never the same twice",
+	 .zones = 0, .modSpan = 1.0, .gateControl = kSpaceKindControl,
+	 .gateMask = 1u << static_cast<unsigned>(SpaceKind::Spread), .shortName = "Spread"},
+	{.key = "marble_space_doppler", .name = "Marble Run Doppler",
+	 .min = -kKindCoordMax, .max = kKindCoordMax, .def = 0.0, .stepped = false, .unit = fx::ParamUnit::Number,
+	 .names = {}, .modulatable = true, .offsetsMayLeaveRange = false,
+	 .tooltip = "Doppler: a moving marble bends up as it nears you and down as it leaves; its value moves where you listen. It keeps turning, never the same twice",
+	 .zones = 0, .modSpan = 1.0, .gateControl = kSpaceKindControl,
+	 .gateMask = 1u << static_cast<unsigned>(SpaceKind::Doppler), .shortName = "Doppler"},
+	{.key = "marble_space_echo", .name = "Marble Run Echo",
+	 .min = -kKindCoordMax, .max = kKindCoordMax, .def = 0.0, .stepped = false, .unit = fx::ParamUnit::Number,
+	 .names = {}, .modulatable = true, .offsetsMayLeaveRange = false,
+	 .tooltip = "Echo: a short room the marbles ring in; its value sizes the room and how long it rings. It keeps turning, never the same twice",
+	 .zones = 0, .modSpan = 1.0, .gateControl = kSpaceKindControl,
+	 .gateMask = 1u << static_cast<unsigned>(SpaceKind::Echo), .shortName = "Echo"},
+	{.key = "marble_space_amount", .name = "Marble Run Space Amount",
+	 .min = 0.0, .max = 1.0, .def = 0.0, .stepped = false, .unit = fx::ParamUnit::Percent, .names = {},
+	 .modulatable = true, .offsetsMayLeaveRange = false,
+	 .tooltip = "How much of the space: further, wider, more bend, more room. 0: none", .shortName = "Amount"},
 	{.key = "marble_hp_wet", .name = "Marble Run HP Wet",
 	 .min = fx::kWetHighpassLog2Min, .max = fx::kWetHighpassLog2Max, .def = fx::kWetHighpassLog2Min, .stepped = false,
 	 .unit = fx::ParamUnit::LogHertz, .names = {},
@@ -777,6 +1049,12 @@ struct Settings {
 	int clackMaterial = 0;
 	std::array<float, kClackKindCount> clackValues {}; ///< each material's own value, by `ClackKind`
 	float clackVar = 0.0f;
+	int obstacleKind = 0;
+	std::array<float, 4> obstacleValues {}; ///< by `ObstacleKind`
+	float obstacleAmount = 0.0f;
+	int spaceKind = 0;
+	std::array<float, 4> spaceValues {}; ///< by `SpaceKind`
+	float spaceAmount = 0.0f;
 	float hpWet = static_cast<float>(fx::kWetHighpassLog2Min);
 	bool subThru = false;
 	float mix = 0.35f;

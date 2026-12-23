@@ -2302,6 +2302,31 @@ size_t sweptControls(const device::Descriptor& d) {
 
 /// THE HONESTY SWEEP over every audio device `include` accepts. ONE SWEEP SPLIT FOUR WAYS (2026-10-18) so the suite can be
 /// sharded: the cases after `honestyExpected` each take a part, and the last takes everything the others do not.
+/// **THE HONESTY SWEEP'S BASE ROW, AND ITS PROBE'S LENGTH** — the enabled default row and `framesFor`, except where a device
+/// can be heard whole in far less time from a quicker base. That sweep renders the probe once for every arrangement of every
+/// control (one moved at a time over the base), so its cost is the probe's length times the device's arrangements.
+///
+/// **MARBLE RUN** is the case: its default fall is 0.18 s and a ramp 0.6 s, so the second ramp — where Levels, the roll and the
+/// obstacles below the top are heard — is a second in, and `framesFor` gives it 2.2 s for the varied row's slower run. From the
+/// shortest fall (0.03 s) and the steepest slope (a 0.19 s ramp) the second ramp is a quarter of a second in and the third at
+/// half of one, so 0.4 s hears what 2.2 s did: about 250 arrangements at a sixth of the cost. Height and Slope are still each
+/// moved over the whole of their ranges by their own arrangements; a control is honest if any one arrangement hears it.
+DeviceRow honestyBaseFor(const device::Descriptor& desc) {
+	DeviceRow row = enabledRowFor(desc);
+	if (device::sameTag(desc.traits.tag, fx::marble::kTraits.tag)) {
+		row.field[static_cast<size_t>(fx::marble::Param::Height)] = static_cast<float>(fx::marble::kHeightLog2Min);
+		row.field[static_cast<size_t>(fx::marble::Param::Slope)] = 1.0f;
+	}
+	return row;
+}
+
+int honestyFramesFor(const device::Descriptor& desc, int base) {
+	if (device::sameTag(desc.traits.tag, fx::marble::kTraits.tag)) {
+		return std::max(base, 19200); // 0.4 s at 48 kHz: see `honestyBaseFor`
+	}
+	return framesFor(desc, base);
+}
+
 HonestySweep honestySweep(const std::function<bool(const device::Descriptor&)>& include) {
 	// **THE HONESTY RULE, ASKED OF THE DSP RATHER THAN OF THE CARD.** CLAUDE.md: *"a control is
 	// enabled iff it changes sound through a real param — verify by reading the engine, not by
@@ -2349,8 +2374,9 @@ HonestySweep honestySweep(const std::function<bool(const device::Descriptor&)>& 
 	for (const device::Descriptor* desc : devices) {
 		swept.push_back(deviceName(*desc));
 		// PER DEVICE, and this is the sweep where it matters most: this is the HONESTY guard, and a
-		// probe too short to hear a device reports every one of its controls dead. See `framesFor`.
-		const int frames = framesFor(*desc, kFrames);
+		// probe too short to hear a device reports every one of its controls dead. See `framesFor`, and `honestyBaseFor`
+		// for a device heard whole sooner from a quicker base.
+		const int frames = honestyFramesFor(*desc, kFrames);
 		const std::vector<float> probe = probeSignal(frames, 0.35f, 0xc0ffeeu);
 		// **AND A STEREO ONE.** The right channel is the same sine under its OWN noise, so the probe has a Mid (the shared
 		// sine) and a Side (the two noises' difference). It was one buffer on both channels until 2026-10-11, which has no
@@ -2376,7 +2402,7 @@ HonestySweep honestySweep(const std::function<bool(const device::Descriptor&)>& 
 		// each end (stepped controls walked value by value). One control moved per arrangement, not
 		// the cross product — enough to reach a waypoint at the far end of a morph or a band that is
 		// no longer bypassed, which is what the eleven false positives needed.
-		std::vector<DeviceRow> arrangements { enabledRowFor(*desc) };
+		std::vector<DeviceRow> arrangements { honestyBaseFor(*desc) };
 		for (size_t p = 0; p < sweptControls(*desc); ++p) {
 			if (p == enable) {
 				continue;
@@ -2386,7 +2412,7 @@ HonestySweep honestySweep(const std::function<bool(const device::Descriptor&)>& 
 				const auto lo = static_cast<int>(std::lround(d.min));
 				const auto hi = static_cast<int>(std::lround(d.max));
 				for (int v = lo; v <= hi; ++v) {
-					DeviceRow row = enabledRowFor(*desc);
+					DeviceRow row = honestyBaseFor(*desc);
 					row.field[p] = static_cast<float>(v);
 					arrangements.push_back(row);
 				}
@@ -2397,11 +2423,40 @@ HonestySweep honestySweep(const std::function<bool(const device::Descriptor&)>& 
 				// waypoint 2 at 2/3, so an arrangement set that visited only the ends reached the
 				// first and last waypoints and reported the middle two dead.
 				for (const double t : { 0.0, 1.0 / 3.0, 0.5, 2.0 / 3.0, 1.0 }) {
-					DeviceRow row = enabledRowFor(*desc);
+					DeviceRow row = honestyBaseFor(*desc);
 					row.field[p] = static_cast<float>(d.min + (d.max - d.min) * t);
 					arrangements.push_back(row);
 				}
 			}
+		}
+		// **MARBLE RUN'S KIND VALUES ARE HEARD ONLY UNDER THEIR KIND, WITH ITS LEVEL UP** — a material's value only when it is the
+		// chosen material and Clack is up, an obstacle's or a space's only when it is the chosen kind and its Amount is up: two
+		// controls, where every arrangement above moves one. So Marble Run also gets one base per kind, the kind chosen and its
+		// level up. Without them the sweep reported thirteen values dead and tried each over every arrangement before saying
+		// so, which was most of its added time; with them each is heard at its own base, early.
+		if (device::sameTag(desc->traits.tag, fx::marble::kTraits.tag)) {
+			namespace mbl = fx::marble;
+			// RIGHT AFTER THE DEFAULT BASE, so each value is tried at its own base first and the sweep stops there.
+			std::vector<DeviceRow> kinds;
+			for (uint32_t k = 0; k < mbl::kClackKinds; ++k) {
+				DeviceRow row = honestyBaseFor(*desc);
+				row.field[static_cast<size_t>(mbl::Param::Clack)] = 1.0f;
+				row.field[static_cast<size_t>(mbl::Param::ClackMaterial)] = static_cast<float>(k);
+				kinds.push_back(row);
+			}
+			for (uint32_t k = 0; k < mbl::kObstacleKinds; ++k) {
+				DeviceRow row = honestyBaseFor(*desc);
+				row.field[static_cast<size_t>(mbl::Param::ObstacleAmount)] = 1.0f;
+				row.field[static_cast<size_t>(mbl::Param::ObstacleKind)] = static_cast<float>(k);
+				kinds.push_back(row);
+			}
+			for (uint32_t k = 0; k < mbl::kSpaceKinds; ++k) {
+				DeviceRow row = honestyBaseFor(*desc);
+				row.field[static_cast<size_t>(mbl::Param::SpaceAmount)] = 1.0f;
+				row.field[static_cast<size_t>(mbl::Param::SpaceKind)] = static_cast<float>(k);
+				kinds.push_back(row);
+			}
+			arrangements.insert(arrangements.begin() + 1, kinds.begin(), kinds.end());
 		}
 		// **THE PHASER/FLANGER'S EXPLORE PILLS** stand in front of the travel's fields (the house `fieldWithOverride`,
 		// 2026-10-04): a knob away from 0.5 moves the sound at zero travel too now (0 and 1 force the field), so the rows
@@ -3209,12 +3264,6 @@ std::vector<std::string> honestyExpected() {
 	// the code could drop. Asserted by value in `test_fx_pond.cpp`'s "Rain 0 drops nothing; Rain drops at the rate the input's level
 	// sets, and none on silence".
 	expected.push_back("Pond :: Pond Rain");
-	// **MARBLE RUN'S CLACK ZONE IS HEARD ONLY WHERE TWO MARBLES MEET**, with Clack up: it is the material of the tick a meeting
-	// rings, and this sweep's probe drops its marbles where none meets another before the window ends. A fixture limit, not a
-	// gate the code could drop. Asserted by value in `test_fx_marble.cpp`'s "a clack rings the zone's material: its partials'
-	// pitches, rings and amplitudes are the recipe's", "Clack Zone: eight materials a lap..." and "Clack Zone's colour: four
-	// phi triangles bend every material...".
-	expected.push_back("Marble Run :: Marble Run Clack Zone");
 	expected.push_back("Sidechain Inject :: Inject Gain");
 	// **AN OSCILLATOR'S WARPS ARE ROUTES FROM ANOTHER FM LANE, AND THIS SWEEP RUNS THE DEVICE ALONE**: only the FM holder renders them, so type, amount and input are silent here by construction. Their claim is asserted by value in
 	// `test_fm_source` ("warp slots become the voice's routes"), `test_fm_rack` (a warp equals the voice's route to the bit) and `test_root_chain`'s zipper and per-voice cases. The VARIATION is stored for a warp type that will read it: none does yet,

@@ -41,16 +41,18 @@ bool marbleTrigFires(const backplane::DeviceHost& host, DeviceInstanceId id, uin
 	return true;
 }
 
-std::unique_ptr<ModeValueCell> marbleMaterialCell(device::Modulatable& material,
-                                                  const std::function<DeviceControl&(mbl::Param)>& controlOf,
-                                                  std::function<bool(size_t)> relevant, float faceDiameter) {
-	std::vector<ZoneSelect::ZoneName> names;
-	for (const char* n : mbl::kClackKindNames) {
-		names.push_back({ n, {}, n });
+std::unique_ptr<ModeValueCell> marbleKindCell(device::Modulatable& kind, const char* caption,
+                                              std::span<const char* const> names, std::span<const char* const> faces,
+                                              mbl::Param firstValue, size_t count,
+                                              const std::function<DeviceControl&(mbl::Param)>& controlOf,
+                                              std::function<bool(size_t)> relevant, float faceDiameter) {
+	std::vector<ZoneSelect::ZoneName> zones;
+	for (size_t i = 0; i < names.size(); ++i) {
+		zones.push_back({ names[i], {}, faces[i] });
 	}
-	auto cell = std::make_unique<ModeValueCell>(material, "Material", std::move(names), std::move(relevant));
-	for (size_t k = 0; k < mbl::kClackKindCount; ++k) {
-		const auto p = static_cast<mbl::Param>(static_cast<int>(mbl::Param::ClackGlass) + static_cast<int>(k));
+	auto cell = std::make_unique<ModeValueCell>(kind, caption, std::move(zones), std::move(relevant));
+	for (size_t k = 0; k < count; ++k) {
+		const auto p = static_cast<mbl::Param>(static_cast<int>(firstValue) + static_cast<int>(k));
 		auto box = std::make_unique<ValueBox>(controlOf(p), "");
 		box->setCompact(true);
 		box->setAccelerated(true);
@@ -60,6 +62,13 @@ std::unique_ptr<ModeValueCell> marbleMaterialCell(device::Modulatable& material,
 	cell->setFaceDiameter(faceDiameter);
 	(void)cell->refresh();
 	return cell;
+}
+
+std::unique_ptr<ModeValueCell> marbleMaterialCell(device::Modulatable& material,
+                                                  const std::function<DeviceControl&(mbl::Param)>& controlOf,
+                                                  std::function<bool(size_t)> relevant, float faceDiameter) {
+	return marbleKindCell(material, "Material", mbl::kClackKindNames, mbl::kClackKindNames, mbl::Param::ClackGlass,
+	                      mbl::kClackKindCount, controlOf, std::move(relevant), faceDiameter);
 }
 
 std::string marblePercent(double value) {

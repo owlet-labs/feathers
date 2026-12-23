@@ -1118,6 +1118,280 @@ TEST_CASE("Poisson drops the clock's marbles at random, Rate apart on average, o
 	CHECK(rain != dropTimes(true, 2));
 }
 
+//--------------------------------------------------------------------------------------------------//
+// OBSTACLES AND SPACE.                                                                              //
+//--------------------------------------------------------------------------------------------------//
+
+TEST_CASE("the obstacles' and the space's laws, restated: none of anything at Amount 0") {
+	// GAPS: two holes at 0, each Amount x the widest, off the ramp's ends
+	CHECK(marble::gapsOf(0, 0.0f, 0.0f).count == 0);
+	for (int level = 0; level < marble::kMaxLevels; ++level) {
+		const marble::Gaps g = marble::gapsOf(level, 0.0f, 0.5f);
+		CHECK(g.count == 2);
+		for (int j = 0; j < g.count; ++j) {
+			const marble::Gap h = g.gap[static_cast<size_t>(j)];
+			CHECK(h.to - h.from == doctest::Approx(0.5 * marble::kMaxGapWidth));
+			CHECK(h.from >= marble::kGapFrom - 1e-12);
+			CHECK(h.to <= marble::kGapTo + 1e-12);
+			CHECK(marble::inGap(g, 0.5 * (h.from + h.to)));
+		}
+		CHECK_FALSE(marble::inGap(g, marble::kLandAt)); // a marble's landing spot is never in a hole
+	}
+	CHECK(marble::gapsOf(0, 0.5f, 1.0f).count == 3); // the value deals how many
+	CHECK(marble::gapsOf(0, -0.5f, 1.0f).count == 1);
+	// BUMPERS: the first throw Amount x (0.15 + 0.35 x ½), each next 0.6 of the last at 0, none under kMinBump
+	const marble::Bumper b = marble::bumperOf(0.0f, 1.0f);
+	CHECK(b.reach == doctest::Approx(0.325));
+	CHECK(b.decay == doctest::Approx(0.6));
+	CHECK(marble::bumpReach(b, 2) == doctest::Approx(0.325 * 0.36));
+	CHECK(marble::bumpReach(b, 9) == 0.0);
+	CHECK(marble::bumperOf(0.0f, 0.0f).reach == 0.0);
+	// RAMP VAR: the knob's slope at Amount 0, each ramp within Amount x ½ of it otherwise
+	for (int level = 0; level < marble::kMaxLevels; ++level) {
+		CHECK(marble::rampSlopeOf(level, 0.4f, 1.3f, 0.0f) == 0.4f);
+		CHECK(std::fabs(marble::rampSlopeOf(level, 0.5f, 1.3f, 1.0f) - 0.5f) <= 0.5f + 1e-6f);
+	}
+	CHECK(marble::rampSlopeOf(0, 0.5f, 1.3f, 1.0f) != marble::rampSlopeOf(1, 0.5f, 1.3f, 1.0f));
+	// GRAVITY: floaty at 0 (an octave longer at full Amount), heavy at 1 (an octave shorter), none at Amount 0
+	CHECK(marble::gravityTimeOf(0.0f, 1.0f) == doctest::Approx(2.0));
+	CHECK(marble::gravityTimeOf(1.0f, 1.0f) == doctest::Approx(0.5));
+	CHECK(marble::gravityTimeOf(0.7f, 0.0f) == 1.0);
+	// DEPTH: the top ramp untouched; ramp L at value 0 halved 1/2 L A times and darkened 1.5 L A octaves
+	CHECK(marble::depthOf(0, 0.0f, 1.0f).gain == 1.0);
+	CHECK(marble::depthOf(2, 0.0f, 1.0f).gain == doctest::Approx(std::exp2(-2.0 * 0.5 * 1.0)));
+	CHECK(marble::depthOf(2, 0.0f, 1.0f).hz == doctest::Approx(18000.0 * std::exp2(-2.0 * 1.5 * 1.0)));
+	CHECK(marble::depthOf(3, 0.0f, 0.0f).gain == 1.0);
+	// SPREAD: within Amount of the track's pan, none at 0
+	CHECK(marble::spreadOf(7, 0.3f, 0.0f) == 0.0);
+	CHECK(std::fabs(marble::spreadOf(7, 0.3f, 0.6f)) <= 0.6 + 1e-12);
+	CHECK(marble::spreadOf(7, 0.3f, 0.6f) != marble::spreadOf(8, 0.3f, 0.6f));
+	// DOPPLER: up nearing the listener, down leaving, by up to kDopplerOctaves at top speed; none at Amount 0
+	CHECK(marble::listenerOf(0.0f) == doctest::Approx(0.5));
+	CHECK(marble::dopplerOf(0.2, 0.01, 0.01, 0.0f, 1.0f) == doctest::Approx(std::exp2(marble::kDopplerOctaves)));
+	CHECK(marble::dopplerOf(0.8, 0.01, 0.01, 0.0f, 1.0f) == doctest::Approx(std::exp2(-marble::kDopplerOctaves)));
+	CHECK(marble::dopplerOf(0.2, 0.01, 0.01, 0.0f, 0.0f) == 1.0);
+	// ECHO: every comb within its span, the feedback within its own
+	const marble::Echo e = marble::echoOf(0.8f);
+	for (const double sec : e.seconds) {
+		CHECK(sec >= marble::kEchoMinSeconds);
+		CHECK(sec <= marble::kEchoMaxSeconds);
+	}
+	CHECK(e.feedback >= marble::kEchoMinFeedback);
+	CHECK(e.feedback <= marble::kEchoMaxFeedback);
+}
+
+TEST_CASE("every obstacle and space at Amount 0 renders the device without them, to the bit, whatever the kind and value") {
+	marble::Settings base = allWet();
+	base.feed = static_cast<int>(marble::Feed::Both);
+	base.width = 1.0f;
+	base.rumble = 0.5f;
+	base.clack = 1.0f;
+	base.levels = 3;
+	const std::vector<float> in = noise(static_cast<size_t>(1.5 * kSampleRate), 0.2f);
+	Engine plain;
+	prepared(plain, base);
+	const Run want = render(plain, in);
+	for (int k = 0; k < 4; ++k) {
+		CAPTURE(k);
+		marble::Settings s = base;
+		s.obstacleKind = k;
+		s.spaceKind = k;
+		s.obstacleValues[static_cast<size_t>(k)] = 1.7f;
+		s.spaceValues[static_cast<size_t>(k)] = -0.9f;
+		Engine e;
+		prepared(e, s);
+		const Run got = render(e, in);
+		CHECK(got.left == want.left);
+		CHECK(got.right == want.right);
+	}
+}
+
+TEST_CASE("Gaps: a rolling marble over a hole drops straight through, onto the ramp below at the same place across") {
+	marble::Settings s = allWet();
+	s.levels = 2;
+	s.bounce = 0.0f; // a short train, so it is rolling by the first hole
+	s.obstacleKind = static_cast<int>(marble::ObstacleKind::Gaps);
+	s.obstacleAmount = 1.0f;
+	Engine e;
+	prepared(e, s);
+	(void)render(e, hitAt(static_cast<size_t>(3.0 * kSampleRate), 1000));
+	REQUIRE(e.fallThroughsForTest() >= 1);
+	CHECK(marble::inGap(marble::gapsOf(0, 0.0f, 1.0f), e.lastFallFromForTest()));
+	// IT REACHED THE RAMP BELOW BEFORE IT WOULD HAVE ROLLED OFF THE END
+	const std::vector<Engine::Event> ev = eventsOf(e);
+	uint64_t top = 0;
+	uint64_t below = 0;
+	for (const auto& x : ev) {
+		if (x.level == 0 && x.k == 0 && top == 0) {
+			top = x.at;
+		}
+		if (x.level == 1 && x.k == 0 && below == 0) {
+			below = x.at;
+		}
+	}
+	REQUIRE(below > top);
+	const double crossing = (1.0 - marble::kLandAt) * marble::rollSecondsOf(s.slope) * kSampleRate;
+	const double fall = std::exp2(marble::kHeightLog2Default) * kSampleRate;
+	CHECK(static_cast<double>(below - top) < crossing + fall - 100.0);
+}
+
+TEST_CASE("Bumpers: a ramp's end throws the marble back, each throw the decay of the last, until it falls off") {
+	marble::Settings s = allWet();
+	s.levels = 1;
+	s.bounce = 0.0f;
+	s.slope = 1.0f; // quick ramps, so the throws come soon
+	s.obstacleKind = static_cast<int>(marble::ObstacleKind::Bumpers);
+	s.obstacleAmount = 1.0f;
+	Engine e;
+	prepared(e, s);
+	(void)render(e, hitAt(static_cast<size_t>(3.0 * kSampleRate), 1000));
+	const marble::Bumper b = marble::bumperOf(0.0f, 1.0f);
+	int expected = 0;
+	while (marble::bumpReach(b, expected) > 0.0) {
+		++expected;
+	}
+	REQUIRE(expected >= 3);
+	CHECK(e.bumpsForTest() == static_cast<uint64_t>(expected));
+	int k = 0;
+	for (const auto& x : eventsOf(e)) {
+		if (x.cause != Engine::Cause::Bump) {
+			continue;
+		}
+		CAPTURE(k);
+		CHECK(x.gain == doctest::Approx(marble::bumpReach(b, k) / b.reach)); // the top ramp's gain is 1
+		++k;
+	}
+	CHECK(e.onTrackForTest() == 0); // and it fell off in the end
+}
+
+TEST_CASE("Ramp Var gives each ramp its own roll; Gravity stretches every fall, and every roll, by its time") {
+	marble::Settings s = allWet();
+	s.levels = 6;
+	s.obstacleKind = static_cast<int>(marble::ObstacleKind::RampVar);
+	s.obstacleValues[static_cast<size_t>(marble::ObstacleKind::RampVar)] = 0.4f;
+	s.obstacleAmount = 0.8f;
+	Engine e;
+	prepared(e, s);
+	(void)render(e, std::vector<float>(64, 0.0f));
+	for (int level = 0; level < marble::kMaxLevels; ++level) {
+		CAPTURE(level);
+		CHECK(e.rollSamplesForTest(level)
+		      == doctest::Approx(marble::rollSecondsOf(marble::rampSlopeOf(level, s.slope, 0.4f, 0.8f)) * kSampleRate));
+	}
+	CHECK(e.rollSamplesForTest(0) != doctest::Approx(e.rollSamplesForTest(1)));
+
+	marble::Settings g = allWet();
+	g.levels = 1;
+	g.obstacleKind = static_cast<int>(marble::ObstacleKind::Gravity);
+	g.obstacleAmount = 0.7f;
+	Engine h;
+	prepared(h, g);
+	(void)render(h, hitAt(static_cast<size_t>(0.1 * kSampleRate), 1000));
+	const double time = marble::gravityTimeOf(0.0f, 0.7f);
+	CHECK(h.fallForTest(0) == doctest::Approx(std::exp2(marble::kHeightLog2Default) * time));
+	CHECK(h.rollSamplesForTest(0) == doctest::Approx(marble::rollSecondsOf(g.slope) * kSampleRate * time));
+	(void)render(h, std::vector<float>(static_cast<size_t>(1.0 * kSampleRate), 0.0f));
+	CHECK(eventsOf(h)[0].at - h.lastDropAtForTest()
+	      == static_cast<uint64_t>(std::llround(std::exp2(marble::kHeightLog2Default) * time * kSampleRate)));
+}
+
+TEST_CASE("Depth makes the lower ramps quieter; Spread deals each marble its own line; Doppler bends a marble's replays") {
+	// DEPTH: the second ramp's replays against the first's, with and without it
+	const auto ratio = [](float amount) {
+		marble::Settings s = allWet();
+		s.levels = 2;
+		s.spaceKind = static_cast<int>(marble::SpaceKind::Depth);
+		s.spaceAmount = amount;
+		Engine e;
+		prepared(e, s);
+		const Run r = render(e, hitAt(static_cast<size_t>(3.0 * kSampleRate), 1000, 0.8f, 0.05));
+		const std::vector<Engine::Event> ev = eventsOf(e);
+		size_t second = 0;
+		while (second < ev.size() && ev[second].level == 0) {
+			++second;
+		}
+		REQUIRE(second < ev.size());
+		const auto win = static_cast<size_t>(0.03 * kSampleRate);
+		const double top = power(r.left, static_cast<size_t>(ev[0].at), static_cast<size_t>(ev[0].at) + win);
+		const double low = power(r.left, static_cast<size_t>(ev[second].at), static_cast<size_t>(ev[second].at) + win);
+		return low / top;
+	};
+	const double near = ratio(0.0f);
+	const double far = ratio(1.0f);
+	CHECK(far < 0.6 * near); // the second ramp further away: quieter and darker together
+	// SPREAD: each marble's pan is the track's plus its own line, restated
+	marble::Settings s = allWet();
+	s.width = 0.5f;
+	s.spaceKind = static_cast<int>(marble::SpaceKind::Spread);
+	s.spaceValues[static_cast<size_t>(marble::SpaceKind::Spread)] = 0.2f;
+	s.spaceAmount = 0.7f;
+	Engine e;
+	prepared(e, s);
+	(void)render(e, hitAt(static_cast<size_t>(0.1 * kSampleRate), 1000));
+	CHECK(e.panForTest(0)
+	      == doctest::Approx(std::clamp(marble::panOf(0, e.alongForTest(0), 0.5f) + marble::spreadOf(1, 0.2f, 0.7f), -1.0, 1.0)));
+	// DOPPLER: the listener in the middle; rolling the top ramp left to right, the rumble bends up then down
+	marble::Settings d = allWet();
+	d.levels = 1;
+	d.bounce = 0.0f;
+	d.rumble = 1.0f;
+	d.spaceKind = static_cast<int>(marble::SpaceKind::Doppler);
+	d.spaceAmount = 1.0f;
+	Engine f;
+	prepared(f, d);
+	(void)render(f, hitAt(static_cast<size_t>(2.0 * kSampleRate), 1000));
+	bool up = false;
+	bool down = false;
+	for (const auto& x : eventsOf(f)) {
+		if (x.cause == Engine::Cause::Rumble) {
+			up = up || x.rate > 1.0;
+			down = down || x.rate < 1.0;
+		}
+	}
+	CHECK(up);
+	CHECK(down);
+	double first = 0.0;
+	double last = 0.0;
+	for (const auto& x : eventsOf(f)) {
+		if (x.cause == Engine::Cause::Rumble) {
+			first = first == 0.0 ? x.rate : first;
+			last = x.rate;
+		}
+	}
+	CHECK(first > 1.0); // nearing the middle from the left
+	CHECK(last < 1.0);  // leaving it to the right
+}
+
+TEST_CASE("Echo rings the marbles in a short room of combs the value sizes, and the room's tail reaches exact silence") {
+	marble::Settings s = allWet();
+	s.levels = 1;
+	s.spaceKind = static_cast<int>(marble::SpaceKind::Echo);
+	s.spaceValues[static_cast<size_t>(marble::SpaceKind::Echo)] = 0.33f;
+	s.spaceAmount = 1.0f;
+	Engine e;
+	prepared(e, s);
+	const Run r = render(e, hitAt(static_cast<size_t>(1.0 * kSampleRate), 1000));
+	const marble::Echo want = marble::echoOf(0.33f);
+	for (size_t i = 0; i < want.seconds.size(); ++i) {
+		CAPTURE(i);
+		CHECK(e.echoLengthsForTest()[i] == static_cast<int>(std::lround(want.seconds[i] * kSampleRate)));
+	}
+	// THE ROOM IS HEARD: more after the last replay than without it
+	marble::Settings dry = s;
+	dry.spaceAmount = 0.0f;
+	Engine d;
+	prepared(d, dry);
+	const Run rd = render(d, hitAt(static_cast<size_t>(1.0 * kSampleRate), 1000));
+	const auto from = static_cast<size_t>(eventsOf(e).back().at + static_cast<uint64_t>(eventsOf(e).back().length));
+	CHECK(power(r.left, from, from + 2400) > 10.0 * power(rd.left, from, from + 2400) + 1e-12);
+	const Run tail = render(e, std::vector<float>(static_cast<size_t>(6.0 * kSampleRate), 0.0f));
+	CHECK(!e.holdsTail());
+	for (size_t i = tail.left.size() - 4800; i < tail.left.size(); ++i) {
+		REQUIRE(tail.left[i] == 0.0f);
+		REQUIRE(tail.right[i] == 0.0f);
+	}
+}
+
 TEST_CASE("Mix 0 is the dry signal to the bit, whatever the marbles do") {
 	marble::Settings s {};
 	s.mix = 0.0f;

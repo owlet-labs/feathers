@@ -68,6 +68,15 @@ MarbleExpanded::MarbleExpanded(backplane::DeviceHost& host, WidgetRegistry& regi
 	    },
 	    kKnobDiameter);
 	clackVar_ = knob(mbl::Param::ClackVar, "C. Var");
+	const auto relevant = [this](size_t param) { return isLive(static_cast<mbl::Param>(param)); };
+	const auto controlOf = [this](mbl::Param p) -> DeviceControl& { return control(p); };
+	obstacle_ = marbleKindCell(control(mbl::Param::ObstacleKind), "Obstacle", mbl::kObstacleKindNames,
+	                           mbl::kObstacleKindFaceNames, mbl::Param::ObstacleGaps, mbl::kObstacleKinds, controlOf, relevant,
+	                           kKnobDiameter);
+	obstacleAmount_ = knob(mbl::Param::ObstacleAmount, "Amount");
+	space_ = marbleKindCell(control(mbl::Param::SpaceKind), "Space", mbl::kSpaceKindNames, mbl::kSpaceKindFaceNames,
+	                        mbl::Param::SpaceDepth, mbl::kSpaceKinds, controlOf, relevant, kKnobDiameter);
+	spaceAmount_ = knob(mbl::Param::SpaceAmount, "Amount");
 	seed_ = std::make_unique<ValueBox>(control(mbl::Param::Seed), "Seed");
 	mix_ = knob(mbl::Param::Mix, "Mix");
 	hp_ = std::make_unique<WetHighpassControl>(control(mbl::Param::HpWet), nullptr, control(mbl::Param::SubThru), notifier_,
@@ -75,7 +84,8 @@ MarbleExpanded::MarbleExpanded(backplane::DeviceHost& host, WidgetRegistry& regi
 	for (visage::Frame* f : std::initializer_list<visage::Frame*> {
 	         view_.get(), trig_.get(), feed_.get(), rate_.get(), poisson_.get(), size_.get(), sync_.get(), height_.get(),
 	         heightBeats_.get(), bounce_.get(), bounceVar_.get(), spin_.get(), wobble_.get(), levels_.get(), slope_.get(),
-	         rumble_.get(), width_.get(), clack_.get(), clackMaterial_.get(), clackVar_.get(), seed_.get(), mix_.get() }) {
+	         rumble_.get(), width_.get(), clack_.get(), clackMaterial_.get(), clackVar_.get(), obstacle_.get(),
+	         obstacleAmount_.get(), space_.get(), spaceAmount_.get(), seed_.get(), mix_.get() }) {
 		addChild(f);
 	}
 	hp_->addTo(*this);
@@ -103,7 +113,7 @@ int MarbleExpanded::stateKey() const {
 
 void MarbleExpanded::modulationBound(ModState* mod, EditHistory* history) {
 	for (Knob* k : { size_.get(), bounce_.get(), bounceVar_.get(), spin_.get(), wobble_.get(), slope_.get(), rumble_.get(),
-	                 width_.get(), clack_.get(), clackVar_.get(), mix_.get() }) {
+	                 width_.get(), clack_.get(), clackVar_.get(), obstacleAmount_.get(), spaceAmount_.get(), mix_.get() }) {
 		k->setModulation(mod, history);
 	}
 	hp_->setModulation(mod, history);
@@ -186,6 +196,12 @@ void MarbleExpanded::layOut() {
 	clack_->setBounds(left, y, kCell, kCellHeight);
 	clackMaterial_->setBounds(left + kCell, y, kCell, kCellHeight);
 	clackVar_->setBounds(left + 2.0f * kCell, y, kCell, kCellHeight);
+	// OBSTACLES AND SPACE, under TRACK: what is on the track and where the run is, each a kind with its value and Amount.
+	obstacle_->setBounds(trackX_, y, kCell, kCellHeight);
+	obstacleAmount_->setBounds(trackX_ + kCell, y, kCell, kCellHeight);
+	spaceX_ = trackX_ + 2.0f * kCell;
+	space_->setBounds(spaceX_, y, kCell, kCellHeight);
+	spaceAmount_->setBounds(spaceX_ + kCell, y, kCell, kCellHeight);
 	y += kCellHeight + kRowGap;
 
 	// THE MASTER STRIP: Seed on the left; Mix — the one reached for most — last; HP Wet and Sub Thru beside it.
@@ -216,7 +232,10 @@ bool MarbleExpanded::updateContent() {
 		return false;
 	}
 	refreshHp(); // Sub Thru greyed while there is no filter or no dry
-	bool changed = clackMaterial_->refresh() || relaid; // the chosen material's value box shown
+	const bool kinds = clackMaterial_->refresh();
+	const bool obstacles = obstacle_->refresh();
+	const bool spaces = space_->refresh(); // every kind cell refreshed, every time
+	bool changed = kinds || obstacles || spaces || relaid; // the chosen kinds' value boxes shown
 	if (trig_->poll()) {
 		changed = true;
 	}
@@ -237,6 +256,8 @@ void MarbleExpanded::draw(visage::Canvas& canvas) {
 	canvas.text("BOUNCE", label, visage::Font::kLeft, kPad, bounceY_, 3.0f * kCell, kLabelHeight);
 	canvas.text("TRACK", label, visage::Font::kLeft, trackX_, bounceY_, 4.0f * kCell, kLabelHeight);
 	canvas.text("CLACK", label, visage::Font::kLeft, kPad, clackY_, 3.0f * kCell, kLabelHeight);
+	canvas.text("OBSTACLES", label, visage::Font::kLeft, trackX_, clackY_, 2.0f * kCell, kLabelHeight);
+	canvas.text("SPACE", label, visage::Font::kLeft, spaceX_, clackY_, 2.0f * kCell, kLabelHeight);
 	canvas.setColor(withAlpha(kLine, plot::kCoarseAlpha));
 	canvas.segment(kPad, stripY_, width() - kPad, stripY_, plot::kLineWidth, true);
 }
@@ -269,6 +290,18 @@ visage::Frame* MarbleExpanded::widgetForTest(mbl::Param p) const {
 	case mbl::Param::ClackChime:
 	case mbl::Param::ClackStone:
 	case mbl::Param::ClackTin: return clackMaterial_.get();
+	case mbl::Param::ObstacleKind:
+	case mbl::Param::ObstacleGaps:
+	case mbl::Param::ObstacleBumpers:
+	case mbl::Param::ObstacleRampVar:
+	case mbl::Param::ObstacleGravity: return obstacle_.get();
+	case mbl::Param::ObstacleAmount: return obstacleAmount_.get();
+	case mbl::Param::SpaceKind:
+	case mbl::Param::SpaceDepth:
+	case mbl::Param::SpaceSpread:
+	case mbl::Param::SpaceDoppler:
+	case mbl::Param::SpaceEcho: return space_.get();
+	case mbl::Param::SpaceAmount: return spaceAmount_.get();
 	case mbl::Param::ClackVar: return clackVar_.get();
 	case mbl::Param::HpWet: return hp_->hertz();
 	case mbl::Param::SubThru: return hp_->subThru();

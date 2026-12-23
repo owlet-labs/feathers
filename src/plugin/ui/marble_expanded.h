@@ -49,8 +49,8 @@
 //   (◉) [Hits | Clock | Both | Trig] [Rate] [Poisson] (◯)Size [Sync] [Height]   (Rate and Poisson while the clock
 //   BOUNCE                                TRACK                                  drops; Height Beats in Height's cell
 //   (◯)Bounce (◯)B.Var (◯)Spin (◯)Wobble  [Levels] (◯)Slope (◯)Rumble (◯)Width   while Sync is on)
-//   CLACK
-//   (◯)Clack [Zone·Glass] (◯)C.Var
+//   CLACK                                 OBSTACLES              SPACE
+//   (◯)Clack [Glass ▾] (◯)C.Var           [Gaps ▾] (◯)Amount     [Depth ▾] (◯)Amount
 //   ─────────────────────────────────────────────────────────
 //   [Seed]                               (◯)HP Wet [Sub Thru]   (◯)Mix
 //
@@ -104,6 +104,7 @@ private:
 	float bounceY_ = 0.0f;
 	float trackX_ = 0.0f;
 	float clackY_ = 0.0f;
+	float spaceX_ = 0.0f;
 	float stripY_ = 0.0f;
 
 	mutable std::vector<std::unique_ptr<DeviceControl>> controls_;
@@ -127,6 +128,10 @@ private:
 	std::unique_ptr<Knob> clack_;
 	std::unique_ptr<ModeValueCell> clackMaterial_; ///< the material, and each material's own value as a follower box
 	std::unique_ptr<Knob> clackVar_;
+	std::unique_ptr<ModeValueCell> obstacle_;
+	std::unique_ptr<Knob> obstacleAmount_;
+	std::unique_ptr<ModeValueCell> space_;
+	std::unique_ptr<Knob> spaceAmount_;
 	std::unique_ptr<ValueBox> seed_;
 	std::unique_ptr<WetHighpassControl> hp_; ///< HP Wet and Sub Thru, the house element
 	std::unique_ptr<Knob> mix_;

@@ -35,6 +35,7 @@
 #include "plugin/ui/mode_value_cell.h"
 
 #include <functional>
+#include <span>
 #include <memory>
 #include <vector>
 
@@ -133,6 +134,14 @@ private:
 [[nodiscard]] std::unique_ptr<ModeValueCell> marbleMaterialCell(device::Modulatable& material,
                                                                 const std::function<DeviceControl&(fx::marble::Param)>& controlOf,
                                                                 std::function<bool(size_t)> relevant, float faceDiameter);
+/// ANY OF THE RUN'S KIND CELLS (Clack Material, Obstacle, Space): the kind's dropdown (`names`, `faces` on the face) and a
+/// follower box for each kind's own value, `count` of them from `firstValue` on.
+[[nodiscard]] std::unique_ptr<ModeValueCell> marbleKindCell(device::Modulatable& kind, const char* caption,
+                                                            std::span<const char* const> names,
+                                                            std::span<const char* const> faces, fx::marble::Param firstValue,
+                                                            size_t count,
+                                                            const std::function<DeviceControl&(fx::marble::Param)>& controlOf,
+                                                            std::function<bool(size_t)> relevant, float faceDiameter);
 /// A PERCENT AS THE FADER PRINTS IT, signed off: "62".
 [[nodiscard]] std::string marblePercent(double value);
 

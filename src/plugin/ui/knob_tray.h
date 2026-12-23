@@ -87,6 +87,12 @@ public:
 	/// character takes them off the row (hidden, not greyed); the two that stay keep their places.
 	void setCharacterShown(bool shown);
 	[[nodiscard]] bool characterShown() const noexcept { return characterShown_; }
+	/// **PATH, POS X AND POS Y STAY ON THE ROW WHEN THE REST OF THE CHARACTER'S ARE TAKEN OFF** (FM's own page: the three drive the puck, which blends the sounds'
+	/// weights, so they act under FM though the terrain's character builds nothing for it). Hidden, not greyed, for every other engine that takes the row off.
+	void setPathXYShown(bool shown);
+	[[nodiscard]] bool pathXYShown() const noexcept { return pathXYShown_; }
+	/// WHETHER ANY CELL AT THE ROW'S LEFT IS DRAWN (the whole row, or only the puck's three): where the readout may not stand.
+	[[nodiscard]] bool leftCellsShown() const noexcept { return characterShown_ || pathXYShown_; }
 
 	/// The mock's footer padding, `12px 20px 16px`, around the knob column.
 	static constexpr float kPadX = 20.0f;
@@ -114,6 +120,10 @@ private:
 	/// Those of them `setCharacterShown` takes away.
 	std::vector<visage::Frame*> characterCells_;
 	bool characterShown_ = true;
+	/// Path, Pos X and Pos Y, the ones of `characterCells_` that `setPathXYShown` keeps.
+	std::vector<visage::Frame*> pathXYCells_;
+	bool pathXYShown_ = false;
+	void applyCharacterVisibility();
 	/// The one knob whose enablement is a function of the patch rather than of the build — the
 	/// master scale. Null never: the ctor sets it while building the row.
 	Knob* masterWidth_ = nullptr;

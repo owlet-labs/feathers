@@ -1061,7 +1061,7 @@ struct Gui::Impl : ModStateHolder, WatcherHolder, PluginWindow::Client {
 			float y = h - canvasExtent() - NotifyTray::kInsetY - NotifyTray::kHeight;
 			// THAT CORNER IS FREE under the scope, and where the knobs that stood there are gone. With no scope and a whole row of knobs it is not, so the readout
 			// takes the canvas's head strip, past its name, which holds nothing else; with no canvas it sits just above the footer.
-			if (wave != nullptr && !wave->isVisible() && tray != nullptr && tray->characterShown()) {
+			if (wave != nullptr && !wave->isVisible() && tray != nullptr && tray->leftCellsShown()) {
 				constexpr float kPastCanvasName = 150.0f;
 				if (canvasExtent() > 0.0f) {
 					x = kPastCanvasName;
@@ -1553,11 +1553,12 @@ struct Gui::Impl : ModStateHolder, WatcherHolder, PluginWindow::Client {
 			stageRail->setRailLabel(exploring ? StageRail::kExploreLabel : StageRail::kPerformLabel);
 		}
 		const bool scopeMoved = wave != nullptr && wave->isVisible() != scopeWanted();
-		const bool rowMoved = tray != nullptr && tray->characterShown() != characterWanted();
+		const bool rowMoved = tray != nullptr && (tray->characterShown() != characterWanted() || tray->pathXYShown() != pathXYWanted());
 		if (scopeMoved) {
 			wave->setVisible(scopeWanted());
 		}
 		if (rowMoved) {
+			tray->setPathXYShown(pathXYWanted());
 			tray->setCharacterShown(characterWanted());
 		}
 		if (scopeMoved || rowMoved) {
@@ -1574,7 +1575,7 @@ struct Gui::Impl : ModStateHolder, WatcherHolder, PluginWindow::Client {
 		const bool fmUp = fmEngineNow();
 		const bool samplerUp = samplerEngineNow();
 		return (wave != nullptr && wave->isVisible() != scopeWanted())
-		       || (tray != nullptr && tray->characterShown() != characterWanted())
+		       || (tray != nullptr && (tray->characterShown() != characterWanted() || tray->pathXYShown() != pathXYWanted()))
 		       || (perform != nullptr && perform->isVisible() != (open && !mode.exploring()))
 		       || (explore != nullptr && explore->isVisible() != (open && mode.exploring() && !fmUp && !samplerUp))
 		       || (fm != nullptr && fm->isVisible() != (open && mode.exploring() && fmUp))
@@ -1587,6 +1588,10 @@ struct Gui::Impl : ModStateHolder, WatcherHolder, PluginWindow::Client {
 	/// Whether the footer shows the knobs that act through the terrain's character. FM builds nothing from it, so on FM's own page (Explore) they are gone; Perform
 	/// keeps its row.
 	bool characterWanted() const { return !((fmEngineNow() || samplerEngineNow()) && mode.exploring()); }
+
+	/// Whether Path, Pos X and Pos Y stay on the row though the rest of the character's are taken off: on FM's own page only, where they move the puck that blends the sounds.
+	/// Hidden, not greyed, under every other engine whose page takes the row off.
+	bool pathXYWanted() const { return fmEngineNow() && mode.exploring() && !characterWanted(); }
 
 	/// Whether the engine is FM, whose stage is its own four panels rather than the terrain.
 	bool fmEngineNow() const { return oscTypeFromValue(bridge.value(static_cast<clap_id>(ParamId::OscType))) == OscType::Fm; }

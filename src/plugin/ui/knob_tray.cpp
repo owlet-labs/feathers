@@ -22,6 +22,8 @@
 #include "plugin/ui/param_knob.h"
 #include "plugin/ui/knob_tray.h"
 
+#include <algorithm>
+
 #include "plugin/params.h"
 #include "plugin/ui/theme.h"
 
@@ -126,6 +128,9 @@ KnobTray::KnobTray(ParamBridge& bridge, WidgetRegistry& registry, Notifier* noti
 		if (slot.id != ParamId::VoiceLevel && slot.id != ParamId::Level) {
 			characterCells_.push_back(knob.get());
 		}
+		if (slot.id == ParamId::Path || slot.id == ParamId::PosX || slot.id == ParamId::PosY) {
+			pathXYCells_.push_back(knob.get());
+		}
 		knobs_.push_back(std::move(knob));
 	}
 	// The engine decides the master scale's enablement from the first frame, not from the first
@@ -157,8 +162,18 @@ void KnobTray::update() {
 
 void KnobTray::setCharacterShown(bool shown) {
 	characterShown_ = shown;
+	applyCharacterVisibility();
+}
+
+void KnobTray::setPathXYShown(bool shown) {
+	pathXYShown_ = shown;
+	applyCharacterVisibility();
+}
+
+void KnobTray::applyCharacterVisibility() {
 	for (visage::Frame* cell : characterCells_) {
-		cell->setVisible(shown);
+		const bool keptForPuck = pathXYShown_ && std::find(pathXYCells_.begin(), pathXYCells_.end(), cell) != pathXYCells_.end();
+		cell->setVisible(characterShown_ || keptForPuck);
 	}
 	redraw(); // Gamma's caption is the row's own drawing
 }

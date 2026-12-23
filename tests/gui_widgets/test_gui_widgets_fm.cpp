@@ -3590,7 +3590,7 @@ TEST_CASE("fm card: the Sample's Play style greys what it does not use, with a r
 	}
 }
 
-TEST_CASE("fm card: in the rack the Sample's pitch row of four and its play style row hold their values unclipped at the longest values, in every style, at 1x and 1.75x, and the card stays inside the unit's 336") {
+TEST_CASE("fm card: in the rack the Sample's pitch cells and its play style beside Kind hold their values unclipped at the longest values, in every style, at 1x and 1.75x, and the card stays inside the unit's 336") {
 	visage::ApplicationEditor editor;
 	editor.setBounds(0.0f, 0.0f, 400.0f, 700.0f);
 	FmFixture f;
@@ -3621,7 +3621,8 @@ TEST_CASE("fm card: in the rack the Sample's pitch row of four and its play styl
 				feathers::ui::ValueBox* box = card->pitchBoxForTest(i);
 				REQUIRE(box != nullptr);
 				CAPTURE(i);
-				CHECK(layout_check::textFault(*box).empty());
+				const std::string fault = layout_check::textFault(*box);
+				CHECK_MESSAGE(fault.empty(), "a pitch box's text is cut: " << fault << " in a box " << box->width() << " wide");
 				CHECK(std::abs(static_cast<float>(box->nativeWidth()) - scale * box->width()) <= 1.0f); // native width, as a scale change leaves it
 			}
 			for (size_t i = 0; i < 2; ++i) {
@@ -3633,8 +3634,14 @@ TEST_CASE("fm card: in the rack the Sample's pitch row of four and its play styl
 			REQUIRE(seg != nullptr);
 			CHECK(seg->isVisible());
 			CHECK(layout_check::textFault(*seg).empty());
-			// THE STYLE ROW STANDS UNDER THE PITCH ROW, none of the boxes over another.
-			CHECK(seg->y() >= card->pitchBoxForTest(0)->parent()->bottom() - 0.5f);
+			// THE PLAY STYLE STANDS BESIDE KIND, on the Kind row between it and Load, and each shows what it says unclipped (the Kind box reads "Sample").
+			visage::Frame* kindBox = card->widgetForTest(fs::Param::Kind);
+			REQUIRE(kindBox != nullptr);
+			CHECK(seg->y() == doctest::Approx(kindBox->y()));
+			CHECK(seg->x() >= kindBox->right());
+			CHECK(card->loadChipForTest()->x() >= seg->right());
+			CHECK(layout_check::textFault(*kindBox).empty());
+			CHECK(seg->labelsFit());
 		}
 	}
 	home->addChild(card);

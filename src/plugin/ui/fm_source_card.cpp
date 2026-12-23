@@ -499,8 +499,14 @@ void FmSourceCard::layOut() {
 		table_->setBounds(left + kindWidth + kBoxGap, y, std::max(0.0f, room - kindWidth), kKindHeight);
 	}
 	else if (sample) {
-		kind_->setBounds(left, y, std::max(0.0f, width - FmSampleChip::kWidth - kBoxGap), kKindHeight);
+		// THE SAMPLE'S KIND ROW: [Kind | Keyed Fixed Raw | Load]. The play style is a mode of this kind, so it stands beside the Kind box that made it the Sample kind.
+		const float room = std::max(0.0f, width - FmSampleChip::kWidth - 2.0f * kBoxGap);
+		const float kindWidth = std::min(std::floor(room * 0.38f), 56.0f);
+		kind_->setBounds(left, y, kindWidth, kKindHeight);
 		table_->setBounds(left, y, 0.0f, kKindHeight);
+		if (sampleStyle_ != nullptr) {
+			sampleStyle_->setBounds(left + kindWidth + kBoxGap, y, std::max(0.0f, room - kindWidth), kKindHeight);
+		}
 	}
 	else {
 		kind_->setBounds(left, y, width, kKindHeight);
@@ -656,19 +662,13 @@ void FmSourceCard::layOut() {
 		y += kSwitchHeight;
 	}
 	else if (sample) {
-		// THE SAMPLE'S PITCH IN TWO ROWS, the same height as the Basic kinds' pair: [Oct | Semi | Coarse | Fine] (two joined cells side by side, about 46 px a box), then the play style
-		// that decides which of them are heard, with the harmonic ratio beside it: [Keyed | Fixed | Raw | n : d].
-		const float half = std::floor((width - kBoxGap) * 0.5f);
-		pitchCell_[0]->setBounds(left, y, half, kBoxHeight);
-		pitchCell_[1]->setBounds(left + half + kBoxGap, y, width - half - kBoxGap, kBoxHeight);
-		y += kBoxHeight + kBoxGap;
-		const float styleWidth = std::floor((width - kBoxGap) * 0.58f);
-		if (sampleStyle_ != nullptr) {
-			sampleStyle_->setBounds(left, y, styleWidth, kBoxHeight);
-		}
+		const float each = std::floor((width - 2.0f * kBoxGap) / 3.0f);
+		pitchCell_[0]->setBounds(left, y, 2.0f * each + kBoxGap, kBoxHeight);
 		if (ratioCell_ != nullptr) {
-			ratioCell_->setBounds(left + styleWidth + kBoxGap, y, width - styleWidth - kBoxGap, kBoxHeight);
+			ratioCell_->setBounds(left + 2.0f * (each + kBoxGap), y, width - 2.0f * (each + kBoxGap), kBoxHeight);
 		}
+		y += kBoxHeight + kBoxGap;
+		pitchCell_[1]->setBounds(left, y, width, kBoxHeight);
 		y += kBoxHeight;
 	}
 	layOutWarps(open, y + kRowGap);

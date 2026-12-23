@@ -3539,6 +3539,56 @@ TEST_CASE("fm card: a FOLDED Sample oscillator's mini wave repaints when the sam
 	CHECK(r.card->samplePictureToldForTest() == mini + 1);
 }
 
+TEST_CASE("fm card: the Sample's Play style greys what it does not use, with a reason, and hides nothing: Key Follow only in Keyed, the pitch cells (Octave, Semitones, ratio, Coarse, Fine) only not in Raw") {
+	SamplePictureRig r;
+	const std::string a = SamplePictureRig::fileIn("fm_style_a", "style.wav", 3.0);
+	REQUIRE(r.load(a));
+	feathers::ui::SegmentedControl* style = r.card->sampleStyleForTest();
+	REQUIRE(style != nullptr);
+	CHECK(style->isVisible());
+	feathers::ui::ValueBox* key = r.card->sampleValueBoxForTest(fs::Param::SampleKeyFollow);
+	REQUIRE(key != nullptr);
+	const auto pitchCells = [&] {
+		std::vector<feathers::ui::ValueBox*> out;
+		for (size_t i = 0; i < 4; ++i) {
+			out.push_back(r.card->pitchBoxForTest(i));
+		}
+		for (size_t i = 0; i < 2; ++i) {
+			out.push_back(r.card->ratioBoxForTest(i));
+		}
+		return out;
+	};
+	const auto setStyle = [&](double v) {
+		r.f.head.setSource(0, fs::Param::SamplePlayStyle, v);
+		(void)r.card->updateContent();
+		CHECK(r.f.head.lane(0)->fieldAt(r.f.head.source(0), static_cast<size_t>(fs::Param::SamplePlayStyle)) == v); // the control is the row's: an index into Keyed, Fixed, Raw
+	};
+	setStyle(0.0); // KEYED: everything live
+	CHECK(key->enabled());
+	for (feathers::ui::ValueBox* b : pitchCells()) {
+		REQUIRE(b != nullptr);
+		CHECK(b->enabled());
+	}
+	setStyle(1.0); // FIXED: Key Follow has nothing to follow; the pitch cells still move it
+	CHECK_FALSE(key->enabled());
+	CHECK(key->isVisible()); // greyed, not hidden
+	for (feathers::ui::ValueBox* b : pitchCells()) {
+		CHECK(b->enabled());
+	}
+	setStyle(2.0); // RAW: no pitch at all
+	CHECK_FALSE(key->enabled());
+	CHECK(key->isVisible());
+	for (feathers::ui::ValueBox* b : pitchCells()) {
+		CHECK_FALSE(b->enabled());
+		CHECK(b->isVisible());
+	}
+	setStyle(0.0); // and back
+	CHECK(key->enabled());
+	for (feathers::ui::ValueBox* b : pitchCells()) {
+		CHECK(b->enabled());
+	}
+}
+
 TEST_CASE("fm card: Loop is an index (0 Off, 1 Forward, 2 Ping-pong): the strip shows the loop's markers for 1 and 2 and not for 0, and is told at each change") {
 	SamplePictureRig r;
 	const std::string a = SamplePictureRig::fileIn("fm_redraw_loop", "loop.wav", 3.0);

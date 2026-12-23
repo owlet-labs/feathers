@@ -64,8 +64,6 @@ FileFacts factsOf(const std::string& path) {
 		f.error = LoadError::TooLarge;
 		return f;
 	}
-	const auto when = fs::last_write_time(real, ec);
-	f.mtime = ec ? 0 : static_cast<long long>(when.time_since_epoch().count());
 	f.resolved = feathers::utf8Of(real);
 	f.bytes = static_cast<uint64_t>(size);
 	f.error = LoadError::Ok;
@@ -73,13 +71,14 @@ FileFacts factsOf(const std::string& path) {
 }
 
 std::string cacheKey(const FileFacts& f, uint64_t hash) {
-	return f.resolved + '\n' + std::to_string(f.bytes) + '\n' + std::to_string(f.mtime) + '\n' + std::to_string(hash);
+	// BY CONTENT: the path, the size and the hash of the bytes read. A modification time is no part of it (a rewrite within one tick, or one that restores the time, keeps it).
+	return f.resolved + '\n' + std::to_string(f.bytes) + '\n' + std::to_string(hash);
 }
 
 
 
-/// **THE FILE AT `path`, CHECKED, READ, HASHED AND DECODED** — or, when `expect` names it and an unchanged copy is alive, the
-/// copy. `expect` (a patch's pointer): a size or hash that does not match is `DifferentFile`, and nothing else is taken.
+/// **THE FILE AT `path`, CHECKED, READ, HASHED AND DECODED** — or, when `expect` names it and a copy decoded from the same bytes is alive, that
+/// copy (the decode is skipped, never the read: a file's identity is its content). `expect` (a patch's pointer): a size or hash that does not match is `DifferentFile`, and nothing else is taken.
 Taken readSample(const std::string& path, const SamplePointer* expect) {
 	Taken t;
 	t.facts = factsOf(path);
@@ -90,12 +89,6 @@ Taken readSample(const std::string& path, const SamplePointer* expect) {
 	if (expect != nullptr) {
 		if (t.facts.bytes != expect->bytes) {
 			t.error = LoadError::DifferentFile;
-			return t;
-		}
-		if (auto hit = cachedBuffers(cacheKey(t.facts, expect->hash)); hit != nullptr) {
-			t.buffers = std::move(hit);
-			t.hash = expect->hash;
-			t.error = LoadError::Ok;
 			return t;
 		}
 	}
@@ -110,6 +103,14 @@ Taken readSample(const std::string& path, const SamplePointer* expect) {
 		return t;
 	}
 	t.facts.bytes = bytes.size();
+	if (expect != nullptr) {
+		// THE BYTES ARE THE POINTER'S (size and hash match what was read just now): a copy decoded from the same bytes is this file's, so only the decode is skipped.
+		if (auto hit = cachedBuffers(cacheKey(t.facts, t.hash)); hit != nullptr) {
+			t.buffers = std::move(hit);
+			t.error = LoadError::Ok;
+			return t;
+		}
+	}
 	const Decoded d = decodeBytes(bytes.data(), bytes.size());
 	bytes.clear();
 	bytes.shrink_to_fit();

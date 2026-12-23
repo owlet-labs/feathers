@@ -33,17 +33,16 @@
 namespace feathers::fx::sampler {
 
 /// WHAT A FILE IS WITHOUT READING IT: refused by the same rules as a read (extension, a regular file after links, the byte
-/// cap), and named by its resolved path, size and modification time, for the cache.
+/// cap), and named by its resolved path and size, for the cache.
 struct FileFacts {
 	LoadError error = LoadError::Missing;
 	std::string resolved;
 	uint64_t bytes = 0;
-	long long mtime = 0;
 };
 
 /// THE FACTS OF THE FILE AT `path`, or why it is refused.
 [[nodiscard]] FileFacts factsOf(const std::string& path);
-/// THE CACHE'S KEY for a file's content: its resolved path, size, modification time and the hash it was verified against.
+/// THE CACHE'S KEY for a file's content: its resolved path, size and the hash of the bytes just read (a modification time is no part of it).
 [[nodiscard]] std::string cacheKey(const FileFacts& f, uint64_t hash);
 
 struct Taken {

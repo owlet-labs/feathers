@@ -809,11 +809,14 @@ TEST_CASE("sampler pointer: a file whose content or size changed since the save 
 	const fs::path file = s.root / "tone.wav";
 	std::vector<uint8_t> bytes = wavF32({ sineFrames(24000, kToneHz, kRate) }, 48000);
 	writeFile(file, bytes);
+	const auto before = fs::last_write_time(file); // THE FILE'S IDENTITY IS ITS CONTENT: every rewrite below puts the modification time back, as a rewrite within one clock tick leaves it
 	Rig a;
 	const std::vector<uint8_t> body = bodyOf(a.bus(addSamplerWith(a, file)));
 	// THE SAME SIZE, ONE SAMPLE CHANGED.
 	bytes[bytes.size() - 2] ^= 0x40;
 	writeFile(file, bytes);
+	fs::last_write_time(file, before);
+	REQUIRE(fs::last_write_time(file) == before);
 	{
 		Rig b;
 		const size_t sb = b.add("sampler");
@@ -827,6 +830,7 @@ TEST_CASE("sampler pointer: a file whose content or size changed since the save 
 	// A DIFFERENT SIZE.
 	bytes.push_back(0);
 	writeFile(file, bytes);
+	fs::last_write_time(file, before);
 	{
 		Rig b;
 		const size_t sb = b.add("sampler");

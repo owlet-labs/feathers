@@ -19,6 +19,7 @@ param ARP offset unit=number min=-16 max=16 stepped=1
 param ARP nudge unit=percent min=-0.5 max=0.5 stepped=0
 param ARP run unit=choice choice=Always|Transport|Note
 param ARP seed unit=number min=0 max=999 stepped=1
+param ARP wobble_amount unit=percent min=0 max=1 stepped=0
 block ARP arp_play floats=103
 out ARP step bipolar=0
 out ARP pitch bipolar=0

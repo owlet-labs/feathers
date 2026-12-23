@@ -217,6 +217,7 @@ Row rowOf(const Settings& s) {
 	row[at(Global::Seed)] = static_cast<float>(s.feel.seed);
 	row[at(Global::FreePhase)] = static_cast<float>(s.freePhase);
 	row[at(Global::Wobble)] = static_cast<float>(s.feel.wobble);
+	row[at(Global::WobbleAmount)] = static_cast<float>(s.feel.wobbleAmount);
 	row[at(Global::NoteLow)] = static_cast<float>(s.noteLow);
 	row[at(Global::NoteHigh)] = static_cast<float>(s.noteHigh);
 	row[at(Global::Offset)] = static_cast<float>(s.offset);
@@ -296,6 +297,7 @@ Settings settingsOf(const float* fields, size_t present) {
 	s.freePhase = static_cast<double>(value(at(Global::FreePhase)));
 	s.feel.freePhase = s.freePhase;
 	s.feel.wobble = static_cast<double>(value(at(Global::Wobble)));
+	s.feel.wobbleAmount = static_cast<double>(value(at(Global::WobbleAmount)));
 	s.noteLow = std::clamp(whole(at(Global::NoteLow)), 0, 127);
 	s.noteHigh = std::clamp(whole(at(Global::NoteHigh)), 0, 127);
 	s.offset = whole(at(Global::Offset));

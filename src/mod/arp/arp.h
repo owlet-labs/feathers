@@ -94,8 +94,8 @@ public:
 	[[nodiscard]] static humanize::Mode feelModeOf(size_t feel) noexcept;
 	/// **THE FEEL AS HUMANIZE READS IT** — the mode, Feel Amount as the depth, Free Phase as Free's position (backlog QA),
 	/// and Wobble (zone 2, design §12-ter). The engine and the card's lane both read it, so they cannot disagree.
-	[[nodiscard]] static humanize::Feel feelOf(size_t feel, double amount, double freePhase, double wobble) noexcept {
-		return { feelModeOf(feel), amount, 0, freePhase, wobble };
+	[[nodiscard]] static humanize::Feel feelOf(size_t feel, double amount, double freePhase, double wobble, double wobbleAmount) noexcept {
+		return { feelModeOf(feel), amount, 0, freePhase, wobble, wobbleAmount };
 	}
 
 private:

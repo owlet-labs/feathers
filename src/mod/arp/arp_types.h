@@ -111,6 +111,7 @@ enum class Param : int {
 	Nudge,
 	Run,
 	Seed,
+	WobbleAmount, // how much of Wobble
 	kCount,
 };
 [[nodiscard]] constexpr size_t at(Param p) { return static_cast<size_t>(p); }
@@ -220,6 +221,11 @@ inline constexpr device::ParamDesc kParamDescs[] = {
 	  .unit = device::Unit::Number, .names = {}, .modulatable = true,
 	  .tooltip = "Which dice Random rolls. The same seed at the same song position always picks the same note",
 	  .gateControl = static_cast<int16_t>(Param::Order), .gateMask = kRandomOrder },
+	{ .key = "wobble_amount", .name = "Wobble Amount", .min = 0.0, .max = 1.0, .def = 1.0, .stepped = false,
+	  .unit = device::Unit::Percent, .names = {}, .modulatable = true,
+	  .tooltip = "How much of Wobble: 100% is all of it, less scales its pushes, levels and clips down and fires its extra "
+	             "hits less often. 0 is none. It does nothing while Wobble is 0",
+	  .shortName = "Wob Amt" },
 };
 static_assert(std::size(kParamDescs) == kParamCount);
 
@@ -302,6 +308,7 @@ struct Settings {
 	double freePhase = 0.0;
 	/// WOBBLE (zone 2, design §12-ter): unbounded, every feel.
 	double wobble = 0.0;
+	double wobbleAmount = 1.0;
 	bool fixedVelocity = false;
 	float velocity = 0.8f;
 	bool latch = false;

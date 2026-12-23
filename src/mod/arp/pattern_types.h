@@ -91,6 +91,8 @@ enum class Global : int {
 	/// **THE NOTE RANGE** (backlog QT; design §7.12): every note Pattern plays, folded by octaves into [Lowest, Highest].
 	NoteLow,
 	NoteHigh,
+	/// HOW MUCH OF WOBBLE (`humanize::Feel::wobbleAmount`).
+	WobbleAmount,
 	kCount
 };
 inline constexpr size_t kGlobalCount = static_cast<size_t>(Global::kCount);
@@ -615,6 +617,11 @@ inline constexpr device::ParamDesc kParamDescs[] = {
 	  .tooltip = "No note plays above this: a higher one is moved down by octaves until it is at or below it. Not in Drum "
 	             "or Modulation",
 	  .shortName = "Highest" },
+	{ .key = "wobble_amount", .name = "Wobble Amount", .min = 0.0, .max = 1.0, .def = 1.0, .stepped = false,
+	  .unit = device::Unit::Percent, .names = {}, .modulatable = true,
+	  .tooltip = "How much of Wobble: 100% is all of it, less scales its pushes, levels and clips down and fires its extra "
+	             "hits less often. 0 is none. It does nothing while Wobble is 0",
+	  .shortName = "Wob Amt" },
 	FEATHERS_PATTERN_BLOCK(1),
 	FEATHERS_PATTERN_BLOCK(2),
 	FEATHERS_PATTERN_BLOCK(3),

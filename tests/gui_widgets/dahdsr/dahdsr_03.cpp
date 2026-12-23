@@ -684,7 +684,7 @@ TEST_CASE("every control a DEVICE declares has something on one of its surfaces 
 			card.insert(p);
 			e.reached.insert(p);
 		}
-		CHECK(card.size() == 10); // the Feel's list joined the card where Swing's knob was (2026-10-30); Free Phase its follower (backlog QA); Wobble beside it (by design)
+		CHECK(card.size() == 11); // the Feel's list joined the card where Swing's knob was (2026-10-30); Free Phase its follower (backlog QA); Wobble beside it (by design), and its amount
 		e.reached.insert(static_cast<size_t>(ap::kTraits.enableControl));
 		ui::ModState arpMod; // above the view: its handles watch this state and must die first
 		ui::WidgetRegistry arpRegistry;

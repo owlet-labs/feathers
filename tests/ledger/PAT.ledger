@@ -21,6 +21,7 @@ param PAT free_phase unit=number min=-8388608 max=8388608 stepped=0
 param PAT wobble unit=number min=-8388608 max=8388608 stepped=0
 param PAT note_low unit=note min=0 max=127 stepped=1
 param PAT note_high unit=note min=0 max=127 stepped=1
+param PAT wobble_amount unit=percent min=0 max=1 stepped=0
 param PAT p1.enable unit=choice choice=Off|On
 param PAT p1.solo unit=choice choice=Off|On
 param PAT p1.mode unit=choice choice=Melody|Melody Mono|Chords|TB-Mono|TB-Glide|Drum|Progression|Modulation

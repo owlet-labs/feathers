@@ -77,6 +77,8 @@ ArpCard::ArpCard(backplane::DeviceHost& host, WidgetRegistry&, DeviceInstanceId 
 		addChild(feel_.get());
 		wobble_ = std::make_unique<ValueBox>(control(at(ap::Param::Wobble)), "Wobble");
 		addChild(wobble_.get());
+		wobbleAmount_ = std::make_unique<Knob>(control(at(ap::Param::WobbleAmount)), "Amount", notifier_);
+		addChild(wobbleAmount_.get());
 	}
 	latch_ = std::make_unique<SwitchChip>(control(at(ap::Param::Latch)), "Latch");
 	addChild(latch_.get());
@@ -85,7 +87,7 @@ ArpCard::ArpCard(backplane::DeviceHost& host, WidgetRegistry&, DeviceInstanceId 
 	octaves_ = std::make_unique<Knob>(control(at(ap::Param::Octaves)), "Oct", notifier_); // "Octaves" truncates beside the Feel cell
 	lane_ = std::make_unique<ArpLane>(host_, device_);
 	addChild(lane_.get());
-	for (Knob* knob : { rate_.get(), gate_.get(), octaves_.get() }) {
+	for (Knob* knob : { rate_.get(), gate_.get(), octaves_.get(), wobbleAmount_.get() }) {
 		knob->setFaceDiameter(kFaceDiameter);
 		knob->setModulation(mod_, history_);
 		addChild(knob);
@@ -121,7 +123,7 @@ void ArpCard::setModulation(ModState* mod, EditHistory* history) {
 	for (size_t i = 0; i < controls_.size(); ++i) {
 		control(i).setModulation(mod, history);
 	}
-	for (Knob* knob : { rate_.get(), gate_.get(), octaves_.get() }) {
+	for (Knob* knob : { rate_.get(), gate_.get(), octaves_.get(), wobbleAmount_.get() }) {
 		knob->setModulation(mod, history);
 	}
 }
@@ -139,6 +141,7 @@ std::vector<size_t> ArpCard::addressedParamsForTest() const {
 	out.push_back(at(ap::Param::FeelAmount));
 	out.push_back(at(ap::Param::FreePhase));
 	add(&wobble_->control());
+	add(wobbleAmount_->control());
 	add(&latch_->control());
 	for (const Knob* knob : { rate_.get(), gate_.get(), octaves_.get() }) {
 		add(knob->control());
@@ -209,12 +212,13 @@ void ArpCard::layoutControls() {
 	// AND SINCE WOBBLE JOINED THE FEEL, EVERYWHERE: beside the knobs it left them no room for their
 	// captions (captured, 2026-11-08); in its own row Feel and Wobble sit side by side and the knobs keep the whole width.
 	const bool feelBelow = true;
-	// WOBBLE at the Feel cell's right, a small two-line box: in the row's last columns, or at the end
-	// of the Feel's own row in a horizontal chain.
+	// WOBBLE at the Feel cell's right, a small two-line box, and its amount's knob after it: in the row's last columns, or at the
+	// end of the Feel's own row in a horizontal chain.
+	const float amountW = std::min(kWobbleAmountWidth, std::max(0.0f, inner * 0.3f));
 	const float wobbleW = std::min(kWobbleWidth, std::max(0.0f, inner * 0.3f));
 	const float feelW = feelBelow ? 0.0f
 	                              : std::min(std::max(feel_->minimumWidth(), (inner - 3.0f * kRowGap) / 4.0f), inner * 0.45f);
-	const float tail = feelBelow ? 0.0f : wobbleW + kRowGap;
+	const float tail = feelBelow ? 0.0f : wobbleW + amountW + 2.0f * kRowGap;
 	const float w = std::max(0.0f, (inner - feelW - tail - (feelBelow ? 2.0f : 3.0f) * kRowGap) / 3.0f);
 	float x = left;
 	for (Knob* knob : row) {
@@ -227,10 +231,13 @@ void ArpCard::layoutControls() {
 		y += controlsHeight() + kGap;
 	}
 	// THE FEEL'S CELL, the last column (or its own row); its Amount box is shown only where the feel has one (Straight has none).
-	feel_->setBounds(x, y, std::max(0.0f, left + inner - wobbleW - kRowGap - x), controlsHeight());
+	const float wobbleX = left + inner - amountW - kRowGap - wobbleW;
+	feel_->setBounds(x, y, std::max(0.0f, wobbleX - kRowGap - x), controlsHeight());
 	feel_->setVisible(open);
-	wobble_->setBounds(left + inner - wobbleW, y + 0.5f * (controlsHeight() - ValueBox::kHeight), wobbleW, ValueBox::kHeight);
+	wobble_->setBounds(wobbleX, y + 0.5f * (controlsHeight() - ValueBox::kHeight), wobbleW, ValueBox::kHeight);
 	wobble_->setVisible(open);
+	wobbleAmount_->setBounds(left + inner - amountW, y, amountW, controlsHeight());
+	wobbleAmount_->setVisible(open);
 	(void)feel_->refresh();
 }
 
@@ -248,6 +255,9 @@ bool ArpCard::updateContent() {
 	}
 	// THE FEEL MAY HAVE MOVED: its cell shows its Amount's box only where the feel has one.
 	const bool feelMoved = feel_->refresh();
+	// WOBBLE'S AMOUNT IS GREY WHILE WOBBLE IS 0: nothing to scale, and the box beside it wakes it.
+	const size_t wobble = at(ap::Param::Wobble);
+	wobbleAmount_->setActive(host_.fieldAt(device_, wobble) != 0.0f || host_.modulatedFieldAt(device_, wobble) != 0.0f);
 	return lane_->poll() || feelMoved;
 }
 
@@ -286,15 +296,17 @@ bool ArpLane::poll() {
 	const float amount = fieldOf(ap::Param::FeelAmount);
 	const float phase = fieldOf(ap::Param::FreePhase);
 	const float wobble = fieldOf(ap::Param::Wobble);
+	const float wobbleAmount = fieldOf(ap::Param::WobbleAmount);
 	const float timeBase = fieldOf(ap::Param::TimeBase);
 	const float rate = fieldOf(ap::Param::Rate);
-	if (gate != gate_ || feel != feel_ || amount != amount_ || phase != phase_ || wobble != wobble_ || timeBase != timeBase_
+	if (gate != gate_ || feel != feel_ || amount != amount_ || phase != phase_ || wobble != wobble_ || wobbleAmount != wobbleAmount_ || timeBase != timeBase_
 	    || rate != rate_) {
 		gate_ = gate;
 		feel_ = feel;
 		amount_ = amount;
 		phase_ = phase;
 		wobble_ = wobble;
+		wobbleAmount_ = wobbleAmount;
 		timeBase_ = timeBase;
 		rate_ = rate;
 		moved = true;
@@ -342,7 +354,8 @@ void ArpLane::draw(visage::Canvas& canvas) {
 	s.timeBase = static_cast<size_t>(std::lround(timeBase_));
 	s.rate = rate_;
 	const ap::humanize::Feel feel = ap::Arp::feelOf(static_cast<size_t>(std::lround(feel_)), static_cast<double>(amount_),
-	                                                   static_cast<double>(phase_), static_cast<double>(wobble_));
+	                                                   static_cast<double>(phase_), static_cast<double>(wobble_),
+	                                                   static_cast<double>(wobbleAmount_));
 	const double beats = s.synced() ? ap::stepBeats(s) : 0.0;
 	for (size_t i = 0; i < count_; ++i) {
 		const float shift = static_cast<float>(ap::humanize::shiftSteps(feel, steps_[i].ordinal, 0.125, beats)) * column;

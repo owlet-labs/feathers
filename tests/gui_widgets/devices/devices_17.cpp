@@ -780,6 +780,22 @@ TEST_CASE("Sklitter's Groove Amount says what its Groove Mode makes it: the swin
 	// THE DECLARED TEXT NAMES NO SAMPLER (the hardware rule).
 	CHECK(std::string(sk::kParamDescs[static_cast<size_t>(sk::Param::GrooveAmount)].tooltip).find("MPC") == std::string::npos);
 }
+TEST_CASE("Arp's card seats Wobble's amount beside Wobble: its caption whole, on the card, grey while Wobble is 0 and live once it moves") {
+	namespace apx = feathers::mod::arp;
+	DynCardFixture<ui::ArpCard> d { apx::kTraits.tag };
+	(void)d.card->updateContent();
+	ui::Knob& amount = d.card->wobbleAmountForTest();
+	const std::vector<size_t> offered = d.card->addressedParamsForTest();
+	CHECK(std::count(offered.begin(), offered.end(), static_cast<size_t>(apx::Param::WobbleAmount)) == 1);
+	CHECK(amount.isVisible());
+	CHECK_FALSE(amount.captionCut());
+	CHECK(amount.x() >= d.card->wobbleForTest().right());
+	CHECK(amount.right() <= d.card->width());
+	CHECK_FALSE(amount.active());
+	d.set(static_cast<size_t>(apx::Param::Wobble), 3.5f);
+	(void)d.card->updateContent();
+	CHECK(amount.active());
+}
 TEST_CASE("Arp's Rate says what its Time Base makes it: steps per second on Hz, a multiple of the division otherwise, on the card and the window") {
 	namespace apx = feathers::mod::arp;
 	DynCardFixture<ui::ArpCard> d { apx::kTraits.tag };

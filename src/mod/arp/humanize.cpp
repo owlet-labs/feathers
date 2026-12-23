@@ -55,6 +55,14 @@ double msToSteps(double ms, double stepSeconds) noexcept {
 	return stepSeconds > 0.0 ? ms * 0.001 / stepSeconds : 0.0;
 }
 
+/// HOW MUCH OF WOBBLE THIS FEEL TAKES, 0..1: 0 where it has none to take (phase 0, or an amount of 0).
+double wobbleDepthOf(const Feel& f) noexcept {
+	if (f.wobble == 0.0 || !std::isfinite(f.wobble) || !std::isfinite(f.wobbleAmount)) {
+		return 0.0;
+	}
+	return std::clamp(f.wobbleAmount, 0.0, 1.0);
+}
+
 /// SKLITTER'S FEEL FOR A MODE OF OURS: the first ten ARE its modes, in its order.
 fx::sklitter::GrooveFeel grooveOf(const Feel& f) noexcept {
 	static_assert(kGrooveFeels == static_cast<size_t>(fx::sklitter::kGrooveModeCount), "the groove feels are SKLITTER's");
@@ -101,9 +109,9 @@ double shiftSteps(const Feel& feel, int64_t g, double stepSeconds, double stepBe
 	case Mode::kCount: break;
 	}
 	// WOBBLE (zone 2, every feel): skipped outright at 0, so a patch that never moves it is bit-identical to before.
-	if (feel.wobble != 0.0 && std::isfinite(feel.wobble)) {
+	if (const double depth = wobbleDepthOf(feel); depth > 0.0) {
 		const int32_t grid = wobble::gridOf(stepBeats);
-		shift += wobble::shiftSteps(feel.wobble, wobble::stepInBar(g, grid), grid);
+		shift += depth * wobble::shiftSteps(feel.wobble, wobble::stepInBar(g, grid), grid);
 	}
 	return std::clamp(std::isfinite(shift) ? shift : 0.0, -kMaxShiftSteps, kMaxShiftSteps);
 }
@@ -117,24 +125,27 @@ double velocityScale(const Feel& feel, int64_t g, double stepBeats) noexcept {
 	case Mode::Drunk: scale = 1.0 + drift(feel.seed, g, 1) * a * kDrunkVelocity; break;
 	default: break;
 	}
-	if (feel.wobble != 0.0 && std::isfinite(feel.wobble)) {
-		scale *= wobble::velocity(feel.wobble, wobble::stepInBar(g, wobble::gridOf(stepBeats)));
+	if (const double depth = wobbleDepthOf(feel); depth > 0.0) {
+		// (`std::lerp` gives the far end exactly at 1.)
+		scale *= std::lerp(1.0, wobble::velocity(feel.wobble, wobble::stepInBar(g, wobble::gridOf(stepBeats))), depth);
 	}
 	return scale;
 }
 
 double lengthScale(const Feel& feel, int64_t g, double stepBeats) noexcept {
-	if (feel.wobble == 0.0 || !std::isfinite(feel.wobble)) {
+	const double depth = wobbleDepthOf(feel);
+	if (!(depth > 0.0)) {
 		return 1.0;
 	}
-	return wobble::length(feel.wobble, wobble::stepInBar(g, wobble::gridOf(stepBeats)));
+	return std::lerp(1.0, wobble::length(feel.wobble, wobble::stepInBar(g, wobble::gridOf(stepBeats))), depth);
 }
 
 bool wobbleFires(const Feel& feel, wobble::Field f, int64_t g, double stepBeats) noexcept {
-	if (feel.wobble == 0.0 || !std::isfinite(feel.wobble)) {
+	const double depth = wobbleDepthOf(feel);
+	if (!(depth > 0.0)) {
 		return false;
 	}
-	return wobble::fires(f, wobble::stepInBar(g, wobble::gridOf(stepBeats)), feel.wobble);
+	return wobble::fires(f, wobble::stepInBar(g, wobble::gridOf(stepBeats)), feel.wobble, depth);
 }
 
 double wobbleSign(wobble::Field f, int64_t g, double stepBeats) noexcept {
@@ -204,8 +215,8 @@ double extraWave(Field f, int32_t j, double phase) noexcept {
 	return 1.0 - std::fabs(2.0 * q - 1.0);
 }
 
-bool fires(Field f, int32_t j, double phase) noexcept {
-	return extraWave(f, j, phase) > 0.5;
+bool fires(Field f, int32_t j, double phase, double amount) noexcept {
+	return extraWave(f, j, phase) > 1.0 - 0.5 * std::clamp(amount, 0.0, 1.0);
 }
 
 int32_t gridOf(double stepBeats) noexcept {

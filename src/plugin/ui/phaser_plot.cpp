@@ -21,6 +21,7 @@
 
 #include "plugin/ui/value_announce.h"
 #include "plugin/ui/phaser_plot.h"
+#include "plugin/ui/key_ghost.h"
 
 #include "plugin/ui/celestial.h" // reducedMotionRequested — the barberpole's stripes hold still under it
 #include "plugin/ui/knob.h"
@@ -260,9 +261,12 @@ float PhaserPlot::dbToY(float db) const noexcept {
 }
 
 float PhaserPlot::sweepToX(double s) const noexcept {
+	return sweepToXAt(s, static_cast<double>(drawnReadings_[static_cast<size_t>(ph::Reading::NoteHz)]));
+}
+
+float PhaserPlot::sweepToXAt(double s, double noteHz) const noexcept {
 	const ph::Settings& set = drawnSettings_;
 	const double sr = modelL_.sampleRate;
-	const double noteHz = static_cast<double>(drawnReadings_[static_cast<size_t>(ph::Reading::NoteHz)]);
 	const ph::Targets t = ph::targetsOf(set, noteHz, sr);
 	if (set.mode == ph::Mode::Phaser) {
 		return hzToX(ph::phaserCornerHz(t.centerLog2, s, sr));
@@ -280,14 +284,26 @@ float PhaserPlot::sweepToX(double s) const noexcept {
 }
 
 float PhaserPlot::handleX() const noexcept {
-	// THE CENTRE ITSELF — the knob's, or the tracked note's: s = 0 in the Phaser; 1/Delay in the Flanger (under
-	// through-zero s = 0 is the crossing, which has no hertz, so the handle sits at the span's, 1/Delay, too).
+	// THE SET VALUE, whatever note plays (docs/design/device-ui.md): no note enters it.
+	return centreXAt(0.0);
+}
+
+std::optional<float> PhaserPlot::ghostX() const noexcept {
+	const double noteHz = static_cast<double>(drawnReadings_[static_cast<size_t>(ph::Reading::NoteHz)]);
+	if (!drawnSettings_.keyTrack || !(noteHz > 0.0)) {
+		return std::nullopt;
+	}
+	return centreXAt(noteHz);
+}
+
+float PhaserPlot::centreXAt(double noteHz) const noexcept {
+	// THE CENTRE ITSELF: s = 0 in the Phaser; 1/Delay in the Flanger (under through-zero s = 0 is the crossing, which
+	// has no hertz, so the centre sits at the span's, 1/Delay, too).
 	const ph::Settings& set = drawnSettings_;
 	if (set.mode == ph::Mode::Phaser) {
-		return sweepToX(0.0);
+		return sweepToXAt(0.0, noteHz);
 	}
 	const double sr = modelL_.sampleRate;
-	const double noteHz = static_cast<double>(drawnReadings_[static_cast<size_t>(ph::Reading::NoteHz)]);
 	const ph::Targets t = ph::targetsOf(set, noteHz, sr);
 	return hzToX(1.0 / std::exp2(t.delayLog2));
 }
@@ -552,11 +568,14 @@ void PhaserPlot::draw(visage::Canvas& canvas) {
 		canvas.fill(std::min(xUp, xDown), foot + 1.0f, std::abs(xUp - xDown), 3.0f);
 	}
 
-	// THE CENTRE HANDLE — the note's colour while a note is tracked (the knob is then the offset from it).
-	const bool noteTracked = tracking();
-	canvas.setColor(withAlpha(noteTracked ? kValue : kInk, 0.45f));
+	// WHERE THE NOTE PUTS THE CENTRE, a ghost behind the handle.
+	if (const std::optional<float> ghost = ghostX(); ghost.has_value()) {
+		drawKeyGhost(canvas, *ghost, in + 12.0f, foot);
+	}
+	// THE CENTRE HANDLE, at the set value.
+	canvas.setColor(withAlpha(kInk, 0.45f));
 	canvas.fill(hx - 0.5f, in, 1.0f, foot - in);
-	canvas.setColor(noteTracked ? kValue : kInk);
+	canvas.setColor(kInk);
 	canvas.circle(hx - 3.0f, foot - 3.0f, 6.0f);
 	// AND ITS SECOND AXIS, FEEDBACK: a faint ±1 scale along the handle's line — short ticks at +1, 0 and −1 — and a
 	// ring at the stored Feedback, so the vertical half of the drag has a thing to move.
@@ -568,7 +587,7 @@ void PhaserPlot::draw(visage::Canvas& canvas) {
 			canvas.fill(hx - half, ty - 0.5f, 2.0f * half, 1.0f);
 		}
 		const float fy = feedbackDotY();
-		canvas.setColor(noteTracked ? kValue : kInk);
+		canvas.setColor(kInk);
 		canvas.ring(hx - 4.5f, fy - 4.5f, 9.0f, 1.5f);
 	}
 

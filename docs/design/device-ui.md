@@ -40,6 +40,9 @@ direction. If a task conflicts with them, ask; do not rewrite them to fit what y
 - Build around a visualizer where the device has anything to show. No flat grid of equal knobs.
 - Put a control where it acts: a handle on the plot for what the plot draws. A knob may duplicate a handle
   when the handle cannot yet take modulation; remove the knob only once the handle can.
+- A handle stays where its set value puts it; a played note never moves it. Where the note puts the thing
+  (key tracking) is a ghost (`drawKeyGhost`): a faint dashed line, no handle, not grabbable. Readouts name
+  the set value; the tracked Hz may sit with the ghost. A drag maps pointer to value with no note in it.
 - Size follows importance: the more a parameter matters, the larger its format. In order: the
   plot or one large control (the hero); knobs; then pills, chips and boxes.
 - Related parameters sit together, as a row, a boxed group, or a cluster widget of their own where the

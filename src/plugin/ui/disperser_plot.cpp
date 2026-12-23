@@ -21,6 +21,7 @@
 
 #include "plugin/ui/value_announce.h"
 #include "plugin/ui/disperser_plot.h"
+#include "plugin/ui/key_ghost.h"
 #include "plugin/ui/modulated_row.h"
 
 #include "plugin/ui/knob.h"
@@ -231,19 +232,28 @@ float DisperserPlot::msToY(double ms) const noexcept {
 }
 
 double DisperserPlot::valueForX(float x) const noexcept {
-	// THE POINTER'S HERTZ, INTO THE UNITS OF THE CONTROL BEING DRAGGED — the inverse of what the marker is
-	// drawn from (`freqIndexOf`), each road its own.
+	// THE POINTER'S HERTZ, INTO THE UNITS OF THE CONTROL BEING DRAGGED — the inverse of what the handle is
+	// drawn from (`handleHz`), each road its own. No note enters it.
 	const double hz = xToHz(x);
 	if (draggedControl() == static_cast<size_t>(dsp::Param::Freq)) {
 		return std::log2(hz);
 	}
-	if (model_.tracking) {
-		const double noteHz = model_.markerHz / std::exp2(static_cast<double>(drawnSettings_.offsetOctaves));
-		return std::log2(hz / noteHz);
-	}
-	// NO NOTE YET: the Offset knob IS the absolute knob — index 64 is 0 octaves.
+	// THE OFFSET'S HANDLE STANDS WHERE THE KNOB ALONE PUTS IT, note or none: the Offset knob IS the absolute knob — index 64 is 0 octaves.
 	const double index = std::log2(hz) * dsp::kFreqIndexMax / dsp::kFreqOctaves;
 	return (index - dsp::kOffsetCentreIndex) * dsp::kOffsetOctavesPerHalf / dsp::kOffsetCentreIndex;
+}
+
+double DisperserPlot::handleHz() const noexcept {
+	// Key Track on: the Offset knob read as the absolute knob, whatever is played; the note's centre is the ghost.
+	return model_.tracking ? static_cast<double>(dsp::centerHzOf(dsp::freqIndexOf(drawnSettings_, false, 60.0)))
+	                       : model_.markerHz;
+}
+
+std::optional<float> DisperserPlot::ghostX() const noexcept {
+	if (!model_.tracking) {
+		return std::nullopt;
+	}
+	return hzToX(model_.markerHz);
 }
 
 void DisperserPlot::recompute(const dsp::Settings& s, const dsp::Settings& sMod, bool haveNote, double note,
@@ -337,7 +347,7 @@ bool DisperserPlot::update() {
 
 const char* DisperserPlot::tooltipAt(visage::Point p) const {
 	// THE Q HANDLE SPEAKS FOR THE Q OFFSET.
-	if (std::abs(p.x - hzToX(model_.markerHz)) < 10.0f
+	if (std::abs(p.x - hzToX(handleHz())) < 10.0f
 	    && std::abs(p.y - qOffsetToY(static_cast<double>(drawnSettings_.qOffsetOctaves))) < 10.0f) {
 		return tooltipOf(&control(static_cast<size_t>(dsp::Param::QOffset)));
 	}
@@ -397,21 +407,30 @@ void DisperserPlot::draw(visage::Canvas& canvas) {
 	// THE MODULATION REACH, along the axis, in the dragged control's own units.
 	const size_t index = draggedControl();
 	const device::ModDisplay shown = control(index).display();
-	const float markerX = hzToX(model_.markerHz);
+	const float markerX = hzToX(handleHz());
 	if (shown.armed && shown.isDestination && shown.amount != 0.0f) {
 		const auto& desc = dsp::kParamDescs[index];
 		// Both controls are octaves per unit, so a reach of `amount * range` units is that many octaves.
 		const double octaves = static_cast<double>(shown.amount) * (desc.max - desc.min);
-		const float xUp = hzToX(model_.markerHz * std::exp2(octaves));
-		const float xDown = shown.bipolar ? hzToX(model_.markerHz * std::exp2(-octaves)) : markerX;
+		const float xUp = hzToX(handleHz() * std::exp2(octaves));
+		const float xDown = shown.bipolar ? hzToX(handleHz() * std::exp2(-octaves)) : markerX;
 		canvas.setColor(withAlpha(kModulation, 0.55f));
 		canvas.fill(std::min(xUp, xDown), foot + 1.0f, std::abs(xUp - xDown), 3.0f);
 	}
 
-	// THE HANDLE: a line through the plot and a foot on the axis — the note's colour when it is tracked.
-	canvas.setColor(withAlpha(model_.tracking ? kValue : kInk, 0.5f));
+	// THE NOTE'S CENTRE, a ghost behind the handle.
+	if (const std::optional<float> ghost = ghostX(); ghost.has_value()) {
+		char at[32] {};
+		if (large_) {
+			formatHz(at, sizeof(at), model_.markerHz);
+		}
+		drawKeyGhost(canvas, *ghost, inset + 12.0f, foot, at, foot - 24.0f, w - inset);
+	}
+
+	// THE HANDLE: a line through the plot and a foot on the axis, at the set value.
+	canvas.setColor(withAlpha(kInk, 0.5f));
 	canvas.fill(markerX - 0.5f, inset, 1.0f, foot - inset);
-	canvas.setColor(model_.tracking ? kValue : kInk);
+	canvas.setColor(kInk);
 	// THE DOT RIDES AT THE Q OFFSET'S HEIGHT, on the card and in the window; the foot keeps a tick for the axis.
 	const float handleY = qOffsetToY(static_cast<double>(drawnSettings_.qOffsetOctaves));
 	canvas.fill(markerX - 3.0f, foot - 1.0f, 6.0f, 2.0f);
@@ -430,8 +449,13 @@ void DisperserPlot::draw(visage::Canvas& canvas) {
 			canvas.text(text, font(kKnobReadoutSize), visage::Font::kCenter, hzToX(hz) - 30.0f, foot - 12.0f, 60.0f,
 			            11.0f);
 		}
-		formatHz(text, sizeof(text), model_.markerHz);
-		canvas.setColor(model_.tracking ? kValue : kInk);
+		if (model_.tracking) {
+			std::snprintf(text, sizeof(text), "%+.2f oct", static_cast<double>(drawnSettings_.offsetOctaves));
+		}
+		else {
+			formatHz(text, sizeof(text), model_.markerHz);
+		}
+		canvas.setColor(kInk);
 		canvas.text(text, font(kKnobReadoutSize), visage::Font::kCenter, markerX - 30.0f, inset + 12.0f, 60.0f, 11.0f);
 		// THE Q OFFSET BESIDE ITS DOT, on whichever side has the room, ON A PLATE — the curve runs through the
 		// handle, so bare text crossed it (photographed at 0). The automod strip's plate: the plot's own fill.
@@ -444,7 +468,7 @@ void DisperserPlot::draw(visage::Canvas& canvas) {
 		const float textY = handleY < inset + 30.0f ? handleY + 5.0f : handleY - 5.5f; // clear of the hertz
 		canvas.setColor(withAlpha(kSurface, 0.9f));
 		canvas.roundedRectangle(textX - 3.0f, textY, textW + 6.0f, 11.0f, 3.0f);
-		canvas.setColor(model_.tracking ? kValue : kInk);
+		canvas.setColor(kInk);
 		canvas.text(text, face, visage::Font::kLeft, textX, textY, textW + 1.0f, 11.0f);
 	}
 }

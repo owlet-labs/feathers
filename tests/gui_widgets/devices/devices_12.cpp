@@ -359,6 +359,41 @@ TEST_CASE("DISPERSER's plot writes Offset, not Freq, when Key Track is on — an
 	CHECK(d.card->freqBoxForTest()->isVisible());
 	CHECK_FALSE(d.card->offsetBoxForTest()->isVisible());
 }
+TEST_CASE("DISPERSER Key Track: the handle stays at Offset's place under any note, the ghost marks the note's centre, and a drag writes the same Offset") {
+	DynCardFixture<ui::DisperserCard> d(dspr::kTraits.tag);
+	d.set(static_cast<size_t>(dspr::Param::KeyTrack), 1.0f);
+	d.set(static_cast<size_t>(dspr::Param::Offset), 1.0f);
+	ui::DisperserPlot* plot = d.card->plotForTest();
+	const auto play = [&](float semitones) {
+		std::array<float, static_cast<size_t>(dspr::Reading::kCount)> r {};
+		r[static_cast<size_t>(dspr::Reading::NoteHeard)] = 1.0f;
+		r[static_cast<size_t>(dspr::Reading::NoteSemitones)] = semitones;
+		d.publish(r);
+		(void)d.card->updateContent();
+		(void)plot->update();
+	};
+	// The Offset read as the absolute knob: index 64 at 0, 64 per 6.5 octaves, 127 to 13 octaves.
+	const double want = std::exp2((64.0 + 1.0 * 64.0 / 6.5) * 13.0 / 127.0);
+	std::array<float, 2> drawn {};
+	std::array<float, 2> written {};
+	const std::array<float, 2> notes { 57.0f, 81.0f }; // A3, A5
+	for (size_t n = 0; n < notes.size(); ++n) {
+		d.set(static_cast<size_t>(dspr::Param::Offset), 1.0f);
+		play(notes[n]);
+		drawn[n] = plot->markerXForTest();
+		CHECK(drawn[n] == doctest::Approx(plot->hzToXForTest(want)).epsilon(1e-4));
+		REQUIRE(plot->ghostXForTest().has_value());
+		const double tracked = 440.0 * std::exp2((notes[n] - 69.0) / 12.0 + 1.0);
+		CHECK(*plot->ghostXForTest() == doctest::Approx(plot->hzToXForTest(tracked)).epsilon(1e-3));
+		const float x = plot->hzToXForTest(1000.0);
+		plot->onMouseDown().callback(at(x, plot->height() * 0.5f));
+		plot->onMouseUp().callback(at(x, plot->height() * 0.5f));
+		written[n] = d.f.deviceHost.fieldAt(d.device, static_cast<size_t>(dspr::Param::Offset));
+	}
+	CHECK(drawn[0] == drawn[1]);
+	CHECK(written[0] == written[1]);
+	CHECK(written[0] == doctest::Approx((std::log2(1000.0) * 127.0 / 13.0 - 64.0) * 6.5 / 64.0).epsilon(1e-4));
+}
 TEST_CASE("DISPERSER's control row: every value box shows its caption AND its number, side by side, in both Key states and at 1.75x") {
 	// PHOTOGRAPHED (the lead's review of the first renders): the row read "Key  Offset 0.00  Stages 8  0.00"
 	// — Gamma's caption lost under its number. A compact box draws its caption left and its number right
@@ -1285,15 +1320,30 @@ TEST_CASE("PHASER's Center stays live while a note is tracked, prints the offset
 	d.set(static_cast<size_t>(phr::Param::CenterHz), static_cast<float>(std::log2(1600.0)));
 	CHECK(d.card->centerBoxForTest()->readout() == "+12.0 st");
 	d.set(static_cast<size_t>(phr::Param::CenterHz), static_cast<float>(phr::kCenterKeyRefLog2));
-	// THE AXIS TAKES THE HAND: a drag right raises the knob by the axis's octaves, and the handle — the tracked note's
-	// corner, moved by the knob's offset — follows it.
+	// THE AXIS TAKES THE HAND: a drag right raises the knob by the axis's octaves, and the handle — the knob's own
+	// corner, whatever note plays — follows it; where the note puts the centre is the ghost.
 	const double sr = d.f.deviceHost.sampleRate() > 0.0 ? d.f.deviceHost.sampleRate() : 48000.0;
 	const auto handleWant = [&] {
-		const phr::Targets t = phr::targetsOf(phaserStoredSettingsOf(d.f.deviceHost, d.device), 440.0, sr);
+		const phr::Targets t = phr::targetsOf(phaserStoredSettingsOf(d.f.deviceHost, d.device), 0.0, sr);
+		return plot->hzToXForTest(phr::phaserCornerHz(t.centerLog2, 0.0, sr));
+	};
+	const auto ghostWant = [&](double note) {
+		const phr::Targets t = phr::targetsOf(phaserStoredSettingsOf(d.f.deviceHost, d.device), note, sr);
 		return plot->hzToXForTest(phr::phaserCornerHz(t.centerLog2, 0.0, sr));
 	};
 	(void)plot->update();
 	CHECK(plot->handleXForTest() == doctest::Approx(handleWant()));
+	const float held = plot->handleXForTest();
+	REQUIRE(plot->ghostXForTest().has_value());
+	CHECK(*plot->ghostXForTest() == doctest::Approx(ghostWant(440.0)));
+	d.publish(phaserReadings(0.0f, 0.0f, 0.0f, 110.0f));
+	(void)plot->update();
+	CHECK(plot->handleXForTest() == held);
+	REQUIRE(plot->ghostXForTest().has_value());
+	CHECK(*plot->ghostXForTest() == doctest::Approx(ghostWant(110.0)));
+	CHECK(std::abs(*plot->ghostXForTest() - held) > 5.0f);
+	d.publish(phaserReadings(0.0f, 0.0f, 0.0f, 440.0f));
+	(void)plot->update();
 	const float before = d.f.deviceHost.fieldAt(d.device, static_cast<size_t>(phr::Param::CenterHz));
 	const float x = plot->handleXForTest();
 	plot->onMouseDown().callback(at(x, plot->height() * 0.5f));

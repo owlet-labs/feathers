@@ -28,6 +28,7 @@
 
 #include <array>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -151,9 +152,11 @@ public:
 	/// The x where a band ends, from its crossover frequency on the log axis. NOT thirds: the bands
 	/// move with the crossovers, and a case that assumed thirds tested the wrong band.
 	/// KEY TRACK's note (the device's reading 17), 0 while it is not placing the crossovers; and the corner band `band`'s
-	/// upper edge actually runs at, Hz — what the lines and labels draw.
+	/// upper edge actually runs at, Hz — what the ghost draws.
 	[[nodiscard]] double noteHz() const;
 	[[nodiscard]] double cornerHz(size_t band) const;
+	/// Where the played note puts band `band`'s upper edge (a ghost, not grabbable), while Key Track has a note.
+	[[nodiscard]] std::optional<float> ghostX(size_t band) const;
 	float bandEdge(size_t band) const;
 	/// **THE COMB CROSSOVER (Modes 15, 16)**: the bands are harmonic classes, so the plot's frequency axis says nothing. The three columns are fixed thirds named
 	/// for what each holds (`combBandNames`); the two crossover handles in the lane are the two tooth spacings, each on its own knob's log scale (which claims
@@ -398,6 +401,7 @@ private:
 	/// THE TABLE'S BOXES, [row][band], built by `setEditor`.
 	std::array<std::array<std::unique_ptr<ValueBox>, 3>, kTableRows> cells_ {};
 	std::array<float, 2> tableEdges_ { -1.0f, -1.0f };
+	double drawnNote_ = 0.0;
 	void layoutTable();
 	bool editor_ = false;
 

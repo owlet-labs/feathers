@@ -21,6 +21,7 @@
 
 #include "plugin/ui/spectrum_plot.h"
 #include "plugin/ui/spectrum_axes.h"
+#include "plugin/ui/key_ghost.h"
 
 #include "fx/eq/eq_readout.h"
 #include "dsp/vox_anchors.h"
@@ -166,6 +167,26 @@ double SpectrumPlot::trackedCutoffHz(int filter) const {
 	return std::max(1.0, cutoff * std::pow(f0() / spectral::kKeyTrackPivotHz, track));
 }
 
+double SpectrumPlot::setCutoffHz(int filter) const {
+	const double cutoff = std::exp2(value(spectralFilterControl(filter, C::FilterCutoff)));
+	const double track = std::clamp(value(spectralFilterControl(filter, C::FilterKeyTrack)), 0.0, 1.0);
+	const double base = source_.cutoffSetF0().value_or(f0());
+	return std::max(1.0, cutoff * std::pow(base / spectral::kKeyTrackPivotHz, track));
+}
+
+std::optional<float> SpectrumPlot::ghostX(Handle h) const {
+	if ((h != Handle::Filter && h != Handle::Filter2) || !handleAt(h).has_value()) {
+		return std::nullopt;
+	}
+	const int f = h == Handle::Filter2 ? 1 : 0;
+	const double set = setCutoffHz(f);
+	const double played = trackedCutoffHz(f);
+	if (std::abs(std::log2(played / set)) < 1e-6) {
+		return std::nullopt;
+	}
+	return hzToX(played);
+}
+
 bool SpectrumPlot::bell(int filter) const {
 	return steppedIndex(value(spectralFilterControl(filter, C::FilterMode)), kSpectralFilterModeNames.size())
 	       == static_cast<size_t>(spectral::FilterMode::Bell);
@@ -252,11 +273,11 @@ std::optional<visage::Point> SpectrumPlot::handleAt(Handle h) const {
 		}
 		// A BELL'S HEIGHT IS ITS GAIN (0 dB at the corner's resting height); every other mode's is its Resonance.
 		if (bell(f)) {
-			return at(trackedCutoffHz(f), kFilterBaseDb + value(spectralFilterControl(f, C::FilterGain)) * kBellDbScale);
+			return at(setCutoffHz(f), kFilterBaseDb + value(spectralFilterControl(f, C::FilterGain)) * kBellDbScale);
 		}
 		const SpectralControl res = spectralFilterControl(f, C::FilterResonance);
 		const double resonance = inert(res) ? 0.0 : value(res);
-		return at(trackedCutoffHz(f), kFilterBaseDb + resonance * kFilterSpanDb);
+		return at(setCutoffHz(f), kFilterBaseDb + resonance * kFilterSpanDb);
 	}
 	case Handle::Comb:
 		if (!on(C::CombOn)) {
@@ -418,9 +439,11 @@ std::string SpectrumPlot::label(Handle h) const {
 	case Handle::Filter2: {
 		const int f = h == Handle::Filter2 ? 1 : 0;
 		const size_t mode = steppedIndex(value(spectralFilterControl(f, C::FilterMode)), kSpectralFilterModeNames.size());
-		// KEY TRACK ON, THE CUTOFF FOLLOWS THE NOTE, so it reads as harmonics of it; off, it stays put in Hz.
-		const double hz = trackedCutoffHz(f);
-		const std::string where = value(spectralFilterControl(f, C::FilterKeyTrack)) > 0.0 ? harmonicText(hz / f0()) : hzText(hz);
+		// THE SET VALUE. FULLY TRACKED it is a harmonic of whatever plays (the cutoff over the pivot); else its Hz.
+		const double cutoff = std::exp2(value(spectralFilterControl(f, C::FilterCutoff)));
+		const std::string where = value(spectralFilterControl(f, C::FilterKeyTrack)) >= 1.0
+		                              ? harmonicText(cutoff / spectral::kKeyTrackPivotHz)
+		                              : hzText(setCutoffHz(f));
 		std::string text = (f == 1 ? "2: " : "") + std::string(kModeShort[mode]) + " " + where;
 		if (bell(f)) {
 			char db[24];
@@ -629,10 +652,10 @@ void SpectrumPlot::moveHandle(visage::Point pointer) {
 	switch (gesture_.handle) {
 	case Handle::Filter:
 	case Handle::Filter2: {
-		// THE POINTER IS THE TRACKED CORNER: the param is the cutoff before Key Track moves it.
+		// THE POINTER IS THE HANDLE'S OWN PLACE (`setCutoffHz`, inverted): no played note enters it.
 		const int f = gesture_.handle == Handle::Filter2 ? 1 : 0;
 		const double track = std::clamp(value(spectralFilterControl(f, C::FilterKeyTrack)), 0.0, 1.0);
-		x = std::log2(hz) - track * std::log2(f0() / spectral::kKeyTrackPivotHz);
+		x = std::log2(hz) - track * std::log2(source_.cutoffSetF0().value_or(f0()) / spectral::kKeyTrackPivotHz);
 		y = gesture_.yControl == spectralFilterControl(f, C::FilterGain) ? (db - kFilterBaseDb) / kBellDbScale
 		                                                                  : (db - kFilterBaseDb) / kFilterSpanDb;
 		break;
@@ -911,6 +934,14 @@ void SpectrumPlot::drawHandles(visage::Canvas& canvas) {
 			have = true;
 			px = x;
 			py = y;
+		}
+	}
+	// WHERE THE NOTE PUTS EACH TRACKED FILTER, ghosts behind every handle.
+	for (const Handle h : { Handle::Filter, Handle::Filter2 }) {
+		if (const std::optional<float> ghost = ghostX(h); ghost.has_value()) {
+			const bool room = width() >= kCompactWidth;
+			drawKeyGhost(canvas, *ghost, plotTop(), plotBottom(), room ? hzText(trackedCutoffHz(h == Handle::Filter2 ? 1 : 0)) : std::string(),
+			             plotBottom() - (h == Handle::Filter2 ? 26.0f : 14.0f), plotRight());
 		}
 	}
 	for (const Handle h : handleOrder()) { // the selected filter's last: in front

@@ -57,6 +57,8 @@ public:
 	/// WITH KEY TRACK OFF f0 IS FIXED (C3 raised by Offset), so the corner's road counts too: Offset +12 with the control an octave
 	/// short of its top puts the corner at the plot's edge, and the filter is open (Z7d).
 	bool filterOpen(size_t slot, int filter = 0) const override;
+	/// Key Track on: C3 raised by Offset, as with it off; off, the frame's f0 is that already.
+	std::optional<double> cutoffSetF0() const override;
 	/// THE FILTER TAB, shared by this device's card and window (never saved: view state).
 	int selectedFilter() const override;
 	void selectFilter(int filter) override;

@@ -30,6 +30,7 @@
 
 #include <array>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -115,6 +116,7 @@ public:
 	[[nodiscard]] float hzToXForTest(double hz) const noexcept { return hzToX(hz); }
 	[[nodiscard]] double xToHzForTest(float x) const noexcept { return xToHz(x); }
 	[[nodiscard]] float handleXForTest() const noexcept { return handleX(); }
+	[[nodiscard]] std::optional<float> ghostXForTest() const noexcept { return ghostX(); }
 	[[nodiscard]] float positionXForTest() const noexcept { return sweepToX(position_); }
 	[[nodiscard]] std::pair<float, float> bandForTest() const noexcept { return { bandX0_, bandX1_ }; }
 	/// THE STRIPES' OFFSET in pixels, from the barberpole's published ramp phase (0 under reduced motion).
@@ -154,6 +156,9 @@ private:
 	[[nodiscard]] float dbToY(float db) const noexcept;
 	/// WHERE A SWEEP VALUE `s` DRAWS — the phaser's corner, or the flanger's 1/delay — at the drawn settings.
 	[[nodiscard]] float sweepToX(double s) const noexcept;
+	[[nodiscard]] float sweepToXAt(double s, double noteHz) const noexcept;
+	[[nodiscard]] float centreXAt(double noteHz) const noexcept;
+	[[nodiscard]] std::optional<float> ghostX() const noexcept;
 	[[nodiscard]] float handleX() const noexcept;
 	[[nodiscard]] float stripeOffset() const noexcept;
 	/// THE VALUE A DRAG NOW AT `x` WRITES into the dragged control — RELATIVE to the press: the hand's travel in the

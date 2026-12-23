@@ -1781,7 +1781,7 @@ TEST_CASE("Rack stage 2, step 4: in the smallest view the editor can give the wi
 	CHECK(v.panel->unusedChipForTest().width() >= ui::ParallelRackExpanded::kColumnWidth);
 	CHECK(v.panel->unusedChipForTest().bounds().bottom() <= visible);
 }
-TEST_CASE("Rack Key Track: the switch shows only in Bands, in the window; while a note is tracked the strip's corners follow it, a drag writes the cut's OFFSET, and a Cut reads in semitones") {
+TEST_CASE("Rack Key Track: the switch shows only in Bands, in the window; while a note is tracked the strip's corners stay at the set cuts with ghosts on the note, a drag writes the same cut at any note, and a Cut reads in semitones") {
 	namespace pr = feathers::rack::parallel;
 	RackViews v;
 	v.set(pr::Param::KeyTrack, 1.0f);
@@ -1801,21 +1801,42 @@ TEST_CASE("Rack Key Track: the switch shows only in Bands, in the window; while 
 	for (int k = 0; k < 4; ++k) {
 		CAPTURE(k);
 		const double cut = static_cast<double>(v.field(static_cast<pr::Param>(static_cast<size_t>(pr::Param::Cut1) + static_cast<size_t>(k))));
-		const double want = 220.0 * std::pow(2.0, cut - ref); // restated: the note moved by the cut's offset
-		CHECK(strip.cornerXForTest(k) == doctest::Approx(strip.xOfHz(want)).epsilon(1e-4));
+		CHECK(strip.cornerXForTest(k) == doctest::Approx(strip.xOfHz(std::exp2(cut))).epsilon(1e-4)); // the set cut
+		if (k < strip.cornerCount()) {
+			const double want = 220.0 * std::pow(2.0, cut - ref); // restated: the note moved by the cut's offset
+			REQUIRE(strip.ghostXForTest(k).has_value());
+			CHECK(*strip.ghostXForTest(k) == doctest::Approx(strip.xOfHz(want)).epsilon(1e-4));
+		}
 	}
-	CHECK(strip.cornerXForTest(0) == doctest::Approx(strip.xOfHz(220.0)).epsilon(1e-4)); // cut 1's default: the note
-	// THE READOUT: Cut 1 at its default is "0.0 st"; dragged to 440 Hz it is an octave over the note.
+	const float held = strip.cornerXForTest(0);
+	readings[static_cast<size_t>(pr::Reading::NoteHz)] = 880.0f;
+	v.f.bridge.publishDeviceReadings(v.r.slot, readings.data(), readings.size());
+	v.refresh();
+	CHECK(strip.cornerXForTest(0) == held);
+	REQUIRE(strip.ghostXForTest(0).has_value());
+	CHECK(*strip.ghostXForTest(0) == doctest::Approx(strip.xOfHz(880.0)).epsilon(1e-4)); // cut 1's default: the note
+	// THE SAME DRAG WRITES THE SAME CUT AT EITHER NOTE.
+	strip.dragCornerForTest(0, strip.xOfHz(440.0));
+	const float atHigh = v.field(pr::Param::Cut1);
+	readings[static_cast<size_t>(pr::Reading::NoteHz)] = 220.0f;
+	v.f.bridge.publishDeviceReadings(v.r.slot, readings.data(), readings.size());
+	v.set(pr::Param::Cut1, static_cast<float>(ref));
+	v.refresh();
+	// THE READOUT: Cut 1 at its default is "0.0 st"; dragged to 440 Hz it is log2(440) - ref octaves of offset.
 	CHECK(v.panel->cutKnobForTest(0).control()->text() == "0.0 st");
 	strip.dragCornerForTest(0, strip.xOfHz(440.0));
-	CHECK(v.field(pr::Param::Cut1) == doctest::Approx(ref + 1.0).epsilon(1e-3));
-	CHECK(v.panel->cutKnobForTest(0).control()->text() == "+12.0 st");
+	CHECK(v.field(pr::Param::Cut1) == doctest::Approx(std::log2(440.0)).epsilon(1e-3));
+	CHECK(v.field(pr::Param::Cut1) == atHigh);
+	char st[32];
+	std::snprintf(st, sizeof(st), "%+.1f st", 12.0 * (std::log2(440.0) - ref));
+	CHECK(v.panel->cutKnobForTest(0).control()->text() == st);
 	// NOT TRACKING (the reading 0): Hz again, and the strip on the cuts themselves.
 	readings[static_cast<size_t>(pr::Reading::NoteHz)] = 0.0f;
 	v.f.bridge.publishDeviceReadings(v.r.slot, readings.data(), readings.size());
 	v.refresh();
 	CHECK(v.panel->cutKnobForTest(0).control()->text().find("st") == std::string::npos);
-	CHECK(strip.cornerXForTest(0) == doctest::Approx(strip.xOfHz(std::exp2(ref + 1.0))).epsilon(1e-3));
+	CHECK(strip.cornerXForTest(0) == doctest::Approx(strip.xOfHz(440.0)).epsilon(1e-3));
+	CHECK_FALSE(strip.ghostXForTest(0).has_value());
 }
 
 namespace {
@@ -1830,7 +1851,7 @@ void collectFaces(const visage::Frame* frame, std::vector<ui::ControlFace::Offer
 }
 } // namespace
 
-TEST_CASE("OWLTT Key Track: the window offers the switch; while a note is tracked the graph's crossovers stand on the note moved by their offsets, a drag writes the offset, and the knobs read in semitones") {
+TEST_CASE("OWLTT Key Track: the window offers the switch; while a note is tracked the graph's crossovers stay at their set values with ghosts on the note, a drag writes the same value at any note, and the knobs read in semitones") {
 	FilterFixture f;
 	REQUIRE(f.bridge.addFxDevice(fx::owltt::kTraits.tag) == 1);
 	const feathers::DeviceInstanceId id = f.bridge.fxDeviceAt(1);
@@ -1860,15 +1881,38 @@ TEST_CASE("OWLTT Key Track: the window offers the switch; while a note is tracke
 	const float highKnob = f.deviceHost.fieldAt(id, high);
 	CHECK(graph->cornerHz(0) == doctest::Approx(220.0 * lowKnob / 200.0).epsilon(1e-6));
 	CHECK(graph->cornerHz(1) == doctest::Approx(220.0 * highKnob / 200.0).epsilon(1e-6));
-	// A DRAG OF THE LOW LINE TO 440 Hz WRITES THE KNOB WHOSE OFFSET PUTS IT THERE: 400 Hz, an octave over the reference.
+	// THE LINES ARE AT THE KNOBS, WHATEVER THE NOTE; THE GHOSTS ON THE NOTE.
+	const auto xOf = [&](double hz) {
+		const visage::Bounds b = graph->plot();
+		return b.x() + b.width() * static_cast<float>(std::log2(hz / 20.0) / std::log2(20000.0 / 20.0));
+	};
+	const float lowX = graph->bandEdge(0);
+	CHECK(lowX == doctest::Approx(xOf(lowKnob)).epsilon(1e-4));
+	CHECK(graph->crossoverHandle(0).x == doctest::Approx(lowX));
+	REQUIRE(graph->ghostX(0).has_value());
+	CHECK(*graph->ghostX(0) == doctest::Approx(xOf(220.0 * lowKnob / 200.0)).epsilon(1e-4));
+	f.bridge.publishOwlttMeters(1, zero, zero, zero, false, { false, false, false }, 0.0f, nullptr, 880.0f);
+	(void)panel.update();
+	CHECK(graph->bandEdge(0) == lowX);
+	REQUIRE(graph->ghostX(1).has_value());
+	CHECK(*graph->ghostX(1) == doctest::Approx(xOf(880.0 * highKnob / 200.0)).epsilon(1e-4));
+	// A DRAG OF THE LOW LINE TO 440 Hz WRITES 440 Hz, AT THIS NOTE AS AT ANY.
 	const visage::Point handle = graph->crossoverHandle(0);
 	const visage::Bounds box = graph->plot();
 	const float toX = box.x() + box.width() * static_cast<float>(std::log2(440.0 / 20.0) / std::log2(20000.0 / 20.0));
 	graph->onMouseDown().callback(at(handle.x, handle.y));
 	graph->onMouseDrag().callback(at(toX, handle.y));
 	graph->onMouseUp().callback(at(toX, handle.y));
-	CHECK(f.deviceHost.fieldAt(id, low) == doctest::Approx(400.0f).epsilon(0.01));
-	CHECK(graph->cornerHz(0) == doctest::Approx(440.0).epsilon(0.01));
+	const float wrote = f.deviceHost.fieldAt(id, low);
+	CHECK(wrote == doctest::Approx(440.0f).epsilon(0.01));
+	f.bridge.publishOwlttMeters(1, zero, zero, zero, false, { false, false, false }, 0.0f, nullptr, 220.0f);
+	f.deviceHost.setField(id, low, lowKnob);
+	(void)panel.update();
+	const visage::Point again = graph->crossoverHandle(0);
+	graph->onMouseDown().callback(at(again.x, again.y));
+	graph->onMouseDrag().callback(at(toX, again.y));
+	graph->onMouseUp().callback(at(toX, again.y));
+	CHECK(f.deviceHost.fieldAt(id, low) == wrote);
 	// THE KNOB'S OWN WORDS WHILE TRACKED, by `fx::owltt::kTextOps`.
 	ui::DeviceControl lowControl { f.deviceHost, id, fx::owltt::kDescriptor, low };
 	CHECK(lowControl.text().find("st") != std::string::npos);

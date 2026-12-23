@@ -16,6 +16,7 @@
  */
 
 #include "plugin/ui/rack_mode_views.h"
+#include "plugin/ui/key_ghost.h"
 
 #include "plugin/ui/theme.h"
 
@@ -83,14 +84,13 @@ bool RackSpectrumStrip::inBands() const {
 
 int RackSpectrumStrip::cornerCount() const { return inBands() ? pr::bandCountOf(bands_.value()) - 1 : 0; }
 
-double RackSpectrumStrip::cornerHz(int k) const {
+double RackSpectrumStrip::cornerHz(int k, double note) const {
 	float cuts[4];
 	for (size_t j = 0; j < 4; ++j) {
 		cuts[j] = static_cast<float>(cuts_[j]->value());
 	}
 	double hz[4];
-	const double note = noteHz();
-	pr::trackedCorners(cuts, note > 0.0, note, hz); // KEY TRACK: the corners as the engine places them on the note
+	pr::trackedCorners(cuts, note > 0.0, note, hz); // note 0: the set values; else as the engine places them on the note
 	return hz[static_cast<size_t>(k)];
 }
 
@@ -112,7 +112,15 @@ double RackSpectrumStrip::hzOfX(float x) const noexcept {
 	return std::exp2(lo + std::clamp(static_cast<double>(x) / w, 0.0, 1.0) * (hi - lo));
 }
 
-float RackSpectrumStrip::cornerXForTest(int k) const { return xOfHz(cornerHz(k)); }
+float RackSpectrumStrip::cornerXForTest(int k) const { return xOfHz(cornerHz(k, 0.0)); }
+
+std::optional<float> RackSpectrumStrip::ghostXForTest(int k) const {
+	const double note = noteHz();
+	if (!(note > 0.0) || k >= cornerCount()) {
+		return std::nullopt;
+	}
+	return xOfHz(cornerHz(k, note));
+}
 
 void RackSpectrumStrip::beginCorner(int k) {
 	dragging_ = k;
@@ -131,10 +139,8 @@ void RackSpectrumStrip::moveCorner(int k, float x) {
 		}
 		c.setValue(std::clamp(log2Hz, d.min, d.max));
 	};
-	// TRACKING, THE DRAG WRITES THE OFFSET: the cut whose offset from the note puts the corner under the hand.
-	const double note = noteHz();
-	const double want = note > 0.0 ? pr::kCutKeyRefLog2 + std::log2(hzOfX(x) / note) : log2Of(hzOfX(x));
-	write(k, want);
+	// THE CUT UNDER THE HAND, whatever note plays: Key Track reads it as an offset, and its ghost shows where that lands.
+	write(k, log2Of(hzOfX(x)));
 	const int last = cornerCount() - 1;
 	for (int j = k + 1; j <= last; ++j) {
 		const double floor = cuts_[static_cast<size_t>(j - 1)]->value() + pr::kMinCornerOctaves;
@@ -177,6 +183,13 @@ bool RackSpectrumStrip::refresh() {
 	}
 	const float a = host_.readingAt(rack_, static_cast<size_t>(pr::Reading::FrameA));
 	const float b = host_.readingAt(rack_, static_cast<size_t>(pr::Reading::FrameB));
+	if (const double note = noteHz(); note != drawnNote_) {
+		drawnNote_ = note; // the ghosts move with the note
+		redraw();
+		if (a != b || a == frame_) {
+			return true;
+		}
+	}
 	if (a != b || a == frame_) {
 		return false; // a frame half-written, or the one already drawn
 	}
@@ -233,8 +246,11 @@ void RackSpectrumStrip::draw(visage::Canvas& canvas) {
 	for (size_t k = 0; k < dsp::kAnalyserBins; ++k) {
 		canvas.fill(static_cast<float>(k) * binW, yOf(pre_[k]), binW, 1.0f);
 	}
-	// THE CORNERS: a line each, the handle a hand drags.
+	// THE CORNERS: a line each, the handle a hand drags; behind it, where the played note puts that corner.
 	for (int k = 0; k < corners; ++k) {
+		if (const std::optional<float> ghost = ghostXForTest(k); ghost.has_value()) {
+			drawKeyGhost(canvas, *ghost, 0.0f, h);
+		}
 		canvas.setColor(dragging_ == k ? kAccent : withAlpha(kInk, 0.85f));
 		canvas.fill(std::round(cornerXForTest(k)) - 0.5f, 0.0f, 1.5f, h);
 	}

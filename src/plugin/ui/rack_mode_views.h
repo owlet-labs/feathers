@@ -25,6 +25,7 @@
 #include <visage/ui.h>
 
 #include <array>
+#include <optional>
 #include <vector>
 
 // THE RACK'S MODE VIEWS (rack stage 2, step 4): each mode composed
@@ -61,6 +62,8 @@ public:
 	/// How many corners are drawn now (bands − 1 in Bands, 0 elsewhere), and where corner k's line stands.
 	[[nodiscard]] int cornerCount() const;
 	[[nodiscard]] float cornerXForTest(int k) const;
+	/// Where the played note puts corner k, while Key Track has one (drawn as a ghost; not grabbable).
+	[[nodiscard]] std::optional<float> ghostXForTest(int k) const;
 	/// A HAND DRAGS corner k to `x` and lets go — the strip's own road (one gesture).
 	void dragCornerForTest(int k, float x);
 	[[nodiscard]] float postDbForTest(size_t bin) const noexcept { return post_[bin]; }
@@ -75,13 +78,15 @@ public:
 
 private:
 	[[nodiscard]] bool inBands() const;
-	/// Corner k in Hz as the ENGINE runs it (`trackedCorners`), from the cuts the record holds and the note it tracks.
-	[[nodiscard]] double cornerHz(int k) const;
+	/// Corner k in Hz as `trackedCorners` orders it: the record's cuts (`note` 0, where its handle stands) or where the
+	/// engine runs it on `note`.
+	[[nodiscard]] double cornerHz(int k, double note) const;
 	/// The note Key Track places the corners on (the rack's `NoteHz` reading), 0 when it is not tracking.
 	[[nodiscard]] double noteHz() const;
 	void beginCorner(int k);
 	void moveCorner(int k, float x);
 	void endCorner();
+	double drawnNote_ = 0.0;
 
 	backplane::DeviceHost& host_;
 	DeviceInstanceId rack_;

@@ -164,9 +164,10 @@ TshaperCard::TshaperCard(backplane::DeviceHost& host, WidgetRegistry&, DeviceIns
     : host_(host), device_(id), notifier_(notifier) {
 	controls_.resize(static_cast<size_t>(tsh::Param::kCount));
 	amount_ = std::make_unique<Knob>(control(tsh::Param::Amount), "Amount", notifier_);
-	attackTime_ = std::make_unique<Knob>(control(tsh::Param::AttackTime), "Attack Time", notifier_);
-	pumpTime_ = std::make_unique<Knob>(control(tsh::Param::PumpTime), "Pump Time", notifier_);
-	sustainTime_ = std::make_unique<Knob>(control(tsh::Param::SustainTime), "Sustain Time", notifier_);
+	// EACH TIME SITS UNDER ITS PHASE'S AMOUNT, so the column says whose time it is and the caption need not.
+	attackTime_ = std::make_unique<Knob>(control(tsh::Param::AttackTime), "Time", notifier_);
+	pumpTime_ = std::make_unique<Knob>(control(tsh::Param::PumpTime), "Time", notifier_);
+	sustainTime_ = std::make_unique<Knob>(control(tsh::Param::SustainTime), "Time", notifier_);
 	attack_ = std::make_unique<Knob>(control(tsh::Param::Attack), "Attack", notifier_);
 	pump_ = std::make_unique<Knob>(control(tsh::Param::Pump), "Pump", notifier_);
 	sustain_ = std::make_unique<Knob>(control(tsh::Param::Sustain), "Sustain", notifier_);
@@ -176,6 +177,9 @@ TshaperCard::TshaperCard(backplane::DeviceHost& host, WidgetRegistry&, DeviceIns
 		knob->setFaceDiameter(kKnobDiameter);
 		addChild(knob);
 	}
+	// CLIP: an Off/On, so a chip (the shape rule) — the ceiling after the shaping, with the other whole-device controls.
+	clip_ = std::make_unique<SwitchChip>(control(tsh::Param::Clip), "Clip");
+	addChild(clip_.get());
 	graph_ = std::make_unique<TshaperGraph>();
 	addChild(graph_.get());
 	onMouseDown() = [this](const visage::MouseEvent& e) {
@@ -239,26 +243,38 @@ void TshaperCard::layOut() {
 	const float left = bodyLeft() + kPad;
 	const float width = std::max(0.0f, bodyWidth() - 2.0f * kPad);
 	// THE GRAPH SPANS THE FULL WIDTH AS THE TOP ROW — a picture of the laws above every knob that draws it, so
-	// the eye moves down from the claim to the controls. Below it: one row of AMOUNTS (Amount first, then the
-	// three phases), and under them the three TIMES aligned with their amounts' columns.
+	// the eye moves down from the claim to the controls. Below it, four columns (`kColumnShare`): the whole
+	// device's (Amount, Mix under it, the Clip chip under that), then the three phases, each amount with its time
+	// under it.
 	const float y = kSlotHeadHeight + 4.0f;
 	const float graphH = open ? std::max(0.0f, kGraphRowHeight) : 0.0f;
 	graph_->setBounds(left, y, width, graphH);
 	graph_->setVisible(open);
 	const float knobsY = y + (open ? graphH + kRowGap : 0.0f);
-	// FIVE equal cells — Amount, Attack, Pump, Sustain, Mix — each exactly width/5 so the row fits the body to the
-	// pixel (the four-cell layout overflowed the card's right edge by a cell, which test_rack_editor's bounds sweep
-	// caught: a child whose right() passed the card's width).
-	const float cell = std::max(1.0f, width / 5.0f);
-	amount_->setBounds(left, knobsY, cell, kCellHeight);
-	attack_->setBounds(left + cell, knobsY, cell, kCellHeight);
-	pump_->setBounds(left + 2.0f * cell, knobsY, cell, kCellHeight);
-	sustain_->setBounds(left + 3.0f * cell, knobsY, cell, kCellHeight);
-	mix_->setBounds(left + 4.0f * cell, knobsY, cell, kCellHeight);
+	// THE COLUMNS' SHARES SUM TO ONE, so the rows fit the body to the pixel and no child's right() passes the card's
+	// width (test_rack_editor's bounds sweep).
+	float columnX[4];
+	float columnWidth[4];
+	float x = left;
+	for (size_t i = 0; i < 4; ++i) {
+		columnX[i] = x;
+		columnWidth[i] = i < 3 ? width * kColumnShare[i] : std::max(0.0f, left + width - x); // the last takes what is left
+		x += columnWidth[i];
+	}
 	const float timesY = knobsY + (open ? kCellHeight + kRowGap : 0.0f);
-	attackTime_->setBounds(left, timesY, cell, kCellHeight);
-	pumpTime_->setBounds(left + cell, timesY, cell, kCellHeight);
-	sustainTime_->setBounds(left + 2.0f * cell, timesY, cell, kCellHeight);
+	amount_->setBounds(columnX[0], knobsY, columnWidth[0], kCellHeight);
+	mix_->setBounds(columnX[0], timesY, columnWidth[0], kCellHeight);
+	Knob* const amounts[] = { attack_.get(), pump_.get(), sustain_.get() };
+	Knob* const times[] = { attackTime_.get(), pumpTime_.get(), sustainTime_.get() };
+	for (size_t i = 0; i < 3; ++i) {
+		amounts[i]->setBounds(columnX[i + 1], knobsY, columnWidth[i + 1], kCellHeight);
+		times[i]->setBounds(columnX[i + 1], timesY, columnWidth[i + 1], kCellHeight);
+	}
+	// THE CLIP CHIP, centred under Mix in the device's own column.
+	const float chipY = timesY + (open ? kCellHeight + kRowGap : 0.0f);
+	const float chipWidth = std::min(kChipWidth, columnWidth[0]);
+	clip_->setBounds(columnX[0] + (columnWidth[0] - chipWidth) * 0.5f, chipY, chipWidth, SwitchChip::kHeight);
+	clip_->setVisible(open);
 	for (Knob* knob : { amount_.get(), attackTime_.get(), pumpTime_.get(), sustainTime_.get(), attack_.get(),
 	                    pump_.get(), sustain_.get(), mix_.get() }) {
 		knob->setVisible(open);
@@ -266,7 +282,8 @@ void TshaperCard::layOut() {
 }
 
 float TshaperCard::openHeight() {
-	return kSlotHeadHeight + 4.0f + kGraphRowHeight + kRowGap + 2.0f * kCellHeight + kRowGap + kPad;
+	return kSlotHeadHeight + 4.0f + kGraphRowHeight + kRowGap + 2.0f * kCellHeight + kRowGap + kRowGap + SwitchChip::kHeight
+	       + kPad;
 }
 
 void TshaperCard::foldedChanged() { layOut(); }

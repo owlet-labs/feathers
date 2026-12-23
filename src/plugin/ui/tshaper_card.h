@@ -22,6 +22,7 @@
 #include "plugin/ui/device_control.h"
 #include "plugin/ui/fx_card.h"
 #include "plugin/ui/knob.h"
+#include "plugin/ui/switch_chip.h"
 #include "plugin/ui/widget_registry.h"
 
 #include <memory>
@@ -30,14 +31,19 @@
 
 // THE TRANSIENT SHAPER'S CARD — the whole device, and its card is all there is: no expanded view exists for this
 // device (`hasExpanded = false`), so every control lives here. The GAIN GRAPH spans the full width as the top row;
-// BELOW it sit the knobs — Amount (the master scale on all three phases) and the three phase AMOUNTS and Mix, with
-// the three TIMES under them. All three phase amounts read the same way: up boosts their phase, down cuts it,
-// centre does nothing. The graph draws what the DSP runs — the engine itself, rendered over a reference hit
+// BELOW it sit FOUR COLUMNS. The first is the whole device's: Amount (the master scale on all three phases), Mix
+// under it, and the Clip chip under that. The other three are the three PHASES, each its AMOUNT with its TIME under
+// it — so a time knob is captioned "Time" and its column says whose. All three phase amounts read the same way: up
+// boosts their phase, down cuts it, centre does nothing. The graph draws what the DSP runs — the engine itself, rendered over a reference hit
 // (`fx::tshaper::gainOverReferenceHit`) — as ONE curve of gain over a log time axis, on a dB axis symmetric about
 // unity so boost draws above the line and cut below.
 //
-// THE GRAPH IS A PICTURE OF THE DEVICE, NOT A CONTROL: it offers no gestures of its own; every control is a knob on
+// THE GRAPH IS A PICTURE OF THE DEVICE, NOT A CONTROL: it offers no gestures of its own and takes no pointer (a
+// press on it is the card's, as a press on any other bare part of the body); every control is a knob or the chip on
 // the card, and the enable is the square in the head, drawn by `FxCard`.
+//
+// WHAT REACHES WHAT, because the reachability guard takes this card's word: Clip — a chip; the other eight — knobs;
+// Enabled — the square in the head, answered here.
 
 namespace feathers::ui {
 
@@ -47,7 +53,9 @@ namespace feathers::ui {
 /// tails to the right, so a knob visibly bends only its own stretch of the line.
 class TshaperGraph final : public visage::Frame {
 public:
-	TshaperGraph() = default;
+	/// A PICTURE TAKES NO POINTER: the hit test passes through to the card (the level meters' rule), so a press on
+	/// the plot selects the card and a hover there shows nothing — there is no one control it could speak for.
+	TshaperGraph() { setIgnoresMouseEvents(true, false); }
 
 	void draw(visage::Canvas& canvas) override;
 
@@ -116,6 +124,12 @@ public:
 	/// THE GRAPH'S ROW: the picture spans the full width above every knob, so its height is a design number of
 	/// its own rather than a multiple of the knob cells.
 	static constexpr float kGraphRowHeight = 84.0f;
+	/// **THE FOUR COLUMNS' SHARES OF THE BODY — UNEQUAL, BECAUSE THE CAPTIONS ARE.** Four equal columns of the card's
+	/// 196 px are 49 each, and AMOUNT and SUSTAIN each need a little over that at the caption's size and tracking
+	/// (five across, the first layout, cut six of the eight captions). So each column takes what its widest caption
+	/// needs and Pump, the short word, gives up the difference: 52.5, 48, 43 and 52.5 px on the card.
+	static constexpr float kColumnShare[4] = { 0.268f, 0.245f, 0.220f, 0.267f };
+	static constexpr float kChipWidth = 44.0f;
 
 	[[nodiscard]] static float openHeight();
 	[[nodiscard]] static constexpr float foldedHeight() { return kSlotHeadHeight; }
@@ -123,6 +137,7 @@ public:
 	[[nodiscard]] TshaperGraph& graph() const { return *graph_; }
 	/// ONE KNOB BY PARAM, for a case that wants to drive or read one.
 	[[nodiscard]] Knob* knobForTest(fx::tshaper::Param p) const;
+	[[nodiscard]] SwitchChip* clipForTest() const { return clip_.get(); }
 	/// THE VALUES THE GRAPH WAS LAST DRAWN FROM — `updateContent`'s contract, and the picture's numbers.
 	[[nodiscard]] const TshaperGraph::Laws& drawnLaws() const noexcept { return graph_->laws(); }
 
@@ -147,6 +162,7 @@ private:
 	std::unique_ptr<Knob> pump_;
 	std::unique_ptr<Knob> sustain_;
 	std::unique_ptr<Knob> mix_;
+	std::unique_ptr<SwitchChip> clip_;
 	std::unique_ptr<TshaperGraph> graph_;
 	std::optional<fx::tshaper::Settings> drawnFrom_;
 	ModState* mod_ = nullptr;

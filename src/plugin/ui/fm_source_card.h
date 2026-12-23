@@ -122,6 +122,9 @@ public:
 		}
 	}
 	[[nodiscard]] const std::string& line() const noexcept { return line_; }
+	/// THE LINE AS DRAWN: whole if it fits, else cut from its START with an ellipsis ("...sample-1091581.wav") so the name's end, which carries
+	/// the extension and what tells two numbered files apart, stays readable. The tooltip carries the whole line.
+	[[nodiscard]] std::string shownForTest() const;
 	void draw(visage::Canvas& canvas) override;
 	const char* tooltipAt(visage::Point) const override { return line_.c_str(); }
 	void offeredControls(std::vector<Offered>&) const override {}

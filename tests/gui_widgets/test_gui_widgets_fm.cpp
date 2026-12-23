@@ -3590,6 +3590,37 @@ TEST_CASE("fm card: the Sample's Play style greys what it does not use, with a r
 	}
 }
 
+TEST_CASE("fm card: a long sample file name is cut from its start, so its extension and last digits stay readable, at 1x and 1.75x, and the tooltip keeps the whole name") {
+	SamplePictureRig r;
+	const std::string path = SamplePictureRig::fileIn("fm_longname", "feathers-fixture-sample-with-a-very-long-name-1091581.wav", 3.0);
+	REQUIRE(r.load(path));
+	feathers::ui::FmSampleLine* line = r.card->sampleLineFrameForTest();
+	REQUIRE(line != nullptr);
+	const std::string whole = feathers::fx::sampler::displayName(path);
+	REQUIRE(line->line() == whole);
+	visage::ApplicationEditor editor;
+	editor.setBounds(0.0f, 0.0f, 400.0f, 700.0f);
+	visage::Frame* home = line->parent();
+	editor.addChild(line);
+	for (const float scale : { 1.0f, 1.75f }) {
+		CAPTURE(scale);
+		editor.setDpiScale(scale);
+		line->setBounds(10.0f, 10.0f, 120.0f, 18.0f);
+		const std::string shown = line->shownForTest();
+		CHECK(shown.rfind("...", 0) == 0);
+		CHECK(shown.size() < whole.size());
+		CHECK(shown.size() > 3);
+		CHECK(shown.substr(shown.size() - 12) == whole.substr(whole.size() - 12)); // the end, with ".wav", is the end
+		CHECK(feathers::ui::textWidth(shown, feathers::ui::font(feathers::ui::kKnobReadoutSize)) <= line->width() - 8.0f);
+		CHECK(std::string(line->tooltipAt({ 1.0f, 1.0f })) == whole);
+		line->setBounds(10.0f, 10.0f, 400.0f, 18.0f); // room enough: shown whole
+		CHECK(line->shownForTest() == whole);
+	}
+	if (home != nullptr) {
+		home->addChild(line);
+	}
+}
+
 TEST_CASE("fm card: in the rack the Sample's pitch cells and its play style beside Kind hold their values unclipped at the longest values, in every style, at 1x and 1.75x, and the card stays inside the unit's 336") {
 	visage::ApplicationEditor editor;
 	editor.setBounds(0.0f, 0.0f, 400.0f, 700.0f);

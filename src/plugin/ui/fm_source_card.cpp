@@ -933,12 +933,31 @@ void FmSampleDropFrame::dropFiles(const std::vector<std::string>& paths) {
 
 FmSampleLine::FmSampleLine(std::function<void(const std::string&)> load) : FmSampleDropFrame(std::move(load)) { installTooltipHover(*this, *this); }
 
+std::string FmSampleLine::shownForTest() const {
+	const visage::Font& face = font(kKnobReadoutSize);
+	const float room = std::max(0.0f, width() - 8.0f);
+	if (textWidth(line_, face) <= room) {
+		return line_;
+	}
+	// THE LONGEST SUFFIX THAT FITS BEHIND ITS DOTS, on a character boundary (a continuation byte is 10xxxxxx).
+	for (size_t from = 1; from < line_.size(); ++from) {
+		if ((static_cast<unsigned char>(line_[from]) & 0xC0) == 0x80) {
+			continue;
+		}
+		const std::string cut = "..." + line_.substr(from);
+		if (textWidth(cut, face) <= room) {
+			return cut;
+		}
+	}
+	return textWidth("...", face) <= room ? "..." : std::string {};
+}
+
 void FmSampleLine::draw(visage::Canvas& canvas) {
 	// THE SAMPLE'S LINE: the file's name in ink; a failure, or why there is no sound, muted.
 	canvas.setColor(kSurface);
 	canvas.roundedRectangle(0.0f, 0.0f, width(), height(), 4.0f);
 	canvas.setColor(plays_ ? kInk : kMuted);
-	canvas.text(line_, font(kKnobReadoutSize), visage::Font::kCenter, 4.0f, 0.0f, std::max(0.0f, width() - 8.0f), height());
+	canvas.text(shownForTest(), font(kKnobReadoutSize), visage::Font::kCenter, 4.0f, 0.0f, std::max(0.0f, width() - 8.0f), height());
 }
 
 

@@ -332,12 +332,20 @@ void SmoothShaper::renderFrames(float* left, float* right, int frames) noexcept 
 				fbState_[ch] = static_cast<int32_t>(fbState_[ch] + ((delta * fbAlphaQ_) >> 31));
 			}
 			// HP WET, BEFORE MIX (and after the feedback tap, which hears the shaper as it was): float, so only while
-			// engaged. Sub Thru adds what the same filter takes from the dry, so the lows stay whole at any Mix.
+			// engaged. Sub Thru: the crossover's split of the dry — its low joins the wet, and its whole takes the raw
+			// dry's place in the crossfade below, so the two are in one phase and the lows stay whole at any Mix.
 			int32_t wetQ = hpfWet;
+			int32_t mixDry = dry[ch];
 			if (hp_.on()) {
 				float wetF = hp_.wet(ch, fromQ31(hpfWet));
+				const fx::WetHighpass::Split sp = hp_.split(ch, fromQ31(dry[ch]));
 				if (subThru_) {
-					wetF += hp_.taken(ch, fromQ31(dry[ch]));
+					wetF += sp.low;
+				}
+				// WHILE ANY WET IS IN THE MIX the dry is the crossover's whole, Sub Thru or not (nothing cancels round the
+				// corner); at Mix 0 the raw dry, to the bit.
+				if (b.mix != 0) {
+					mixDry = toQ31(sp.whole);
 				}
 				wetQ = toQ31(wetF);
 			}
@@ -350,7 +358,7 @@ void SmoothShaper::renderFrames(float* left, float* right, int frames) noexcept 
 			}
 			// WET AND DRY, IN q31 — the dry too, so a Mix short of full passes the dry through the same
 			// quantisation the hardware's does.
-			out[ch] = addSaturate(twice(mulhi(dry[ch], b.invMix)), twice(mulhi(wetQ, b.mix)));
+			out[ch] = addSaturate(twice(mulhi(mixDry, b.invMix)), twice(mulhi(wetQ, b.mix)));
 		}
 
 		// **THE REST — NOT THE FIRMWARE'S, AND NEEDED BECAUSE THE PLUGIN SLEEPS ONLY ON EXACT SILENCE.** The wet

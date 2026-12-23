@@ -31,6 +31,7 @@
 #include "fx/disperser/disperser_types.h"
 #include "fx/comp/comp_types.h"
 #include "fx/delay/delay_types.h"
+#include "fx/murmuration/murmuration_types.h"
 #include "fx/pitch/pitch_types.h"
 #include "fx/harm/harm.h"
 #include "fx/harm/harm_types.h"
@@ -460,6 +461,16 @@ int silentBlocksFor(const device::Descriptor& desc, int base) {
 	// `test_fx_pitch.cpp` measures and bounds for itself.)
 	if (device::sameTag(desc.traits.tag, fx::pitch::kTraits.tag)) {
 		return std::max(base, 800);
+	}
+	// **MURMURATION'S LINGER IS A LOOP TOO**, and ends the same way: the cloud feeds itself while the flock is unsettled,
+	// and a fed-back sample under -120 dBFS is written as exact zero. MEASURED at `variedRowFor`'s settings (a flock that
+	// never quite settles, so the feedback stays up, and with Regen's constant echo on top): the last non-zero block is
+	// **2800** (336 at first; 510 once the cloud's level was kept by measured coherence; 1106 once the loop took the
+	// cloud before Distance; 2800 with Regen, a feedback delay's tail — Delay's own window above is 9000), and
+	// `holdsTail` is false once it has gone. 9600 puts halfway at 4800, a 42% margin. Its own cases bound the tail at
+	// full Linger (`test_fx_murmuration.cpp`, "Linger at its loosest never runs away").
+	if (device::sameTag(desc.traits.tag, fx::murmuration::kTraits.tag)) {
+		return std::max(base, 9600);
 	}
 	// **FEATHERVERB ENDS BY THE REFERENCE'S OWN GATE, AT 12 s** (`featherverb_types.h`, `kGateSeconds`): the
 	// engine stops a reverb 12 s after anything was last sent to it, once its level is under e^9. Its Owl
@@ -1403,6 +1414,17 @@ TEST_CASE("EVERY device with a NOTE road: fields and notes may arrive in either 
 		if (device::sameTag(desc->traits.tag, fx::fmsource::kTraits.tag)) {
 			// **AND THE OSCILLATOR'S TABLE BACK ON A BUILT-IN** (Kind at its ceiling is Wavetable, and Table at its ceiling is "Imported": silence until a table is imported).
 			row.field[static_cast<size_t>(fx::fmsource::Param::Table)] = 0.0f;
+		}
+		if (device::sameTag(desc->traits.tag, fx::murmuration::kTraits.tag)) {
+			// **AND MURMURATION'S TWIN UP, ON ONE NOTE, ALL WET, AND NOT ROOSTING.** The note reaches its sound through Twin Key (on at its ceiling)
+			// — the twins' comb tuned to the played note — and Twin's own default is 0, no twin at all, so the note would tune a
+			// comb that is not there. Twin up, Spread 0 (every twin on the note), Mix full: four octaves move every comb.
+			row.field[static_cast<size_t>(fx::murmuration::Param::Twin)] = 0.8f;
+			row.field[static_cast<size_t>(fx::murmuration::Param::TwinSpread)] = 0.0f;
+			row.field[static_cast<size_t>(fx::murmuration::Param::TwinSemis)] = 0.0f;
+			row.field[static_cast<size_t>(fx::murmuration::Param::Mix)] = 1.0f;
+			// AND ROOST OFF: at its ceiling it freezes the buffer before anything is written, so the flock plays silence.
+			row.field[static_cast<size_t>(fx::murmuration::Param::Roost)] = 0.0f;
 		}
 		CAPTURE(amplitude);
 		const std::vector<float> probe = probeSignal(kFrames, amplitude, 0x0d0e0d0eu);
@@ -3134,6 +3156,30 @@ std::vector<std::string> honestyExpected() {
 	// follower's step".
 	for (const char* control : { "Pump", "Sustain", "Pump Time", "Sustain Time" }) {
 		expected.push_back(std::string("Transient Shaper :: Transient Shaper ") + control);
+	}
+	// **MURMURATION'S LINGER FEEDS THE CLOUD BACK THROUGH AN 80 ms LOOP** (`murmuration::kLoopSeconds`), so nothing it does can come
+	// out within this 5 ms probe: the first fed-back sample is 80 ms after the first sound. A fixture limit, not a gate the code could
+	// drop. Asserted by value in `test_fx_murmuration.cpp`'s "Linger's feedback follows how unsettled the flock is" and "Linger keeps a
+	// scattered cloud alive past the buffer, and lets it die as the flock settles".
+	expected.push_back("Murmuration :: Murmuration Linger");
+	// ARP (THE FAMILY AND EACH FAMILY'S VALUE), SYNC AND RATE ACT ON THE SAME LOOP, one pass at a time, and the shortest pass is
+	// 20 ms (Rate at `murmuration::kRateLog2Max`, 50 Hz):
+	// nothing they do can come out within this 5 ms probe either. Asserted by value in `test_fx_murmuration.cpp`'s "the arp's
+	// laws", "the loop's step follows Rate in Free and the host's tempo when synced", "Shimmer up climbs..." and "an Octaves arp
+	// takes a hit's lingering cloud up an octave and back on its first steps".
+	// REGEN, TONE AND STARTLE act on what the same loop feeds back, so the same holds for them (Regen's first echo is a whole
+	// step after the sound, and Startle only decides whether that echo reaches the predator). Startle by value: "with Startle
+	// on, Regen's echoes startle the flock again; off, they enter after the predator".
+	// TWIN SPREAD moves each twin's echo off Pitch's period, and at the default Pitch (220 Hz, 218 samples) the nearest
+	// spread echo is ~150 samples after a bird's first read — which, with the flock's own lag, lands past this 256-frame
+	// window (Pitch is heard because its top puts the echo 23 samples behind). Asserted by value: "Spread tunes every bird's
+	// twin apart; Pitch moves them together" and "Twin's laws".
+	// TWIN SEMITONES AND TWIN VAR act only with Twin up — Semis with Twin Key on too — and one control moved per arrangement
+	// never pairs them with it (Twin's own default is 0). Asserted by value: "Twin Key: the twins ring at the played note…"
+	// and "Size Var sets each grain's own length, and Twin Var each grain's twin…".
+	for (const char* control : { "Arp", "Shimmer", "Octaves", "Fifths", "Major", "Minor", "Sync", "Rate", "Regen", "Tone",
+	                             "Startle", "Twin Spread", "Twin Semitones", "Twin Var" }) {
+		expected.push_back(std::string("Murmuration :: Murmuration ") + control);
 	}
 	// **SIDECHAIN INJECT'S GAIN (backlog NW) SCALES THE SIDECHAIN, WHICH THIS SWEEP NEVER HANDS IT**: the fixture runs devices
 	// on the bus road with no `setSidechain`, so the term Gain scales is silence at every arrangement (the Spectral vocoder's

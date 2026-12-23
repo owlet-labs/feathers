@@ -738,12 +738,12 @@ Stereo renderTones(const smooth::Settings& s, double hzLeft, double hzRight) {
 
 /// THE FILTER RESTATED, independent of the engine: a two-pole Butterworth highpass as the textbook biquad (bilinear
 /// transform, corner prewarped), in double, from rest.
-std::vector<double> restatedHighpass(const std::vector<double>& x, double fc) {
+std::vector<double> restatedBiquad(const std::vector<double>& x, double fc, bool high) {
 	const double w0 = 2.0 * M_PI * fc / kHpRate;
 	const double alpha = std::sin(w0) / (2.0 * std::sqrt(0.5));
 	const double c = std::cos(w0);
 	const double a0 = 1.0 + alpha;
-	const double b0 = (1.0 + c) / 2.0 / a0, b1 = -(1.0 + c) / a0, b2 = b0;
+	const double b0 = (high ? (1.0 + c) : (1.0 - c)) / 2.0 / a0, b1 = (high ? -(1.0 + c) : (1.0 - c)) / a0, b2 = b0;
 	const double a1 = -2.0 * c / a0, a2 = (1.0 - alpha) / a0;
 	std::vector<double> y(x.size());
 	double x1 = 0, x2 = 0, y1 = 0, y2 = 0;
@@ -757,10 +757,19 @@ std::vector<double> restatedHighpass(const std::vector<double>& x, double fc) {
 	return y;
 }
 
-/// THE FILTER'S MAGNITUDE at `hz`, restated from the analogue prototype with the corner prewarped.
+/// THE SHARED WET HIGHPASS, RESTATED: a Linkwitz-Riley 24 dB/oct crossover — two Butterworth biquads in series a side.
+std::vector<double> restatedHighpass(const std::vector<double>& x, double fc) {
+	return restatedBiquad(restatedBiquad(x, fc, true), fc, true);
+}
+std::vector<double> restatedLowpass(const std::vector<double>& x, double fc) {
+	return restatedBiquad(restatedBiquad(x, fc, false), fc, false);
+}
+
+/// THE FILTER'S MAGNITUDE at `hz`, restated from the analogue prototype with the corner prewarped: one two-pole's, squared.
 double restatedMagnitude(double hz, double fc) {
 	const double r = std::tan(M_PI * hz / kHpRate) / std::tan(M_PI * fc / kHpRate);
-	return r * r / std::sqrt(1.0 + r * r * r * r);
+	const double one = r * r / std::sqrt(1.0 + r * r * r * r);
+	return one * one;
 }
 
 /// The amplitude of the `hz` component, by correlation over whole cycles.
@@ -813,7 +822,7 @@ TEST_CASE("HP Wet and Sub Thru: new keys, off by default, appended after every e
 	CHECK(smooth::stateOf(smooth::rowOf(st), smooth::rowOf(st).size()) == st);
 }
 
-TEST_CASE("HP Wet: the wet is the restated two-pole highpass of the unfiltered wet, and a tone far below the corner is down by its magnitude") {
+TEST_CASE("HP Wet: the wet is the restated 24 dB/oct highpass of the unfiltered wet, and a tone far below the corner is down by its magnitude") {
 	const double fc = 1000.0;
 	const smooth::Settings off = hpSettings(0.0f, false);
 	const smooth::Settings on = hpSettings(static_cast<float>(fc), false);
@@ -828,8 +837,12 @@ TEST_CASE("HP Wet: the wet is the restated two-pole highpass of the unfiltered w
 			wet[i] = (static_cast<double>(a.out[ch][i]) - w.dry * static_cast<double>(a.in[ch][i])) / w.wet;
 		}
 		const std::vector<double> hp = restatedHighpass(wet, fc);
+		// THE DRY IN THE CROSSFADE is the crossover's whole (low + high), Sub Thru or not, so nothing cancels at the corner.
+		const std::vector<double> dryIn = asDouble(a.in[ch]);
+		const std::vector<double> lo = restatedLowpass(dryIn, fc);
+		const std::vector<double> hi = restatedHighpass(dryIn, fc);
 		for (size_t i = 0; i < n; ++i) {
-			const double expected = w.dry * static_cast<double>(a.in[ch][i]) + w.wet * hp[i];
+			const double expected = w.dry * (lo[i] + hi[i]) + w.wet * hp[i];
 			worst = std::max(worst, std::fabs(expected - static_cast<double>(b.out[ch][i])));
 		}
 		// NON-VACUITY: the filter changed the signal.
@@ -837,18 +850,25 @@ TEST_CASE("HP Wet: the wet is the restated two-pole highpass of the unfiltered w
 	}
 	CHECK(worst < 2.0e-5);
 
-	// THE LOW TONE'S WET COMPONENT: down by the filter's magnitude at 50 Hz (about -52 dB at a 1 kHz corner).
+	// THE LOW TONE'S WET COMPONENT: down by the filter's magnitude at 50 Hz (about -104 dB at a 1 kHz corner).
 	std::vector<double> wetOff(a.in[0].size()), wetOn(a.in[0].size());
 	for (size_t i = 0; i < wetOff.size(); ++i) {
 		wetOff[i] = (static_cast<double>(a.out[0][i]) - w.dry * static_cast<double>(a.in[0][i])) / w.wet;
-		wetOn[i] = (static_cast<double>(b.out[0][i]) - w.dry * static_cast<double>(b.in[0][i])) / w.wet;
+	}
+	{
+		const std::vector<double> dryIn = asDouble(b.in[0]);
+		const std::vector<double> lo = restatedLowpass(dryIn, fc);
+		const std::vector<double> hi = restatedHighpass(dryIn, fc);
+		for (size_t i = 0; i < wetOn.size(); ++i) {
+			wetOn[i] = (static_cast<double>(b.out[0][i]) - w.dry * (lo[i] + hi[i])) / w.wet;
+		}
 	}
 	const double before = amplitudeAt(wetOff, 50.0);
 	REQUIRE(before > 0.05); // the shaper does put a 50 Hz component in the wet
 	const double ratio = amplitudeAt(wetOn, 50.0) / before;
 	const double want = restatedMagnitude(50.0, fc);
 	CHECK(want < 0.003);
-	CHECK(ratio == doctest::Approx(want).epsilon(0.05));
+	CHECK(ratio < std::max(want, 1.0e-4) * 1.05); // at -104 dB the q31 floor, not the filter, sets what is left
 }
 
 TEST_CASE("Sub Thru: with it on the dry low tone is back at the output at its restated level; without it, it is not") {
@@ -857,7 +877,8 @@ TEST_CASE("Sub Thru: with it on the dry low tone is back at the output at its re
 	const Stereo plain = renderTones(hpSettings(static_cast<float>(fc), false), 50.0, 2500.0);
 	const Stereo bare = renderTones(hpSettings(0.0f, false), 50.0, 2500.0);
 	const MixWeights w = mixWeightsOf(hpSettings(1000.0f, true));
-	// THE SAMPLE-BY-SAMPLE RESTATEMENT: dry * invMix + mix * (highpass(wet) + (dry - highpass(dry))).
+	// THE SAMPLE-BY-SAMPLE RESTATEMENT: whole * invMix + mix * (highpass(wet) + low(dry)), the crossover's whole being
+	// low(dry) + highpass(dry) — the dry in the crossover's own phase, so nothing cancels at any Mix.
 	double worst = 0.0;
 	for (int ch = 0; ch < 2; ++ch) {
 		const size_t n = bare.in[ch].size();
@@ -868,32 +889,34 @@ TEST_CASE("Sub Thru: with it on the dry low tone is back at the output at its re
 		}
 		const std::vector<double> hpWet = restatedHighpass(wet, fc);
 		const std::vector<double> hpDry = restatedHighpass(dry, fc);
+		const std::vector<double> lpDry = restatedLowpass(dry, fc);
 		for (size_t i = 0; i < n; ++i) {
-			const double expected = w.dry * dry[i] + w.wet * (hpWet[i] + (dry[i] - hpDry[i]));
+			const double expected = w.dry * (lpDry[i] + hpDry[i]) + w.wet * (hpWet[i] + lpDry[i]);
 			worst = std::max(worst, std::fabs(expected - static_cast<double>(thru.out[ch][i])));
 		}
 	}
 	CHECK(worst < 2.0e-5);
-	// THE LEVEL OF THE 50 Hz TONE at the output: the dry's, whole (invMix + mix * (1 - |H|)) of 0.3, give or take the filtered wet's
-	// own 50 Hz (itself only |H| of the wet).
-	const double mag = restatedMagnitude(50.0, fc);
-	const double wanted = 0.3 * (w.dry + w.wet * (1.0 - mag));
+	// THE LEVEL OF THE 50 Hz TONE at the output: the dry's, whole (invMix + mix of 0.3: the low passes it at unity, far
+	// under the corner, in the whole's own phase), give or take the filtered wet's own 50 Hz (itself only |H| of the wet).
+	const double wanted = 0.3 * (w.dry + w.wet);
 	const double heard = amplitudeAt(asDouble(thru.out[0]), 50.0);
 	CHECK(heard == doctest::Approx(wanted).epsilon(0.02));
 	CHECK(heard > 0.29);
 	// AND WITHOUT IT THE LOW TONE IS NOT THERE: only the dry's sliver and the wet's attenuated 50 Hz.
 	CHECK(amplitudeAt(asDouble(plain.out[0]), 50.0) < 0.03);
-	// WHAT SUB THRU ADDS AT THE HIGH TONE is the restated complement of the filter on the dry, at the wet's weight.
+	// WHAT SUB THRU GIVES BACK AT THE HIGH TONE is the crossover's low there — 32 dB under — where the old complement
+	// (`dry - highpass(dry)`, a two-pole's) let the dry's top in only 13 dB under: that leak is what the crossover ended.
 	{
 		const std::vector<double> dry = asDouble(bare.in[1]);
-		const std::vector<double> hpDry = restatedHighpass(dry, fc);
-		std::vector<double> given(dry.size()), added(dry.size());
+		const std::vector<double> lpDry = restatedLowpass(dry, fc);
+		const std::vector<double> oldHp = restatedBiquad(dry, fc, true);
+		std::vector<double> given(dry.size()), leaked(dry.size());
 		for (size_t i = 0; i < dry.size(); ++i) {
-			given[i] = w.wet * (dry[i] - hpDry[i]);
-			added[i] = static_cast<double>(thru.out[1][i]) - static_cast<double>(plain.out[1][i]);
+			given[i] = w.wet * lpDry[i];
+			leaked[i] = w.wet * (dry[i] - oldHp[i]);
 		}
-		CHECK(amplitudeAt(given, 2500.0) > 0.05); // non-vacuity: the complement is audible there
-		CHECK(amplitudeAt(added, 2500.0) == doctest::Approx(amplitudeAt(given, 2500.0)).epsilon(0.01));
+		CHECK(amplitudeAt(leaked, 2500.0) > 0.05); // non-vacuity: the old complement was audible there
+		CHECK(amplitudeAt(given, 2500.0) < 0.15 * amplitudeAt(leaked, 2500.0));
 	}
 }
 

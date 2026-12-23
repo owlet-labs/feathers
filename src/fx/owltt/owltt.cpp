@@ -288,9 +288,15 @@ void Owltt::latchHighpass() {
 	const double clamped = std::clamp(hz, std::exp2(fx::kWetHighpassLog2Min), std::exp2(fx::kWetHighpassLog2Max));
 	hpLatched_ = fx::highpassAt(on, on ? clamped : std::exp2(fx::kWetHighpassLog2Min), sampleRate_, kHpNyquistFraction);
 	hp_.set(hpLatched_);
+	for (fx::WetHighpass& d : detectHp_) {
+		d.set(hpLatched_);
+	}
 	subThru_ = target_.subThru;
 	if (!on) {
 		hp_.reset(); // a filter that is off holds no past: it resumes clean
+		for (fx::WetHighpass& d : detectHp_) {
+			d.reset();
+		}
 	}
 }
 
@@ -330,6 +336,21 @@ void Owltt::resetCrossovers() {
 	for (auto& x : lr8full_) {
 		x.reset();
 	}
+	for (auto& x : lr2fastSub_) {
+		x.reset();
+	}
+	for (auto& x : lr2fullSub_) {
+		x.reset();
+	}
+	for (auto& x : lr4fastSub_) {
+		x.reset();
+	}
+	for (auto& x : lr4fullSub_) {
+		x.reset();
+	}
+	for (auto& x : lr8fullSub_) {
+		x.reset();
+	}
 	for (auto& x : twist3_) {
 		x.reset();
 	}
@@ -337,6 +358,9 @@ void Owltt::resetCrossovers() {
 
 void Owltt::reset() {
 	hp_.reset();
+	for (fx::WetHighpass& d : detectHp_) {
+		d.reset();
+	}
 	for (auto& ring : subRing_) {
 		std::fill(ring.begin(), ring.end(), 0.0f);
 	}
@@ -484,6 +508,17 @@ void Owltt::updateCrossoverFrequencies() {
 		x.setLowCrossover(low, sr);
 		x.setHighCrossover(high, sr);
 	}
+	const auto cornersTo = [&](auto& subs) {
+		for (auto& x : subs) {
+			x.setLowCrossover(low, sr);
+			x.setHighCrossover(high, sr);
+		}
+	};
+	cornersTo(lr2fastSub_);
+	cornersTo(lr2fullSub_);
+	cornersTo(lr4fastSub_);
+	cornersTo(lr4fullSub_);
+	cornersTo(lr8fullSub_);
 	for (auto& x : twist3_) {
 		x.setLowCrossover(low, sr);
 		x.setHighCrossover(high, sr);
@@ -1255,26 +1290,26 @@ void Owltt::processStereoSlice(float* left, float* right, int frames) {
 			driveDb = driveRun[i];
 			drive = driveGainOf(std::clamp(driveDb, kDriveMinDb, kDriveMaxDb));
 		}
-		// HP WET FIRST: what the split and the detectors hear is the high-passed input (then the Drive); the low end it took is held for the sum (Sub Thru).
-		float heardL = left[i];
-		float heardR = right[i];
+		// THE SPLIT HEARS THE WHOLE INPUT (then the Drive): HP Wet is applied after the effect, inside the Blend, as in every
+		// device that has it — and the detectors hear each band high-passed (`detectHp_`), so the low end it takes still
+		// drives no gain. The low end the crossover takes from the dry is held for the sum (Sub Thru).
+		const float heardL = left[i];
+		const float heardR = right[i];
+		// THE DRY AS THE HP WET CROSSOVER PASSES IT (its whole: low + high, an allpass), for the Blend: against the raw
+		// input the high-passed bands would cancel round HP Wet's corner at a partial Blend (`fx/wet_highpass.h`).
+		float dryInL = left[i];
+		float dryInR = right[i];
+		float subL = 0.0f;
+		float subR = 0.0f;
 		if (hpLatched_.on) {
-			float lowL = 0.0f;
-			float lowR = 0.0f;
+			const fx::WetHighpass::Split spL = hp_.split(0, left[i]);
+			const fx::WetHighpass::Split spR = hp_.split(1, right[i]);
+			dryInL = spL.whole;
+			dryInR = spR.whole;
 			if (subThru_) {
-				lowL = hp_.taken(0, left[i]);
-				lowR = hp_.taken(1, right[i]);
+				subL = spL.low; // the crossover's low: its high is what HP Wet leaves of the wet
+				subR = spR.low;
 			}
-			heardL = hp_.wet(0, left[i]);
-			heardR = hp_.wet(1, right[i]);
-			// held back by what the bands are late by (the Linear crossover's latency, the lookahead's), so it meets them at the sum
-			const uint32_t late = (isLinearMode(crossoverType) ? rawLen_ : 0u) + lookLen_;
-			subRing_[0][subPos_] = lowL;
-			subRing_[1][subPos_] = lowR;
-			const uint32_t at = (subPos_ + subCap_ - late) % subCap_;
-			subHeldL[i] = subRing_[0][at];
-			subHeldR[i] = subRing_[1][at];
-			subPos_ = subPos_ + 1 == subCap_ ? 0 : subPos_ + 1;
 		}
 		const float inL = heardL * drive;
 		const float inR = heardR * drive;
@@ -1306,34 +1341,44 @@ void Owltt::processStereoSlice(float* left, float* right, int frames) {
 		case 5: // LR2 Fast
 			lr2fast_[0].process(inL, bandsL);
 			lr2fast_[1].process(inR, bandsR);
-			dryL[i] = alignedDryAt(left[i], lr2fast_[0].alignDry(left[i]), i);
-			dryR[i] = alignedDryAt(right[i], lr2fast_[1].alignDry(right[i]), i);
+			dryL[i] = alignedDryAt(left[i], lr2fast_[0].alignDry(dryInL), i);
+			dryR[i] = alignedDryAt(right[i], lr2fast_[1].alignDry(dryInR), i);
+			subL = lr2fastSub_[0].alignDry(subL);
+			subR = lr2fastSub_[1].alignDry(subR);
 			break;
 		case 6: // LR2 Full
 			lr2full_[0].process(inL, bandsL);
 			lr2full_[1].process(inR, bandsR);
-			dryL[i] = alignedDryAt(left[i], lr2full_[0].alignDry(left[i]), i);
-			dryR[i] = alignedDryAt(right[i], lr2full_[1].alignDry(right[i]), i);
+			dryL[i] = alignedDryAt(left[i], lr2full_[0].alignDry(dryInL), i);
+			dryR[i] = alignedDryAt(right[i], lr2full_[1].alignDry(dryInR), i);
+			subL = lr2fullSub_[0].alignDry(subL);
+			subR = lr2fullSub_[1].alignDry(subR);
 			break;
 		case 7: // LR4 Fast
 			lr4fast_[0].process(inL, bandsL);
 			lr4fast_[1].process(inR, bandsR);
-			dryL[i] = alignedDryAt(left[i], lr4fast_[0].alignDry(left[i]), i);
-			dryR[i] = alignedDryAt(right[i], lr4fast_[1].alignDry(right[i]), i);
+			dryL[i] = alignedDryAt(left[i], lr4fast_[0].alignDry(dryInL), i);
+			dryR[i] = alignedDryAt(right[i], lr4fast_[1].alignDry(dryInR), i);
+			subL = lr4fastSub_[0].alignDry(subL);
+			subR = lr4fastSub_[1].alignDry(subR);
 			break;
 		case 8: // LR4 Full
 			lr4full_[0].process(inL, bandsL);
 			lr4full_[1].process(inR, bandsR);
-			dryL[i] = alignedDryAt(left[i], lr4full_[0].alignDry(left[i]), i);
-			dryR[i] = alignedDryAt(right[i], lr4full_[1].alignDry(right[i]), i);
+			dryL[i] = alignedDryAt(left[i], lr4full_[0].alignDry(dryInL), i);
+			dryR[i] = alignedDryAt(right[i], lr4full_[1].alignDry(dryInR), i);
+			subL = lr4fullSub_[0].alignDry(subL);
+			subR = lr4fullSub_[1].alignDry(subR);
 			break;
 		// LR8 FULL: the 48 dB/oct pair, phase-compensated like the other Fulls, so its bands sum to one allpass per corner; the Blend's dry is that
 		// allpass (`alignDry`), faded to the raw input at Blend 0 as in the other LR modes.
 		case 14:
 			lr8full_[0].process(inL, bandsL);
 			lr8full_[1].process(inR, bandsR);
-			dryL[i] = alignedDryAt(left[i], lr8full_[0].alignDry(left[i]), i);
-			dryR[i] = alignedDryAt(right[i], lr8full_[1].alignDry(right[i]), i);
+			dryL[i] = alignedDryAt(left[i], lr8full_[0].alignDry(dryInL), i);
+			dryR[i] = alignedDryAt(right[i], lr8full_[1].alignDry(dryInR), i);
+			subL = lr8fullSub_[0].alignDry(subL);
+			subR = lr8fullSub_[1].alignDry(subR);
 			break;
 		// COMB (Modes 15, 16): the three bands are the tree of two combs (`CombSplit`) — Low between the first comb's teeth, Mid on them but off the second's, High
 		// on both (at the default spacings, between the harmonics, the odd and the even) — taken as residuals, so they sum to the DRIVEN input exactly and the
@@ -1383,8 +1428,8 @@ void Owltt::processStereoSlice(float* left, float* right, int frames) {
 			const uint32_t at = rawPos_;
 			dryL[i] = rawDelay_[0][at];
 			dryR[i] = rawDelay_[1][at];
-			rawDelay_[0][at] = left[i];
-			rawDelay_[1][at] = right[i];
+			rawDelay_[0][at] = dryInL; // the HP Wet crossover's whole while it is on (the raw input when off)
+			rawDelay_[1][at] = dryInR;
 			rawPos_ = at + 1 == rawLen_ ? 0 : at + 1;
 			break;
 		}
@@ -1394,6 +1439,24 @@ void Owltt::processStereoSlice(float* left, float* right, int frames) {
 			bandsL.mid = bandsR.mid = 0.0f;
 			bandsL.high = bandsR.high = 0.0f;
 			break;
+		}
+		if (hpLatched_.on) {
+			// THE OTHER MODES' DRY (the allpass and comb splits sum to their input; the Linear's is held above): the HP
+			// Wet crossover's whole, faded to the raw input at Blend 0 as the LR modes' is.
+			if (!isLinearMode(crossoverType) && crossoverType != 5 && crossoverType != 6 && crossoverType != 7 &&
+			    crossoverType != 8 && crossoverType != 14) {
+				dryL[i] = alignedDryAt(left[i], dryInL, i);
+				dryR[i] = alignedDryAt(right[i], dryInR, i);
+			}
+			// THE SUB, held back by what the bands are late by (the Linear crossover's latency, the lookahead's), so it
+			// meets them at the sum — in the LR modes already through their allpass, above.
+			const uint32_t late = (isLinearMode(crossoverType) ? rawLen_ : 0u) + lookLen_;
+			subRing_[0][subPos_] = subL;
+			subRing_[1][subPos_] = subR;
+			const uint32_t at = (subPos_ + subCap_ - late) % subCap_;
+			subHeldL[i] = subRing_[0][at];
+			subHeldR[i] = subRing_[1][at];
+			subPos_ = subPos_ + 1 == subCap_ ? 0 : subPos_ + 1;
 		}
 		lowL[i] = bandsL.low;
 		midL[i] = bandsL.mid;
@@ -1453,6 +1516,22 @@ void Owltt::processStereoSlice(float* left, float* right, int frames) {
 	}
 	const float link = std::clamp(target_.stereoLink, 0.0f, 1.0f);
 
+	// THE DETECTORS' FEED: each band as it is, or — while HP Wet runs — the band high-passed (the band of a high-passed
+	// input: the crossovers are linear), so what HP Wet removes never drives a gain. After the band's level and its M/S.
+	std::array<std::array<float, static_cast<size_t>(Owltt::kSliceFrames)>, 3> heardBandL {}, heardBandR {};
+	std::array<const float*, 3> detectL = { bandL[0], bandL[1], bandL[2] };
+	std::array<const float*, 3> detectR = { bandR[0], bandR[1], bandR[2] };
+	if (hpLatched_.on) {
+		for (size_t b = 0; b < 3; ++b) {
+			for (int i = 0; i < frames; ++i) {
+				heardBandL[b][static_cast<size_t>(i)] = detectHp_[b].wet(0, bandL[b][i]);
+				heardBandR[b][static_cast<size_t>(i)] = detectHp_[b].wet(1, bandR[b][i]);
+			}
+			detectL[b] = heardBandL[b].data();
+			detectR[b] = heardBandR[b].data();
+		}
+	}
+
 	std::array<std::array<float, 2>, 3> channelGains {};
 	for (size_t b = 0; b < 3; ++b) {
 		// THE DETECTOR'S SMOOTHING, ADVANCED BY THE BLOCK'S LENGTH rather than by one step per call.
@@ -1476,7 +1555,7 @@ void Owltt::processStereoSlice(float* left, float* right, int frames) {
 		// **IN M/S IT IS ALWAYS THE LOUDER OF MID AND SIDE, never their mean.** The mean is an L/R answer to a
 		// wide high band (`useAvgEnvelope`); applied to Mid and Side it would read a mono signal (Side 0) at
 		// half its level, 6 dB under what L/R reads it at, so switching to M/S would move every threshold.
-		bands_[b].updateLevel(bandL[b], bandR[b], static_cast<size_t>(frames), levelAlpha,
+		bands_[b].updateLevel(detectL[b], detectR[b], static_cast<size_t>(frames), levelAlpha,
 		                      1.0f - levelAlpha, useAvgEnvelope && !midSide, kPeakStride[b]);
 		const float bandSkew = std::clamp(upDownSkew_ + skewOffset_[b], -1.0f, 1.0f);
 		bandRatios_[b] = bands_[b].getEffectiveRatioDown(bandSkew);
@@ -1494,7 +1573,7 @@ void Owltt::processStereoSlice(float* left, float* right, int frames) {
 		// ends: at Link 1 it is `0 * own + shared`, the linked level to the bit, so both channels run the
 		// linked compressor's trajectory and the device is the one it was before LQ (pinned by "LQ: at the
 		// default stereo settings OWLTT renders bit-identically"); at Link 0 it is the channel's own.
-		const std::array<const float*, 2> buffers { bandL[b], bandR[b] };
+		const std::array<const float*, 2> buffers { detectL[b], detectR[b] };
 		for (size_t c = 0; c < 2; ++c) {
 			BandCompressor& channel = channels_[b][c];
 			channel.updateLevel(buffers[c], buffers[c], static_cast<size_t>(frames), levelAlpha, 1.0f - levelAlpha,
@@ -1592,10 +1671,6 @@ void Owltt::processStereoSlice(float* left, float* right, int frames) {
 			sumR += R;
 		}
 
-		if (hpLatched_.on && subThru_) {
-			sumL += subHeldL[i]; // the lows, uncompressed, in time with the bands, ahead of the Output Gain and the master clip
-			sumR += subHeldR[i];
-		}
 		// Output gain.
 		sumL *= smoothedOutputGain_;
 		sumR *= smoothedOutputGain_;
@@ -1607,6 +1682,17 @@ void Owltt::processStereoSlice(float* left, float* right, int frames) {
 		if (target_.softClip && target_.clipOnly != 1) { // the sum stage: Master and Both, not Bands
 			sumL = softClip(sumL, kOutputClipKnee);
 			sumR = softClip(sumR, kOutputClipKnee);
+		}
+
+		// HP WET, AFTER THE EFFECT AND INSIDE THE BLEND (`fx/wet_highpass.h`); Sub Thru adds the dry's crossover low, in time
+		// with the bands and through their allpass, after the Output Gain and the clip (it is the dry's, at unity).
+		if (hpLatched_.on) {
+			sumL = hp_.wet(0, sumL);
+			sumR = hp_.wet(1, sumR);
+			if (subThru_) {
+				sumL += subHeldL[i];
+				sumR += subHeldR[i];
+			}
 		}
 
 		// Track output peak (firmware: peakThisBuffer) — AFTER the clipper, where the firmware reads

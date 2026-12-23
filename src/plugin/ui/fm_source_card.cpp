@@ -218,6 +218,8 @@ FmSourceCard::FmSourceCard(backplane::DeviceHost& host, WidgetRegistry& registry
 		sampleLoop_ = std::make_unique<ValueBox>(controlAt(smpLoopAt_), "Loop");
 		sampleLoop_->setCompact(true);
 		addChild(sampleLoop_.get());
+		sampleStyle_ = std::make_unique<SegmentedControl>(control(fsrc::Param::SamplePlayStyle), registry, std::span<const char* const>(fsrc::kSamplePlayStyleNames), notifier_);
+		addChild(sampleStyle_.get());
 	}
 	if (polyAt_ != npos) {
 		poly_ = std::make_unique<SwitchChip>(controlAt(polyAt_), "Poly");
@@ -497,16 +499,21 @@ void FmSourceCard::layOut() {
 		table_->setBounds(left + kindWidth + kBoxGap, y, std::max(0.0f, room - kindWidth), kKindHeight);
 	}
 	else if (sample) {
-		kind_->setBounds(left, y, std::max(0.0f, width - FmSampleChip::kWidth - kBoxGap), kKindHeight);
+		// THE SAMPLE'S KIND ROW: [Kind | Keyed Fixed Raw]. The play style is a mode of this kind, so it stands beside the Kind box that made it the Sample kind; Load goes down to the
+		// name line, which is the file's own row (the three labels need about 107 px, which Kind and Load beside them would not leave).
+		const float kindWidth = std::min(std::floor(width * 0.28f), 56.0f);
+		kind_->setBounds(left, y, kindWidth, kKindHeight);
 		table_->setBounds(left, y, 0.0f, kKindHeight);
+		if (sampleStyle_ != nullptr) {
+			sampleStyle_->setBounds(left + kindWidth + kBoxGap, y, std::max(0.0f, width - kindWidth - kBoxGap), kKindHeight);
+		}
 	}
 	else {
 		kind_->setBounds(left, y, width, kKindHeight);
 		table_->setBounds(left, y, 0.0f, kKindHeight);
 	}
 	if (load_ != nullptr) {
-		load_->setBounds(left + width - FmSampleChip::kWidth, y, FmSampleChip::kWidth, kKindHeight);
-		load_->setVisible(open && sample);
+		load_->setVisible(open && sample); // placed with the name line below
 	}
 	kind_->setVisible(open);
 	table_->setVisible(open && table);
@@ -521,10 +528,14 @@ void FmSourceCard::layOut() {
 		y += pictureHeight() + kRowGap;
 	}
 	// THE SAMPLE'S NAME LINE: drawn in `drawContent` (the file, or why it is silent).
-	sampleLineBox_ = sample ? visage::Bounds(left, y, width, kBoxHeight) : visage::Bounds {};
+	const float lineWidth = sample ? std::max(0.0f, width - FmSampleChip::kWidth - kBoxGap) : width;
+	sampleLineBox_ = sample ? visage::Bounds(left, y, lineWidth, kBoxHeight) : visage::Bounds {};
 	if (sampleLineFrame_ != nullptr) {
-		sampleLineFrame_->setBounds(left, y, width, kBoxHeight);
+		sampleLineFrame_->setBounds(left, y, lineWidth, kBoxHeight);
 		sampleLineFrame_->setVisible(open && sample);
+	}
+	if (load_ != nullptr) {
+		load_->setBounds(left + width - FmSampleChip::kWidth, y, FmSampleChip::kWidth, kKindHeight); // beside the name it opens
 	}
 	if (sample) {
 		y += kBoxHeight + kRowGap;
@@ -632,6 +643,9 @@ void FmSourceCard::layOut() {
 		stackCell_->setVisible(open && surface);
 	}
 	octave_->setVisible(open && kind == 2);
+	if (sampleStyle_ != nullptr) {
+		sampleStyle_->setVisible(open && sample);
+	}
 	if (surface) {
 		const float each = std::floor((width - 2.0f * kBoxGap) / 3.0f);
 		pitchCell_[0]->setBounds(left, y, 2.0f * each + kBoxGap, kBoxHeight);
@@ -696,6 +710,28 @@ bool FmSourceCard::updateContent() {
 		sampleXfade_->setEnabled(loop == 1);
 		sampleXfade_->setDisabledReason(loop == 0 ? kLoopOff : kNoSeam);
 		placeSampleBoxes();
+	}
+	// THE SAMPLE'S PLAY STYLE GREYS WHAT IT DOES NOT USE (greyed, not hidden, and saying why): Key Follow is the note's amount, so only Keyed uses it; Raw plays the file with no pitch at all, so the
+	// pitch cells (Octave, Semitones, the ratio, Coarse, Fine) are idle there. Fixed keeps them: they still move it.
+	if (sampleStyle_ != nullptr && sampleKeyFollow_ != nullptr) {
+		const int style = static_cast<int>(std::lround(control(fsrc::Param::SamplePlayStyle).value()));
+		const bool sampleKind = kindNow() == kSampleKind;
+		sampleKeyFollow_->setEnabled(style == 0);
+		sampleKeyFollow_->setDisabledReason(style == 1 ? "Fixed ignores the key: every key plays at the same pitch, so there is no amount of it to follow."
+		                                               : "Raw plays the file as it is, with no pitch: Key Follow has nothing to follow.");
+		const bool pitchLive = !(sampleKind && style == 2);
+		for (std::unique_ptr<ValueBox>& b : pitch_) {
+			if (b != nullptr) {
+				b->setEnabled(pitchLive);
+				b->setDisabledReason("Raw plays the file as it is, with no pitch: choose Keyed or Fixed to pitch it.");
+			}
+		}
+		for (std::unique_ptr<ValueBox>& b : ratio_) {
+			if (b != nullptr) {
+				b->setEnabled(pitchLive);
+				b->setDisabledReason("Raw plays the file as it is, with no pitch: choose Keyed or Fixed to pitch it.");
+			}
+		}
 	}
 	// THE STACK IS PLAYED ONLY PER NOTE: with Poly off the voice plays one part, so the three knobs grey and say so.
 	if (stack_[0] != nullptr && polyAt_ != npos) {
@@ -897,12 +933,31 @@ void FmSampleDropFrame::dropFiles(const std::vector<std::string>& paths) {
 
 FmSampleLine::FmSampleLine(std::function<void(const std::string&)> load) : FmSampleDropFrame(std::move(load)) { installTooltipHover(*this, *this); }
 
+std::string FmSampleLine::shownForTest() const {
+	const visage::Font& face = font(kKnobReadoutSize);
+	const float room = std::max(0.0f, width() - 8.0f);
+	if (textWidth(line_, face) <= room) {
+		return line_;
+	}
+	// THE LONGEST SUFFIX THAT FITS BEHIND ITS DOTS, on a character boundary (a continuation byte is 10xxxxxx).
+	for (size_t from = 1; from < line_.size(); ++from) {
+		if ((static_cast<unsigned char>(line_[from]) & 0xC0) == 0x80) {
+			continue;
+		}
+		const std::string cut = "..." + line_.substr(from);
+		if (textWidth(cut, face) <= room) {
+			return cut;
+		}
+	}
+	return textWidth("...", face) <= room ? "..." : std::string {};
+}
+
 void FmSampleLine::draw(visage::Canvas& canvas) {
 	// THE SAMPLE'S LINE: the file's name in ink; a failure, or why there is no sound, muted.
 	canvas.setColor(kSurface);
 	canvas.roundedRectangle(0.0f, 0.0f, width(), height(), 4.0f);
 	canvas.setColor(plays_ ? kInk : kMuted);
-	canvas.text(line_, font(kKnobReadoutSize), visage::Font::kCenter, 4.0f, 0.0f, std::max(0.0f, width() - 8.0f), height());
+	canvas.text(shownForTest(), font(kKnobReadoutSize), visage::Font::kCenter, 4.0f, 0.0f, std::max(0.0f, width() - 8.0f), height());
 }
 
 
@@ -1030,7 +1085,7 @@ std::vector<fsrc::Param> FmSourceCard::addressedParamsForTest() const {
 	return { fsrc::Param::Enabled, fsrc::Param::Kind, fsrc::Param::Sine, fsrc::Param::Triangle, fsrc::Param::Saw, fsrc::Param::Square, fsrc::Param::PitchOct, fsrc::Param::PitchSemi,
 		     fsrc::Param::Coarse, fsrc::Param::Fine, fsrc::Param::Level, fsrc::Param::Phase, fsrc::Param::Color, fsrc::Param::Octave, fsrc::Param::Warp1Type, fsrc::Param::Warp1Amount, fsrc::Param::Warp1Var, fsrc::Param::Warp1In, fsrc::Param::Warp2Type, fsrc::Param::Warp2Var, fsrc::Param::Warp2Amount, fsrc::Param::Warp2In, fsrc::Param::RatioNum, fsrc::Param::RatioDen, fsrc::Param::StackCount, fsrc::Param::StackDetune, fsrc::Param::StackSpread, fsrc::Param::Table, fsrc::Param::Position, fsrc::Param::RemoveFund, fsrc::Param::FrameNorm, fsrc::Param::Poly,
 		     fsrc::Param::SampleRoot, fsrc::Param::SampleStart, fsrc::Param::SampleEnd, fsrc::Param::SampleLoop, fsrc::Param::SamplePlay, fsrc::Param::SampleLoopStart, fsrc::Param::SampleLoopEnd,
-		     fsrc::Param::SampleCrossfade, fsrc::Param::SampleFadeIn, fsrc::Param::SampleFadeOut, fsrc::Param::SampleSpeed, fsrc::Param::SampleReverse, fsrc::Param::SampleKeyFollow };
+		     fsrc::Param::SampleCrossfade, fsrc::Param::SampleFadeIn, fsrc::Param::SampleFadeOut, fsrc::Param::SampleSpeed, fsrc::Param::SampleReverse, fsrc::Param::SampleKeyFollow, fsrc::Param::SamplePlayStyle };
 }
 
 visage::Frame* FmSourceCard::frameOfForTest(size_t index) const {
@@ -1078,6 +1133,9 @@ visage::Frame* FmSourceCard::frameOfForTest(size_t index) const {
 		if (index == static_cast<size_t>(p) && sampleBoxForTest(p) != nullptr) {
 			return sampleBoxForTest(p);
 		}
+	}
+	if (index == static_cast<size_t>(fsrc::Param::SamplePlayStyle) && sampleStyle_ != nullptr) {
+		return sampleStyle_.get();
 	}
 	for (const std::unique_ptr<Knob>* k : { &level_, &phase_, &color_, &position_ }) {
 		if (drives(*k)) {
@@ -1143,6 +1201,7 @@ visage::Frame* FmSourceCard::widgetForTest(fsrc::Param p) const {
 	case fsrc::Param::SampleReverse: return sampleReverse_.get();
 	case fsrc::Param::SampleKeyFollow: return sampleKeyFollow_.get();
 	case fsrc::Param::SampleLoop: return sampleLoop_.get();
+	case fsrc::Param::SamplePlayStyle: return sampleStyle_.get();
 	case fsrc::Param::Warp1Type:
 	case fsrc::Param::Warp1Var:
 	case fsrc::Param::Warp1In:

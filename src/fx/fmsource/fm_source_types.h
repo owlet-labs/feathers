@@ -110,6 +110,8 @@ enum class Param : int {
 	SampleSpeed,
 	SampleReverse,
 	SampleKeyFollow,
+	/// PLAY STYLE (appended): Keyed (the note sets the pitch, Key Follow the amount), Fixed (the note is ignored; Ratio, Coarse, Fine, Octave and Semitones still apply), Raw (no pitch at all).
+	SamplePlayStyle,
 	kCount,
 };
 
@@ -128,6 +130,8 @@ inline constexpr const char* kOffOnNames[] = { "Off", "On" };
 inline constexpr const char* kSampleLoopNames[] = { "Off", "Forward", "Ping-pong" };
 inline constexpr device::ChoiceAlias kSampleLoopAliases[] = { { "On", "Forward" } };
 inline constexpr const char* kSamplePlayNames[] = { "Gated", "One-shot" };
+/// THE SAMPLE'S PLAY STYLE, stored by label: Keyed is how the sample has always played (the note's pitch, scaled by Key Follow), Fixed ignores the note and keeps the pitch cells, Raw plays the file as it is.
+inline constexpr const char* kSamplePlayStyleNames[] = { "Keyed", "Fixed", "Raw" };
 
 /// THE RANGES, NAMED ONCE (the same numbers as the FM engine's slot controls).
 inline constexpr double kCoarseMaxSemitones = 48.0;
@@ -202,6 +206,7 @@ struct Settings {
 	float sampleSpeed = 1.0f;
 	bool sampleReverse = false;
 	float sampleKeyFollow = 1.0f;
+	int samplePlayStyle = 0; ///< 0 Keyed, 1 Fixed, 2 Raw
 	std::array<Warp, kWarpSlots> warp {};
 
 	friend bool operator==(const Settings&, const Settings&) = default;
@@ -406,6 +411,10 @@ inline constexpr device::ParamDesc kParamDescs[] = {
     {.key = "fmsrc_smp_key_follow", .name = "Oscillator Sample Key Follow", .min = 0.0, .max = 1.0, .def = 1.0, .stepped = false,
      .unit = device::Unit::Percent, .names = {}, .modulatable = false,
      .tooltip = "How far the sample's pitch follows the key: all the way, so an octave up plays it twice as fast, or less, down to none, where every key plays it at the root's speed.",
+     .gateControl = kKindControl, .gateMask = kSampleOnly},
+    {.key = "fmsrc_smp_style", .name = "Oscillator Sample Play Style", .min = 0.0, .max = 2.0, .def = 0.0, .stepped = true,
+     .unit = device::Unit::Choice, .names = kSamplePlayStyleNames, .modulatable = false,
+     .tooltip = "Keyed: the key sets the pitch, by as much as Key Follow says. Fixed: every key plays the sample at the same pitch (the root's), and Ratio, Octave, Semitones, Coarse and Fine still move it. Raw: the file plays as it is, with no pitch at all.",
      .gateControl = kKindControl, .gateMask = kSampleOnly},
 };
 static_assert(std::size(kParamDescs) == static_cast<size_t>(Param::kCount));

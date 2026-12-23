@@ -482,6 +482,12 @@ target_link_libraries(test_fm_sample_voice_continuity PRIVATE feathers-dsp feath
 target_include_directories(test_fm_sample_voice_continuity PRIVATE ${CMAKE_SOURCE_DIR}/libs/doctest ${CMAKE_SOURCE_DIR}/src)
 add_test(NAME fm-sample-voice-continuity COMMAND test_fm_sample_voice_continuity)
 
+# THE SAMPLE'S PLAY STYLES (Keyed, Fixed, Raw): the head's travel per host sample, restated from the rule.
+add_executable(test_fm_sample_play_style test_fm_sample_play_style.cpp)
+target_link_libraries(test_fm_sample_play_style PRIVATE feathers-dsp feathers-warnings)
+target_include_directories(test_fm_sample_play_style PRIVATE ${CMAKE_SOURCE_DIR}/libs/doctest ${CMAKE_SOURCE_DIR}/src)
+add_test(NAME fm-sample-play-style COMMAND test_fm_sample_play_style)
+
 add_executable(test_fm_stack test_fm_stack.cpp)
 target_link_libraries(test_fm_stack PRIVATE feathers-dsp feathers-warnings)
 target_include_directories(test_fm_stack PRIVATE ${CMAKE_SOURCE_DIR}/libs/doctest ${CMAKE_SOURCE_DIR}/src)

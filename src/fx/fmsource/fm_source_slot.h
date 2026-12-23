@@ -99,7 +99,15 @@ namespace feathers::fx::fmsource {
 		a.sampleCrossfade = static_cast<double>(s.sampleCrossfade);
 		a.sampleSpeed = static_cast<double>(s.sampleSpeed);
 		a.sampleReverse = s.sampleReverse;
-		a.sampleKeyFollow = s.sampleKeyFollow;
+		// THE PLAY STYLE: Keyed is the note's pitch scaled by Key Follow (as it has always played). FIXED IGNORES THE NOTE: Key Follow 0 reads every key at the root's speed (the read scale's
+		// own law at 0), and the pitch cells (Ratio, Octave, Semitones, Coarse, Fine) still move it. RAW IS NO PITCH AT ALL: the same, with the pitch cells taken out of the read too, so the
+		// file plays at its own speed (a speed below or above 1 and Reverse still apply: they are the read's, not the pitch's).
+		const int style = std::clamp(s.samplePlayStyle, 0, 2);
+		a.sampleKeyFollow = style == 0 ? s.sampleKeyFollow : 0.0f;
+		if (style == 2) {
+			a.coarseSemitones = 0.0f;
+			a.fineCents = 0.0f;
+		}
 	}
 	return a;
 }

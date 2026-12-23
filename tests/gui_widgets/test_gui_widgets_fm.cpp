@@ -20,6 +20,7 @@
 // provisioning does, so the stage reads what it reads in the editor.
 
 #include "fixtures.h"
+#include "layout_check.h"
 
 #include "fx/fmrack/fm_rack_types.h"
 #include "fx/fmsource/fm_source_types.h"
@@ -155,7 +156,7 @@ std::set<fs::Param> cardShows(int kind) {
 		// A SAMPLE: its file's controls and a Basic slot's pitch; one part (no stack), no start phase, no shapes.
 		for (const fs::Param p : { fs::Param::Level, fs::Param::PitchOct, fs::Param::PitchSemi, fs::Param::Coarse, fs::Param::Fine, fs::Param::RatioNum, fs::Param::RatioDen, fs::Param::SampleRoot, fs::Param::SampleStart, fs::Param::SampleEnd, fs::Param::SampleLoop,
 		                         fs::Param::SamplePlay, fs::Param::SampleLoopStart, fs::Param::SampleLoopEnd, fs::Param::SampleCrossfade, fs::Param::SampleFadeIn, fs::Param::SampleFadeOut,
-		                         fs::Param::SampleSpeed, fs::Param::SampleReverse, fs::Param::SampleKeyFollow }) {
+		                         fs::Param::SampleSpeed, fs::Param::SampleReverse, fs::Param::SampleKeyFollow, fs::Param::SamplePlayStyle }) {
 			out.insert(p);
 		}
 	}
@@ -169,11 +170,11 @@ std::set<fs::Param> cardShows(int kind) {
 	return out;
 }
 
-constexpr std::array<fs::Param, 37> kCardParams { fs::Param::Warp1Type, fs::Param::Warp1Amount, fs::Param::Warp1In, fs::Param::Warp2Type, fs::Param::Warp2Amount, fs::Param::Warp2In, fs::Param::Kind, fs::Param::Sine, fs::Param::Triangle, fs::Param::Saw, fs::Param::Square, fs::Param::PitchOct, fs::Param::PitchSemi, fs::Param::Coarse, fs::Param::Fine,
+constexpr std::array<fs::Param, 38> kCardParams { fs::Param::Warp1Type, fs::Param::Warp1Amount, fs::Param::Warp1In, fs::Param::Warp2Type, fs::Param::Warp2Amount, fs::Param::Warp2In, fs::Param::Kind, fs::Param::Sine, fs::Param::Triangle, fs::Param::Saw, fs::Param::Square, fs::Param::PitchOct, fs::Param::PitchSemi, fs::Param::Coarse, fs::Param::Fine,
 	                                               fs::Param::Level, fs::Param::Phase, fs::Param::Color, fs::Param::Octave, fs::Param::RatioNum, fs::Param::RatioDen, fs::Param::StackCount, fs::Param::StackDetune, fs::Param::StackSpread,
 	                                               fs::Param::SampleRoot, fs::Param::SampleStart, fs::Param::SampleEnd, fs::Param::SampleLoop, fs::Param::SamplePlay, fs::Param::SampleLoopStart,
 	                                               fs::Param::SampleLoopEnd, fs::Param::SampleCrossfade, fs::Param::SampleFadeIn, fs::Param::SampleFadeOut, fs::Param::SampleSpeed, fs::Param::SampleReverse,
-	                                               fs::Param::SampleKeyFollow };
+	                                               fs::Param::SampleKeyFollow, fs::Param::SamplePlayStyle };
 /// THE KINDS THE CARD CASES WALK (the Wavetable has its own cases): Basic Shapes, Noise, Sub and Sample.
 constexpr std::array<int, 4> kCardKinds { 0, 1, 2, static_cast<int>(fs::Kind::Sample) };
 
@@ -3539,6 +3540,144 @@ TEST_CASE("fm card: a FOLDED Sample oscillator's mini wave repaints when the sam
 	CHECK(r.card->samplePictureToldForTest() == mini + 1);
 }
 
+TEST_CASE("fm card: the Sample's Play style greys what it does not use, with a reason, and hides nothing: Key Follow only in Keyed, the pitch cells (Octave, Semitones, ratio, Coarse, Fine) only not in Raw") {
+	SamplePictureRig r;
+	const std::string a = SamplePictureRig::fileIn("fm_style_a", "style.wav", 3.0);
+	REQUIRE(r.load(a));
+	feathers::ui::SegmentedControl* style = r.card->sampleStyleForTest();
+	REQUIRE(style != nullptr);
+	CHECK(style->isVisible());
+	feathers::ui::ValueBox* key = r.card->sampleValueBoxForTest(fs::Param::SampleKeyFollow);
+	REQUIRE(key != nullptr);
+	const auto pitchCells = [&] {
+		std::vector<feathers::ui::ValueBox*> out;
+		for (size_t i = 0; i < 4; ++i) {
+			out.push_back(r.card->pitchBoxForTest(i));
+		}
+		for (size_t i = 0; i < 2; ++i) {
+			out.push_back(r.card->ratioBoxForTest(i));
+		}
+		return out;
+	};
+	const auto setStyle = [&](double v) {
+		r.f.head.setSource(0, fs::Param::SamplePlayStyle, v);
+		(void)r.card->updateContent();
+		CHECK(r.f.head.lane(0)->fieldAt(r.f.head.source(0), static_cast<size_t>(fs::Param::SamplePlayStyle)) == v); // the control is the row's: an index into Keyed, Fixed, Raw
+	};
+	setStyle(0.0); // KEYED: everything live
+	CHECK(key->enabled());
+	for (feathers::ui::ValueBox* b : pitchCells()) {
+		REQUIRE(b != nullptr);
+		CHECK(b->enabled());
+	}
+	setStyle(1.0); // FIXED: Key Follow has nothing to follow; the pitch cells still move it
+	CHECK_FALSE(key->enabled());
+	CHECK(key->isVisible()); // greyed, not hidden
+	for (feathers::ui::ValueBox* b : pitchCells()) {
+		CHECK(b->enabled());
+	}
+	setStyle(2.0); // RAW: no pitch at all
+	CHECK_FALSE(key->enabled());
+	CHECK(key->isVisible());
+	for (feathers::ui::ValueBox* b : pitchCells()) {
+		CHECK_FALSE(b->enabled());
+		CHECK(b->isVisible());
+	}
+	setStyle(0.0); // and back
+	CHECK(key->enabled());
+	for (feathers::ui::ValueBox* b : pitchCells()) {
+		CHECK(b->enabled());
+	}
+}
+
+TEST_CASE("fm card: a long sample file name is cut from its start, so its extension and last digits stay readable, at 1x and 1.75x, and the tooltip keeps the whole name") {
+	SamplePictureRig r;
+	const std::string path = SamplePictureRig::fileIn("fm_longname", "feathers-fixture-sample-with-a-very-long-name-1091581.wav", 3.0);
+	REQUIRE(r.load(path));
+	feathers::ui::FmSampleLine* line = r.card->sampleLineFrameForTest();
+	REQUIRE(line != nullptr);
+	const std::string whole = feathers::fx::sampler::displayName(path);
+	REQUIRE(line->line() == whole);
+	visage::ApplicationEditor editor;
+	editor.setBounds(0.0f, 0.0f, 400.0f, 700.0f);
+	visage::Frame* home = line->parent();
+	editor.addChild(line);
+	for (const float scale : { 1.0f, 1.75f }) {
+		CAPTURE(scale);
+		editor.setDpiScale(scale);
+		line->setBounds(10.0f, 10.0f, 120.0f, 18.0f);
+		const std::string shown = line->shownForTest();
+		CHECK(shown.rfind("...", 0) == 0);
+		CHECK(shown.size() < whole.size());
+		CHECK(shown.size() > 3);
+		CHECK(shown.substr(shown.size() - 12) == whole.substr(whole.size() - 12)); // the end, with ".wav", is the end
+		CHECK(feathers::ui::textWidth(shown, feathers::ui::font(feathers::ui::kKnobReadoutSize)) <= line->width() - 8.0f);
+		CHECK(std::string(line->tooltipAt({ 1.0f, 1.0f })) == whole);
+		line->setBounds(10.0f, 10.0f, 400.0f, 18.0f); // room enough: shown whole
+		CHECK(line->shownForTest() == whole);
+	}
+	if (home != nullptr) {
+		home->addChild(line);
+	}
+}
+
+TEST_CASE("fm card: in the rack the Sample's pitch cells and its play style beside Kind hold their values unclipped at the longest values, in every style, at 1x and 1.75x, and the card stays inside the unit's 336") {
+	visage::ApplicationEditor editor;
+	editor.setBounds(0.0f, 0.0f, 400.0f, 700.0f);
+	FmFixture f;
+	f.kind(0, static_cast<int>(fs::Kind::Sample) + 1);
+	feathers::ui::FmSourceCard* card = f.card(0);
+	visage::Frame* home = card->parent();
+	editor.addChild(card);
+	card->setPlace(-1, feathers::ui::FmLaneSends {});
+	card->setLaneAxis(feathers::ui::FxCard::LaneAxis::Horizontal);
+	// THE LONGEST VALUES OF THE PITCH CELLS: the widest numbers and signs each box can print.
+	f.head.setSource(0, fs::Param::PitchOct, -2.0);
+	f.head.setSource(0, fs::Param::PitchSemi, -11.0);
+	f.head.setSource(0, fs::Param::Coarse, -48.0);
+	f.head.setSource(0, fs::Param::Fine, -100.0);
+	f.head.setSource(0, fs::Param::RatioNum, 16.0);
+	f.head.setSource(0, fs::Param::RatioDen, 16.0);
+	for (const float scale : { 1.0f, 1.75f }) {
+		editor.setDpiScale(scale);
+		for (const double style : { 0.0, 1.0, 2.0 }) {
+			CAPTURE(scale);
+			CAPTURE(style);
+			f.head.setSource(0, fs::Param::SamplePlayStyle, style);
+			card->setBounds(10.0f, 10.0f, card->laneExtent(feathers::ui::kCardUnitHeight), feathers::ui::kCardUnitHeight);
+			card->resized();
+			(void)card->updateContent();
+			CHECK(card->laneHeightAt(card->width()) <= feathers::ui::kCardUnitHeight);
+			for (size_t i = 0; i < 4; ++i) {
+				feathers::ui::ValueBox* box = card->pitchBoxForTest(i);
+				REQUIRE(box != nullptr);
+				CAPTURE(i);
+				const std::string fault = layout_check::textFault(*box);
+				CHECK_MESSAGE(fault.empty(), "a pitch box's text is cut: " << fault << " in a box " << box->width() << " wide");
+				CHECK(std::abs(static_cast<float>(box->nativeWidth()) - scale * box->width()) <= 1.0f); // native width, as a scale change leaves it
+			}
+			for (size_t i = 0; i < 2; ++i) {
+				feathers::ui::ValueBox* box = card->ratioBoxForTest(i);
+				REQUIRE(box != nullptr);
+				CHECK(layout_check::textFault(*box).empty());
+			}
+			feathers::ui::SegmentedControl* seg = card->sampleStyleForTest();
+			REQUIRE(seg != nullptr);
+			CHECK(seg->isVisible());
+			CHECK(layout_check::textFault(*seg).empty());
+			// THE PLAY STYLE STANDS BESIDE KIND, on the Kind row between it and Load, and each shows what it says unclipped (the Kind box reads "Sample").
+			visage::Frame* kindBox = card->widgetForTest(fs::Param::Kind);
+			REQUIRE(kindBox != nullptr);
+			CHECK(seg->y() == doctest::Approx(kindBox->y()));
+			CHECK(seg->x() >= kindBox->right());
+			CHECK(card->loadChipForTest()->y() > seg->bottom()); // Load stands on the name line, under the Kind row
+			CHECK(layout_check::textFault(*kindBox).empty());
+			CHECK(seg->labelsFit());
+		}
+	}
+	home->addChild(card);
+}
+
 TEST_CASE("fm card: Loop is an index (0 Off, 1 Forward, 2 Ping-pong): the strip shows the loop's markers for 1 and 2 and not for 0, and is told at each change") {
 	SamplePictureRig r;
 	const std::string a = SamplePictureRig::fileIn("fm_redraw_loop", "loop.wav", 3.0);
@@ -3898,9 +4037,11 @@ TEST_CASE("fm card: captures of a Sample oscillator's card: open with a file in 
 		int loop;
 		bool folded;
 		bool rack;
+		int style = 0; ///< the Play style: 0 Keyed, 1 Fixed, 2 Raw
 	};
 	for (const Shot s : { Shot { "fm_sample_loop_off", true, 0, false, false }, Shot { "fm_sample_loop_forward", true, 1, false, false }, Shot { "fm_sample_loop_pingpong", true, 2, false, false },
-	                      Shot { "fm_sample_folded", true, 1, true, false }, Shot { "fm_sample_rack", true, 1, false, true }, Shot { "fm_sample_nofile", false, 0, false, false } }) {
+	                      Shot { "fm_sample_folded", true, 1, true, false }, Shot { "fm_sample_rack", true, 1, false, true }, Shot { "fm_sample_nofile", false, 0, false, false },
+	                      Shot { "fm_sample_rack_raw", true, 1, false, true, 2 }, Shot { "fm_sample_rack_fixed", true, 1, false, true, 1 } }) {
 		visage::ApplicationEditor editor;
 		const float w = 320.0f, h = 640.0f;
 		editor.setBounds(0.0f, 0.0f, w, h);
@@ -3924,6 +4065,7 @@ TEST_CASE("fm card: captures of a Sample oscillator's card: open with a file in 
 		f.head.setSource(0, fs::Param::SampleStart, 0.1);
 		f.head.setSource(0, fs::Param::SampleEnd, 0.9);
 		f.head.setSource(0, fs::Param::SampleLoop, s.loop);
+		f.head.setSource(0, fs::Param::SamplePlayStyle, s.style);
 		f.head.setSource(0, fs::Param::SampleLoopStart, 0.3);
 		f.head.setSource(0, fs::Param::SampleLoopEnd, 0.7);
 		f.head.setSource(0, fs::Param::SampleCrossfade, 0.2); // a seam drawn for Forward, none for Ping-pong

@@ -14,6 +14,8 @@ feathers_register_device(
 	DESCRIPTOR fx::pond::kDescriptor
 	CODEC_INCLUDE device_codecs/pond.h
 	CODEC_REG feathers::codecs::kPondCodec
+	CARD_INCLUDE plugin/ui/cards/pond.h
+	CARD_REG feathers::ui::cards::kPondCard
 	INCLUDES fx/pond/pond_types.h
 	TARGET feathers-fx
 	SOURCES src/fx/pond/pond_types.cpp
@@ -21,5 +23,6 @@ feathers_register_device(
 
 # --- POND — the input is a stone dropped into a pond; two floats ride the ripples. ---
 # ORDER 630, APPENDED AT THE END (test_device_browser pins the prefix). A Time & Space device: a modal surface, rung by
-# the input and read at two points, a resonant space like a plate's. No hand-written card yet: the generic card offers
-# every control until the pond's own (the surface with the stone and the floats as handles) lands.
+# the input and read at two points, a resonant space like a plate's. The card is hand-written (`pond_card.h`): the pond
+# with the stone and the floats as handles, and the main story's controls. The window (`pond_expanded.h`, registered in
+# `expanded_views.cpp`) offers every control.

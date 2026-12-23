@@ -893,7 +893,7 @@ TEST_CASE("sample play style: Keyed follows the note, Fixed ignores it and keeps
 	namespace fsrc = feathers::fx::fmsource;
 	const ClosedFormFile file { kRate / kA4, 4.0 * kRate };
 	// THE FRAMES A HOST SAMPLE MOVES THE READ, from a row's settings and a note: `n` samples rendered, the head's distance from Start over `n`.
-	const auto speed = [&](int style, double noteHz, int coarse, float fine, float keyFollow, int ratioNum = 1, int ratioDen = 1) {
+	const auto speed = [&](int style, double noteHz, int coarse, float fine, float keyFollow, int ratioNum = 1, int ratioDen = 1, double fileRate = kRate) {
 		fsrc::Settings st;
 		st.kind = static_cast<int>(fsrc::Kind::Sample);
 		st.sampleRoot = 69;
@@ -906,6 +906,7 @@ TEST_CASE("sample play style: Keyed follows the note, Fixed ignores it and keeps
 		fmx::Controls c = allOffSlots();
 		fmx::SlotControls sc = fsrc::slotControlsOf(st);
 		asSample(sc, file, 10);
+		sc.sample.rate = fileRate;
 		sc.sampleStart = 1000.0;
 		c.slot[0] = sc;
 		fmx::Voice v = makeVoice(c, noteHz);
@@ -928,4 +929,16 @@ TEST_CASE("sample play style: Keyed follows the note, Fixed ignores it and keeps
 	// RAW: no pitch at all.
 	CHECK(speed(kRaw, octaveUp, 12, 50.0f, 1.0f) == doctest::Approx(1.0).epsilon(1e-4));
 	CHECK(speed(kRaw, 0.5 * kA4, -7, -30.0f, 0.2f, 3, 2) == doctest::Approx(1.0).epsilon(1e-4));
+	// FIXED READS THE SAME AT TWO NOTES and tracks a Coarse change by 2^(c/12), for any c.
+	for (const int c : { -12, -5, 7, 19 }) {
+		CAPTURE(c);
+		const double at = speed(kFixed, kA4, c, 0.0f, 1.0f);
+		CHECK(at == doctest::Approx(std::exp2(static_cast<double>(c) / 12.0)).epsilon(1e-4));
+		CHECK(speed(kFixed, 3.0 * kA4, c, 0.0f, 1.0f) == doctest::Approx(at).epsilon(1e-6));
+	}
+	// RAW AT A NOTE THAT IS NOT THE ROOT IS THE FILE'S OWN RATE: frames of the file per host sample are the file's rate over the host's (Speed, as set, is the read's and stays at 1 here).
+	for (const double fileRate : { 44100.0, 96000.0 }) {
+		CAPTURE(fileRate);
+		CHECK(speed(kRaw, 1.7 * kA4, 5, 20.0f, 0.4f, 1, 1, fileRate) == doctest::Approx(fileRate / kRate).epsilon(1e-4));
+	}
 }

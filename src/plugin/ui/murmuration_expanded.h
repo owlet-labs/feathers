@@ -89,7 +89,10 @@ public:
 	/// Envelope, Steps, Reverse, Harmonics) — eleven cells and two gaps, the widest row; under them Linger 4 (Linger, Arp,
 	/// Sync, Rate), Regen 3 (Regen, Tone, Startle) and Motion 3 (Motion, Rate, Depth); under those Twin 3 (Twin, Pitch,
 	/// Spread).
-	static constexpr float kContentWidth = 11.0f * kCell + 2.0f * kGroupGap; // the first row, the widest
+	/// HARMONICS' CELL, the last of the first row: HARMONICS is the one caption a 60 px cell cuts (it needs 69 at the
+	/// caption's size and tracking), so its cell is wider and the row with it.
+	static constexpr float kHarmonicsCell = 70.0f;
+	static constexpr float kContentWidth = 10.0f * kCell + kHarmonicsCell + 2.0f * kGroupGap; // the first row, the widest
 
 	//-- test seams ---------------------------------------------------------------------------------//
 	[[nodiscard]] visage::Frame* widgetForTest(fx::murmuration::Param p) const;

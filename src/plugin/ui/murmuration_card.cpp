@@ -149,16 +149,25 @@ void MurmurationCard::layOut() {
 	view_->setAltitudeLive(isLive(mur::Param::Altitude));
 
 	// THE KNOBS: what the flock does, how far back it plays, how long it lives, how much of it.
+	// THE COLUMNS ARE UNEQUAL BECAUSE THE CAPTIONS ARE (`kKnobShare`): COHESION needs more than a quarter of the body,
+	// and Mix, the short word, gives it up. The last column takes what is left, so the row fits the body to the pixel.
 	Knob* row[] = { cohesion_.get(), depth_.get(), linger_.get(), mix_.get() };
+	float x = left;
+	float mixX = left;
+	float mixWidth = cell;
 	for (size_t i = 0; i < 4; ++i) {
-		row[i]->setBounds(left + cell * static_cast<float>(i), knobsY, cell, kCellHeight);
+		const float w = i < 3 ? width * kKnobShare[i] : std::max(0.0f, left + width - x);
+		row[i]->setBounds(x, knobsY, w, kCellHeight);
 		row[i]->setVisible(open);
+		mixX = x;
+		mixWidth = w;
+		x += w;
 	}
 	// THE TIMES AND THE ECHO: Regroup and Regen always; Grain Size only in Grains — hidden, not greyed.
 	const float boxY = timesY + (timesHeight - ValueBox::kHeight) * 0.5f;
 	regroup_->setBounds(left, boxY, cell * 1.5f - 4.0f, ValueBox::kHeight);
 	grain_->setBounds(left + cell * 1.5f, boxY, cell * 1.5f - 4.0f, ValueBox::kHeight);
-	regen_->setBounds(left + cell * 3.0f, timesY, cell, kCellHeight);
+	regen_->setBounds(mixX, timesY, mixWidth, kCellHeight); // under Mix, in its column
 	regroup_->setVisible(open);
 	grain_->setVisible(open && grains);
 	regen_->setVisible(open);

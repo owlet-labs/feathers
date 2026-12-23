@@ -188,7 +188,7 @@ void MurmurationExpanded::layOut() {
 	envelope_->setBounds(x + kCell, y, kCell, kCellHeight);
 	steps_->setBounds(x + 2.0f * kCell, boxY, kCell - 6.0f, ValueBox::kHeight);
 	reverse_->setBounds(x + 3.0f * kCell, y, kCell, kCellHeight);
-	harmonics_->setBounds(x + 4.0f * kCell, y, kCell, kCellHeight);
+	harmonics_->setBounds(x + 4.0f * kCell, y, kHarmonicsCell, kCellHeight);
 	for (visage::Frame* f : std::initializer_list<visage::Frame*> { grain_.get(), envelope_.get(), steps_.get(), reverse_.get(),
 	                                                                harmonics_.get() }) {
 		f->setVisible(grainsShown_);
@@ -297,7 +297,7 @@ void MurmurationExpanded::draw(visage::Canvas& canvas) {
 	canvas.text("SPACE", label, visage::Font::kLeft, x, groupsY_, 2.0f * kCell, kLabelHeight);
 	x += 2.0f * kCell + kGroupGap;
 	if (grainsShown_) {
-		canvas.text("GRAINS", label, visage::Font::kLeft, x, groupsY_, 5.0f * kCell, kLabelHeight);
+		canvas.text("GRAINS", label, visage::Font::kLeft, x, groupsY_, 4.0f * kCell + kHarmonicsCell, kLabelHeight);
 	}
 	canvas.text("LINGER", label, visage::Font::kLeft, kPad, lingerY_, 4.0f * kCell, kLabelHeight);
 	canvas.text("REGEN", label, visage::Font::kLeft, regenX_, lingerY_, 3.0f * kCell, kLabelHeight);

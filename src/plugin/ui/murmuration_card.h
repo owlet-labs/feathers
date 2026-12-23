@@ -82,6 +82,10 @@ public:
 	static constexpr float kSwitchHeight = 18.0f;
 	static constexpr float kChipWidth = 58.0f;
 	static constexpr size_t kCells = 4;
+	/// THE KNOB ROW'S COLUMNS, as shares of the body: four equal ones are 49 px on the card, and COHESION needs 60 at
+	/// the caption's size and tracking. So Cohesion takes 62, Depth 44, Linger 46 and Mix (with Regen under it) the 44
+	/// left.
+	static constexpr float kKnobShare[4] = { 0.316f, 0.2245f, 0.2347f, 0.2248f };
 
 	[[nodiscard]] static float openHeight();
 	[[nodiscard]] static constexpr float foldedHeight() { return kSlotHeadHeight; }

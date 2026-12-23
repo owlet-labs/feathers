@@ -499,13 +499,13 @@ void FmSourceCard::layOut() {
 		table_->setBounds(left + kindWidth + kBoxGap, y, std::max(0.0f, room - kindWidth), kKindHeight);
 	}
 	else if (sample) {
-		// THE SAMPLE'S KIND ROW: [Kind | Keyed Fixed Raw | Load]. The play style is a mode of this kind, so it stands beside the Kind box that made it the Sample kind.
-		const float room = std::max(0.0f, width - FmSampleChip::kWidth - 2.0f * kBoxGap);
-		const float kindWidth = std::min(std::floor(room * 0.38f), 56.0f);
+		// THE SAMPLE'S KIND ROW: [Kind | Keyed Fixed Raw]. The play style is a mode of this kind, so it stands beside the Kind box that made it the Sample kind; Load goes down to the
+		// name line, which is the file's own row (the three labels need about 107 px, which Kind and Load beside them would not leave).
+		const float kindWidth = std::min(std::floor(width * 0.28f), 56.0f);
 		kind_->setBounds(left, y, kindWidth, kKindHeight);
 		table_->setBounds(left, y, 0.0f, kKindHeight);
 		if (sampleStyle_ != nullptr) {
-			sampleStyle_->setBounds(left + kindWidth + kBoxGap, y, std::max(0.0f, room - kindWidth), kKindHeight);
+			sampleStyle_->setBounds(left + kindWidth + kBoxGap, y, std::max(0.0f, width - kindWidth - kBoxGap), kKindHeight);
 		}
 	}
 	else {
@@ -513,8 +513,7 @@ void FmSourceCard::layOut() {
 		table_->setBounds(left, y, 0.0f, kKindHeight);
 	}
 	if (load_ != nullptr) {
-		load_->setBounds(left + width - FmSampleChip::kWidth, y, FmSampleChip::kWidth, kKindHeight);
-		load_->setVisible(open && sample);
+		load_->setVisible(open && sample); // placed with the name line below
 	}
 	kind_->setVisible(open);
 	table_->setVisible(open && table);
@@ -529,10 +528,14 @@ void FmSourceCard::layOut() {
 		y += pictureHeight() + kRowGap;
 	}
 	// THE SAMPLE'S NAME LINE: drawn in `drawContent` (the file, or why it is silent).
-	sampleLineBox_ = sample ? visage::Bounds(left, y, width, kBoxHeight) : visage::Bounds {};
+	const float lineWidth = sample ? std::max(0.0f, width - FmSampleChip::kWidth - kBoxGap) : width;
+	sampleLineBox_ = sample ? visage::Bounds(left, y, lineWidth, kBoxHeight) : visage::Bounds {};
 	if (sampleLineFrame_ != nullptr) {
-		sampleLineFrame_->setBounds(left, y, width, kBoxHeight);
+		sampleLineFrame_->setBounds(left, y, lineWidth, kBoxHeight);
 		sampleLineFrame_->setVisible(open && sample);
+	}
+	if (load_ != nullptr) {
+		load_->setBounds(left + width - FmSampleChip::kWidth, y, FmSampleChip::kWidth, kKindHeight); // beside the name it opens
 	}
 	if (sample) {
 		y += kBoxHeight + kRowGap;

@@ -3639,7 +3639,7 @@ TEST_CASE("fm card: in the rack the Sample's pitch cells and its play style besi
 			REQUIRE(kindBox != nullptr);
 			CHECK(seg->y() == doctest::Approx(kindBox->y()));
 			CHECK(seg->x() >= kindBox->right());
-			CHECK(card->loadChipForTest()->x() >= seg->right());
+			CHECK(card->loadChipForTest()->y() > seg->bottom()); // Load stands on the name line, under the Kind row
 			CHECK(layout_check::textFault(*kindBox).empty());
 			CHECK(seg->labelsFit());
 		}

@@ -293,6 +293,7 @@ void MarbleRun::collide() noexcept {
 			}
 			const bool aRolls = sa.phase == Phase::Rolling;
 			const bool bRolls = sb.phase == Phase::Rolling;
+			const Meeting met { sa.share, sb.share, sa.x, sb.x, !aRolls, !bRolls };
 			if (!aRolls && !bRolls) {
 				// ONE LANDED ON THE OTHER: the one that was there first is knocked off along the ramp.
 				Slot& resident = sa.serial < sb.serial ? sa : sb;
@@ -300,14 +301,15 @@ void MarbleRun::collide() noexcept {
 				startRoll(resident);
 			}
 			else {
-				const double va = aRolls ? sa.share : 0.0;
-				const double vb = bRolls ? sb.share : 0.0;
+				// EVERY MARBLE ON A RAMP MOVES, bouncing or not: they meet when the one behind is the faster.
+				const double va = sa.share;
+				const double vb = sb.share;
 				const bool closing = (dx > 0.0 && va > vb) || (dx < 0.0 && vb > va);
 				if (!closing) {
 					continue;
 				}
-				// THEY EXCHANGE SPEEDS (equal masses), a marble at rest knocked off at the other's; none left slower than
-				// kMinRollShare, so every run still ends.
+				// THEY EXCHANGE SPEEDS (equal masses), and a bouncing one hit is knocked out of its train; none left slower
+				// than kMinRollShare, so every run still ends.
 				if (!aRolls) {
 					startRoll(sa);
 				}
@@ -321,6 +323,7 @@ void MarbleRun::collide() noexcept {
 			ringClack(sb);
 			sa.clackHold = clackHoldTicks_;
 			sb.clackHold = clackHoldTicks_;
+			meetings_[clacks_ % kMeetingLog] = met;
 			++clacks_;
 		}
 	}
@@ -485,12 +488,21 @@ void MarbleRun::processFrames(float* left, float* right, int frames, bool mono) 
 				s.peak = std::max(s.peak, std::fabs(mid));
 				++s.filled;
 			}
+			// A MARBLE ON A RAMP MOVES ALONG IT FROM ITS FIRST LANDING, bouncing as it goes, as a ball does: a train that the
+			// ramp runs out under is cut, and the marble bounces off the end onto the ramp below. In the air onto a ramp
+			// (Falling) it does not move along it.
+			bool moves = false;
 			switch (s.phase) {
 			case Phase::Falling:
+				if (--s.countdown <= 0) {
+					land(i);
+				}
+				break;
 			case Phase::Bouncing:
 				if (--s.countdown <= 0) {
 					land(i);
 				}
+				moves = true;
 				break;
 			case Phase::Rolling:
 				if (rumble > 0.0f && --s.countdown <= 0) {
@@ -498,6 +510,12 @@ void MarbleRun::processFrames(float* left, float* right, int frames, bool mono) 
 					        spinRate(target_.spin, s.landings));
 					startRoll(s);
 				}
+				moves = true;
+				break;
+			default:
+				break;
+			}
+			if (moves) {
 				s.x += rollPerSample(s);
 				if (s.x >= 1.0) {
 					if (s.level + 1 < levels) {
@@ -511,9 +529,6 @@ void MarbleRun::processFrames(float* left, float* right, int frames, bool mono) 
 						s.phase = Phase::Cup;
 					}
 				}
-				break;
-			default:
-				break;
 			}
 
 			double v = 0.0;

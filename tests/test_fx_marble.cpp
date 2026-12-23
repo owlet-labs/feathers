@@ -132,15 +132,17 @@ std::vector<Engine::Event> eventsOf(const Engine& e) {
 	return out;
 }
 
-/// THE LANDINGS ONE MARBLE MAKES, restated from the laws: (sample, level, k, gain) from its drop at `dropAt`, the rolls
-/// between ramps taken as `rollGaps` (measured: a roll's end is a sum of floats, checked on its own within a sample).
+/// THE LANDINGS ONE MARBLE MAKES, restated from the laws: (sample, level, k, gain) from its drop at `dropAt`. A marble
+/// moves along its ramp from its first landing, so a ramp's landings are the closed-form train's up to where the marble
+/// crosses the ramp's end, `crossings[level]` samples after the first landing (measured: a crossing is a sum of floats,
+/// checked against the law within a sample on its own), and the next ramp's fall starts there.
 struct Landing {
 	uint64_t at = 0;
 	int level = 0;
 	int k = 0;
 	double gain = 0.0;
 };
-std::vector<Landing> trainsOf(const marble::Settings& s, uint64_t dropAt, const std::vector<uint64_t>& rollGaps) {
+std::vector<Landing> trainsOf(const marble::Settings& s, uint64_t dropAt, const std::vector<uint64_t>& crossings) {
 	std::vector<Landing> out;
 	const double fall = marble::fallSecondsOf(s.sync, s.height, s.heightBeats, 0.0);
 	const double e = marble::restitutionOf(s.bounce);
@@ -148,21 +150,19 @@ std::vector<Landing> trainsOf(const marble::Settings& s, uint64_t dropAt, const 
 	uint64_t t = dropAt;
 	for (int level = 0; level < s.levels; ++level) {
 		t += fallSamples;
+		const uint64_t first = t;
+		const uint64_t cross = first + crossings[static_cast<size_t>(level)];
 		const double ramp = std::pow(marble::kLevelGain, level);
-		// THE TRAIN'S LENGTH, restated: landing k sounds while e^k ramp >= -60 dB and the flight before it >= 15 ms.
+		// THE TRAIN'S LENGTH, restated: landing k sounds while e^k ramp >= -60 dB and the flight before it >= 15 ms
 		int train = 1;
 		while (std::pow(e, train) * ramp >= 1.0e-3 && 2.0 * fall * std::pow(e, train) >= 0.015) {
 			++train;
 		}
-		for (int k = 0; k < train; ++k) {
+		for (int k = 0; k < train && t <= cross; ++k) {
 			out.push_back({ t, level, k, ramp * std::pow(e, k) });
-			if (k + 1 < train) {
-				t += static_cast<uint64_t>(std::llround(2.0 * fall * std::pow(e, k + 1) * kSampleRate));
-			}
+			t += static_cast<uint64_t>(std::llround(2.0 * fall * std::pow(e, k + 1) * kSampleRate));
 		}
-		if (level + 1 < s.levels) {
-			t += rollGaps[static_cast<size_t>(level)];
-		}
+		t = cross;
 	}
 	return out;
 }
@@ -209,70 +209,109 @@ TEST_CASE("the laws: restitution's span, the flights' geometric shrink, equal-po
 //--------------------------------------------------------------------------------------------------//
 
 TEST_CASE("a hit drops one marble whose landings fall where and as loud as the closed form says, ramp after ramp") {
+	// AT THE DEFAULTS the train is spent before the ramp is (0.49 s of bouncing on a 0.59 s ramp); AT FULL BOUNCE it is not,
+	// and the ramp's end cuts it: the marble bounces off onto the ramp below mid-train.
+	for (const float bounce : { 0.5f, 1.0f }) {
+		CAPTURE(bounce);
+		marble::Settings s = allWet();
+		s.levels = 3;
+		s.bounce = bounce;
+		Engine e;
+		prepared(e, s);
+		(void)render(e, hitAt(static_cast<size_t>(8.0 * kSampleRate), 1000));
+		REQUIRE(e.hitsForTest() == 1);
+		REQUIRE(e.dropsForTest() == 1);
+		const uint64_t dropAt = e.lastDropAtForTest();
+		CHECK(dropAt >= 1000);
+		CHECK(dropAt < 1010);
+		const std::vector<Engine::Event> ev = eventsOf(e);
+		REQUIRE(!ev.empty());
+
+		// THE CROSSINGS, measured from the log: from a ramp's first landing to the next ramp's first, less the fall; the
+		// last ramp's from the law. Each is (1 - kLandAt) of a ramp at the ramp's speed, to within a sample.
+		const double fallSeconds = marble::fallSecondsOf(false, s.height, 0, 0.0);
+		const auto fallSamples = static_cast<uint64_t>(std::llround(fallSeconds * kSampleRate));
+		const double rollSamples = marble::rollSecondsOf(s.slope) * kSampleRate;
+		const double law = (1.0 - marble::kLandAt) * rollSamples;
+		std::vector<uint64_t> firsts { ev[0].at };
+		for (size_t i = 1; i < ev.size(); ++i) {
+			if (ev[i].level != ev[i - 1].level) {
+				firsts.push_back(ev[i].at);
+			}
+		}
+		REQUIRE(firsts.size() == 3);
+		std::vector<uint64_t> crossings;
+		for (size_t l = 0; l + 1 < firsts.size(); ++l) {
+			crossings.push_back(firsts[l + 1] - fallSamples - firsts[l]);
+			CHECK(std::fabs(static_cast<double>(crossings.back()) - law) <= 1.0);
+		}
+		crossings.push_back(static_cast<uint64_t>(std::ceil(law)));
+
+		const std::vector<Landing> want = trainsOf(s, dropAt, crossings);
+		REQUIRE(ev.size() == want.size());
+		for (size_t i = 0; i < want.size(); ++i) {
+			CAPTURE(i);
+			CHECK(ev[i].cause == Engine::Cause::Landing);
+			CHECK(ev[i].at == want[i].at);
+			CHECK(ev[i].level == want[i].level);
+			CHECK(ev[i].k == want[i].k);
+			CHECK(ev[i].gain == doctest::Approx(want[i].gain).epsilon(1e-12));
+			CHECK(ev[i].rate == 1.0);
+		}
+		// AT FULL BOUNCE THE CUT WAS REAL: the top ramp's train is shorter than its closed form
+		int topLandings = 0;
+		for (const auto& x : ev) {
+			topLandings += x.level == 0 ? 1 : 0;
+		}
+		const int closed = marble::landingsOf(fallSeconds, marble::restitutionOf(bounce), 1.0);
+		CHECK((topLandings < closed) == (bounce == 1.0f));
+		// every level ran its own train, and after the last ramp the marble is gone
+		std::set<int> levels;
+		for (const auto& x : ev) {
+			levels.insert(x.level);
+		}
+		CHECK(levels == std::set<int> { 0, 1, 2 });
+		CHECK(e.onTrackForTest() == 0);
+		CHECK(e.phaseForTest(0) == Engine::Phase::Free);
+	}
+}
+
+TEST_CASE("a bouncing marble moves along its ramp from its first landing") {
 	marble::Settings s = allWet();
-	s.levels = 3;
+	s.levels = 1;
+	s.bounce = 1.0f;
 	Engine e;
 	prepared(e, s);
-	(void)render(e, hitAt(static_cast<size_t>(8.0 * kSampleRate), 1000));
-	REQUIRE(e.hitsForTest() == 1);
-	REQUIRE(e.dropsForTest() == 1);
-	const uint64_t dropAt = e.lastDropAtForTest();
-	CHECK(dropAt >= 1000);
-	CHECK(dropAt < 1010);
-	const std::vector<Engine::Event> ev = eventsOf(e);
-	REQUIRE(!ev.empty());
-
-	// THE ROLLS, measured from the log: the gap between a ramp's last landing and the next ramp's first, less the fall.
-	const auto fallSamples = static_cast<uint64_t>(std::llround(marble::fallSecondsOf(false, s.height, 0, 0.0) * kSampleRate));
-	std::vector<uint64_t> gaps;
-	for (size_t i = 1; i < ev.size(); ++i) {
-		if (ev[i].level != ev[i - 1].level) {
-			gaps.push_back(ev[i].at - ev[i - 1].at - fallSamples);
-		}
-	}
-	REQUIRE(gaps.size() == 2);
-	// a roll is (1 - kLandAt) of a ramp at the ramp's speed, to within the sample the sum of its steps lands on
-	const double rollSamples = marble::rollSecondsOf(s.slope) * kSampleRate;
-	for (uint64_t g : gaps) {
-		CHECK(std::fabs(static_cast<double>(g) - (1.0 - marble::kLandAt) * rollSamples) <= 1.0);
-	}
-
-	const std::vector<Landing> want = trainsOf(s, dropAt, gaps);
-	REQUIRE(ev.size() == want.size());
-	for (size_t i = 0; i < want.size(); ++i) {
-		CAPTURE(i);
-		CHECK(ev[i].cause == Engine::Cause::Landing);
-		CHECK(ev[i].at == want[i].at);
-		CHECK(ev[i].level == want[i].level);
-		CHECK(ev[i].k == want[i].k);
-		CHECK(ev[i].gain == doctest::Approx(want[i].gain).epsilon(1e-12));
-		CHECK(ev[i].rate == 1.0);
-	}
-	// every level ran its own train, and after the last ramp the marble is gone
-	std::set<int> levels;
-	for (const auto& x : ev) {
-		levels.insert(x.level);
-	}
-	CHECK(levels == std::set<int> { 0, 1, 2 });
-	CHECK(e.onTrackForTest() == 0);
-	CHECK(e.phaseForTest(0) == Engine::Phase::Free);
+	(void)render(e, hitAt(static_cast<size_t>(0.1 * kSampleRate), 1000));
+	REQUIRE(e.phaseForTest(0) == Engine::Phase::Falling); // still in the air: it has not moved
+	CHECK(e.alongForTest(0) == marble::kLandAt);
+	(void)render(e, std::vector<float>(static_cast<size_t>(0.2 * kSampleRate), 0.0f));
+	REQUIRE(e.phaseForTest(0) == Engine::Phase::Bouncing);
+	const uint64_t first = eventsOf(e)[0].at;
+	const double since = static_cast<double>(static_cast<uint64_t>(0.3 * kSampleRate) - first);
+	CHECK(e.alongForTest(0) == doctest::Approx(marble::kLandAt + (since - 1.0) / (marble::rollSecondsOf(s.slope) * kSampleRate)).epsilon(1e-6));
 }
 
 TEST_CASE("Bounce sets the train's length: low thuds and stops, high chatters through many landings") {
-	auto landingsAt = [](float bounce) {
+	// A LONG SHALLOW RAMP (Slope 0, 1.9 s) AND A SHORT FALL (0.1 s), so even the longest train is spent before the ramp is
+	auto landingsAt = [](float bounce, float slope = 0.0f) {
 		marble::Settings s = allWet();
 		s.levels = 1;
 		s.bounce = bounce;
+		s.slope = slope;
+		s.height = static_cast<float>(std::log2(0.1));
 		Engine e;
 		prepared(e, s);
 		(void)render(e, hitAt(static_cast<size_t>(4.0 * kSampleRate), 1000));
 		return e.eventsForTest();
 	};
-	const double fall = std::exp2(marble::kHeightLog2Default);
+	const double fall = 0.1;
 	CHECK(landingsAt(0.0f) == static_cast<size_t>(marble::landingsOf(fall, 0.30, 1.0)));
 	CHECK(landingsAt(1.0f) == static_cast<size_t>(marble::landingsOf(fall, 0.85, 1.0)));
 	CHECK(landingsAt(0.0f) <= 3);
 	CHECK(landingsAt(1.0f) >= 15);
+	// AND A STEEP RAMP CUTS THE LONG TRAIN: the marble is off its end (0.19 s) before the train is spent (1.1 s)
+	CHECK(landingsAt(1.0f, 1.0f) < landingsAt(1.0f));
 }
 
 TEST_CASE("a landing replays the very slice the marble caught, at the landing's gain, through the attack and release") {
@@ -325,7 +364,9 @@ TEST_CASE("Width pans a marble where the track has it: a ramp's start is its sid
 	const marble::PanGains g = marble::panGains(marble::panOf(0, marble::kLandAt, 1.0f));
 	double sl = 0.0;
 	double sr = 0.0;
-	for (uint64_t n = ev[0].at; n < ev[1].at; ++n) {
+	// UNTIL THE NEXT TICK, where the pan is still the one taken before the landing: the marble moves from there on
+	const uint64_t tick = (ev[0].at / marble::kTickSamples + 1) * marble::kTickSamples;
+	for (uint64_t n = ev[0].at; n < tick; ++n) {
 		sl += static_cast<double>(r.left[n]) * r.left[n];
 		sr += static_cast<double>(r.right[n]) * r.right[n];
 	}
@@ -336,7 +377,7 @@ TEST_CASE("Width pans a marble where the track has it: a ramp's start is its sid
 	two.levels = 2;
 	Engine f;
 	prepared(f, two);
-	(void)render(f, hitAt(static_cast<size_t>(1.45 * kSampleRate), 1000));
+	(void)render(f, hitAt(static_cast<size_t>(1.0 * kSampleRate), 1000)); // just after its landing on the ramp below
 	CHECK(f.levelForTest(0) == 1);
 	CHECK(f.panForTest(0) == doctest::Approx(marble::panOf(1, f.alongForTest(0), 1.0f)).epsilon(0.02));
 	CHECK(f.panForTest(0) > 0.5);
@@ -580,19 +621,42 @@ TEST_CASE("Rumble 0 replays nothing while rolling; raised, a rolling marble chat
 	const std::vector<Engine::Event> ev = eventsOf(on);
 	const double period = std::clamp(marble::rollSecondsOf(s.slope) / marble::kRumblePerRamp, marble::kMinRumbleSeconds,
 	                                 marble::kMaxRumbleSeconds);
-	int rumbles = 0;
+	const auto periodSamples = static_cast<uint64_t>(std::llround(period * kSampleRate));
 	for (size_t i = 1; i < ev.size(); ++i) {
 		if (ev[i].cause != Engine::Cause::Rumble) {
 			continue;
 		}
-		++rumbles;
-		CHECK(ev[i].at - ev[i - 1].at == static_cast<uint64_t>(std::llround(period * kSampleRate)));
+		CHECK(ev[i].at - ev[i - 1].at == periodSamples);
 		CHECK(ev[i].gain == doctest::Approx(0.6 * marble::kRumbleGain * std::pow(marble::kLevelGain, ev[i].level)));
 	}
-	// a ramp's roll is (1 - kLandAt) of the ramp: that many periods fit in it, on each of the two ramps
-	const int perRamp = static_cast<int>((1.0 - marble::kLandAt) * marble::kRumblePerRamp);
-	CHECK(rumbles >= 2 * perRamp - 2);
-	CHECK(rumbles <= 2 * perRamp + 2);
+	// THE ROLL IS WHAT IS LEFT OF THE RAMP AFTER THE TRAIN: on each ramp, the periods that fit between its last landing and
+	// where it crosses the ramp's end ((1 - kLandAt) of a ramp from its first landing)
+	const double crossing = (1.0 - marble::kLandAt) * marble::rollSecondsOf(s.slope) * kSampleRate;
+	for (int level = 0; level < 2; ++level) {
+		uint64_t first = 0;
+		uint64_t last = 0;
+		int rumbles = 0;
+		bool seen = false;
+		for (const auto& x : ev) {
+			if (x.level != level) {
+				continue;
+			}
+			if (x.cause == Engine::Cause::Landing) {
+				first = seen ? first : x.at;
+				seen = true;
+				last = x.at;
+			}
+			else {
+				++rumbles;
+			}
+		}
+		REQUIRE(seen);
+		const double room = static_cast<double>(first) + crossing - static_cast<double>(last);
+		CAPTURE(level);
+		CHECK(rumbles >= static_cast<int>(room / static_cast<double>(periodSamples)) - 1);
+		CHECK(rumbles <= static_cast<int>(room / static_cast<double>(periodSamples)) + 1);
+		CHECK(rumbles >= 3); // and there was a roll to hear
+	}
 	// and the landings are where they were without it
 	std::vector<uint64_t> a;
 	std::vector<uint64_t> b;
@@ -651,10 +715,12 @@ TEST_CASE("Wobble 0 is exact whatever the seed; raised, the seed picks the wobbl
 }
 
 TEST_CASE("Clack 0 lets marbles pass through each other; raised, a marble landing on one knocks it on with a clack") {
-	// TWO HITS 40 ms APART, a long train: the second lands where the first is still bouncing
+	// TWO HITS 40 ms APART, a long train on a slow ramp: the second lands where the first is still bouncing, half a
+	// marble's width on (40 ms of a 1.9 s ramp is 0.021 of it)
 	marble::Settings s = allWet();
 	s.levels = 1;
 	s.bounce = 1.0f;
+	s.slope = 0.0f;
 	std::vector<float> in = hitAt(static_cast<size_t>(0.5 * kSampleRate), 1000);
 	const std::vector<float> second = hitAt(in.size(), 1000 + 1920);
 	for (size_t i = 0; i < in.size(); ++i) {
@@ -692,6 +758,41 @@ TEST_CASE("Clack 0 lets marbles pass through each other; raised, a marble landin
 	CHECK(landingsOf(on, 0) == 1);
 	CHECK(landingsOf(off, 0) > 2);
 	CHECK(landingsOf(on, 1) == landingsOf(off, 1));
+}
+
+TEST_CASE("marbles meet only when the one behind is the faster, bouncing or not, or when one lands on another") {
+	// A BUSY RUN WITH WOBBLE, so marbles move at different speeds and meet in every combination; every meeting is checked
+	// against the rule, which is the whole of what decides one.
+	int checked = 0;
+	int moving = 0; // meetings where a bouncing marble was moving into, or away from, a rolling one
+	for (const int seed : { 1, 2, 3, 4, 5 }) {
+		marble::Settings s = allWet();
+		s.feed = static_cast<int>(marble::Feed::Clock);
+		s.rate = 3; // 1/32
+		s.levels = 2;
+		s.bounce = 0.8f;
+		s.slope = 0.3f;
+		s.wobble = 1.0f;
+		s.clack = 1.0f;
+		s.seed = seed;
+		Engine e;
+		prepared(e, s);
+		(void)render(e, noise(static_cast<size_t>(1.2 * kSampleRate), 0.3f, 777u + static_cast<uint32_t>(seed)));
+		const uint64_t n = std::min<uint64_t>(e.clacksForTest(), Engine::kMeetingLog);
+		for (uint64_t i = 0; i < n; ++i) {
+			const Engine::Meeting& m = e.meetingForTest(i);
+			CAPTURE(seed);
+			CAPTURE(i);
+			CHECK(std::fabs(m.xB - m.xA) < marble::kMarbleWidth);
+			const bool landedOn = m.bouncingA && m.bouncingB;
+			const bool behindFaster = (m.xB > m.xA && m.shareA > m.shareB) || (m.xA > m.xB && m.shareB > m.shareA);
+			CHECK((landedOn || behindFaster));
+			moving += (m.bouncingA != m.bouncingB) ? 1 : 0;
+			++checked;
+		}
+	}
+	CHECK(checked >= 10);
+	CHECK(moving >= 1); // and the bouncing-meets-rolling road was exercised
 }
 
 TEST_CASE("Mix 0 is the dry signal to the bit, whatever the marbles do") {

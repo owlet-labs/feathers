@@ -80,6 +80,17 @@ public:
 	[[nodiscard]] uint64_t lastDropAtForTest() const noexcept { return lastDropAt_; }
 	[[nodiscard]] uint64_t hitsForTest() const noexcept { return hits_; }
 	[[nodiscard]] uint64_t clacksForTest() const noexcept { return clacks_; }
+	/// ONE MEETING: the two marbles' speeds (shares of the ramp's) and places just before it, and whether each was bouncing.
+	struct Meeting {
+		double shareA = 0.0;
+		double shareB = 0.0;
+		double xA = 0.0;
+		double xB = 0.0;
+		bool bouncingA = false;
+		bool bouncingB = false;
+	};
+	static constexpr size_t kMeetingLog = 64;
+	[[nodiscard]] const Meeting& meetingForTest(size_t i) const noexcept { return meetings_[i % kMeetingLog]; }
 	[[nodiscard]] uint32_t trigFiresForTest() const noexcept { return trigFires_; }
 	[[nodiscard]] Phase phaseForTest(int slot) const noexcept { return slots_[static_cast<size_t>(slot)].phase; }
 	[[nodiscard]] int levelForTest(int slot) const noexcept { return slots_[static_cast<size_t>(slot)].level; }
@@ -187,6 +198,8 @@ private:
 	mod::TrigEdge trigEdge_ {};
 	bool trigPending_ = false;
 	uint32_t trigFires_ = 0;
+
+	std::array<Meeting, kMeetingLog> meetings_ {};
 
 	uint64_t drops_ = 0;
 	uint64_t lastDropAt_ = 0;

@@ -4,8 +4,9 @@
 The player is controlling **a marble run their sound rolls down**. Every hit drops a marble onto the top of a
 track, and the marble is made of that hit: a short slice of the input, caught the moment the marble falls. It
 lands and bounces, and every bounce plays the marble again, each one quicker and quieter than the last, like a
-ball settling. It rolls to the end of the ramp and falls to the ramp below, which runs the other way, and bounces
-again. It rolls across the stereo field as it goes, ramp by ramp, until it settles in the cup at the bottom and
+ball settling, and it moves along the ramp as it bounces, as a ball does. Once the bouncing is spent it rolls on to
+the end of the ramp; if the ramp runs out first, it bounces off the end mid-train. Either way it falls to the ramp
+below, which runs the other way, and bounces again. It rolls across the stereo field as it goes, ramp by ramp, until it settles in the cup at the bottom and
 goes quiet. When two marbles meet on a ramp they clack together and knock each other on.
 
 The picture is the run seen from the side: the ramps zigzag down, and the marbles drawn on them are where the
@@ -56,8 +57,10 @@ engine has them, so what you see rolling is what you hear.
 - **The physics is closed form, the sound sample-accurate.** Height is the fall: the first landing comes that long
   after the drop, and the flight before landing k + 1 is 2 x Height x e^(k + 1), with e the restitution (Bounce,
   0.30 to 0.85) and landing k's gain e^k. The train ends when the next flight would be under 15 ms or the next
-  landing under -60 dB; the marble then rolls the ramp at a speed set by Slope, falls off its end onto the ramp
-  below (the same Height again) and starts a new train there. Each ramp down is quieter, by 0.6 a ramp. Wobble
+  landing under -60 dB. From its first landing the marble moves along the ramp at a speed set by Slope,
+  bouncing or not, so a ramp lasts the same time whatever the train: a train longer than the ramp is cut where
+  the marble crosses its end. It falls off onto the ramp below (the same Height again) and starts a new train
+  there. Each ramp down is quieter, by 0.6 a ramp. Wobble
   scales each flight, landing gain and marble's speed by a seeded factor. Event times are counted in samples, so
   trains stay tight at any block size.
 - **A bounce replays the slice from its start**, crossfading out of the one still sounding over a few

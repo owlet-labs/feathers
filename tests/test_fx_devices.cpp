@@ -360,9 +360,10 @@ int framesFor(const device::Descriptor& desc, int base) {
 		return std::max(base, 96000 + 9600);
 	}
 	// **A MARBLE LANDS A FALL AFTER IT DROPS, AND MOST OF ITS CONTROLS ARE HEARD ONLY ON THE RAMP BELOW.** At 60% up their spans
-	// (`variedRowFor`) the fall is 0.25 s (Height), the train after it 0.85 s (Bounce: e = 0.63, 2 x 0.25 x e / (1 - e)), the roll
-	// 0.5 s (Slope), and the next ramp's fall 0.25 s more before Levels, Width, Slope and Rumble have all been heard: 1.85 s.
-	// 2.2 s at 48 kHz holds it with margin.
+	// (`variedRowFor`) the fall is 0.5 s (Height), the top ramp lasts 0.3 s from the first landing (Slope: a marble moves along it
+	// as it bounces, so a ramp is its roll time whatever the train), and the next ramp's fall is 0.5 s more before Levels, Width,
+	// Slope and Rumble have all been heard there: 1.3 s. 2.2 s at 48 kHz holds it with margin. (The whole run is 2.4 s, so its tail
+	// is over within the silence sweep's base window: measured, the last non-zero silent block is block 0.)
 	if (device::sameTag(desc.traits.tag, fx::marble::kTraits.tag)) {
 		return std::max(base, 105600);
 	}
@@ -487,13 +488,6 @@ int silentBlocksFor(const device::Descriptor& desc, int base) {
 	// for itself (`test_fx_pond.cpp`, "the tail reaches exact silence, and then the pond says it holds none").
 	if (device::sameTag(desc.traits.tag, fx::pond::kTraits.tag)) {
 		return std::max(base, 4200);
-	}
-	// **A MARBLE RUN'S TAIL IS ITS LAST MARBLE REACHING THE CUP**: every ramp's fall, train and roll, then the last replay. MEASURED at
-	// `variedRowFor`'s settings (a 0.5 s fall, Bounce 80%: e = 0.74, three ramps, Wobble 60%): the burst drops one marble and the last
-	// non-zero block is **861**, 9.2 s, and `holdsTail` is false once it has gone. 2200 puts halfway at 1100, a 28% margin. Its own
-	// case bounds the tail for itself (`test_fx_marble.cpp`, "the tail reaches exact silence when the last marble settles").
-	if (device::sameTag(desc.traits.tag, fx::marble::kTraits.tag)) {
-		return std::max(base, 2200);
 	}
 	// **FEATHERVERB ENDS BY THE REFERENCE'S OWN GATE, AT 12 s** (`featherverb_types.h`, `kGateSeconds`): the
 	// engine stops a reverb 12 s after anything was last sent to it, once its level is under e^9. Its Owl

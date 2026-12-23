@@ -638,6 +638,128 @@ TEST_CASE("two instances in one process, and two processes, first-opening files 
 	CHECK(last.openedBefore(a.string())); // and nothing was lost from the list
 }
 
+TEST_CASE("the shared opened list loses no entry when four instances mark files opened at once, many times over") {
+	// FOUR DIRECTORIES ON ONE STATE DIRECTORY (Feathers, the Chain, two hosts), each marking its own files opened as fast as it can: every mark must be on the list a later start reads. The instrument is the count of
+	// marks that are missing; a list rewritten in place by whoever finishes last loses the ones another writer had just put there.
+	const HostingOn on;
+	Dir d;
+	constexpr int kInstances = 4;
+	constexpr int kMarksEach = 80;
+	std::vector<std::unique_ptr<PluginDirectory>> dirs;
+	for (int t = 0; t < kInstances; ++t) {
+		dirs.push_back(std::make_unique<PluginDirectory>(statePaths(d.root), makeInProcessScanner()));
+		dirs.back()->load();
+	}
+	std::vector<std::vector<std::string>> files(kInstances);
+	for (int t = 0; t < kInstances; ++t) {
+		for (int i = 0; i < kMarksEach; ++i) {
+			const fs::path f = d / ("w" + std::to_string(t) + "_" + std::to_string(i) + ".clap");
+			std::ofstream(f) << "x";
+			files[static_cast<size_t>(t)].push_back(f.string());
+		}
+	}
+	std::vector<std::thread> threads;
+	for (int t = 0; t < kInstances; ++t) {
+		threads.emplace_back([&, t] {
+			for (const std::string& f : files[static_cast<size_t>(t)]) {
+				if (dirs[static_cast<size_t>(t)]->beginFirstOpen(f)) {
+					dirs[static_cast<size_t>(t)]->endFirstOpen(f, true);
+				}
+			}
+		});
+	}
+	for (std::thread& t : threads) {
+		t.join();
+	}
+	PluginDirectory later(statePaths(d.root), makeInProcessScanner());
+	later.load();
+	CHECK(later.blocked().empty());
+	int missing = 0;
+	for (const std::vector<std::string>& each : files) {
+		for (const std::string& f : each) {
+			missing += later.openedBefore(f) ? 0 : 1;
+		}
+	}
+	CHECK(missing == 0);
+	CHECK(sentinelCount(d.root) == 0);
+}
+
+TEST_CASE("four host processes first-opening four different files at once, round after round, lose no mark from the list") {
+	const HostingOn on;
+	Dir d;
+	constexpr int kRounds = 20;
+	constexpr int kProcs = 4;
+	std::vector<fs::path> all;
+	for (int r = 0; r < kRounds; ++r) {
+		std::vector<fs::path> round;
+		for (int p = 0; p < kProcs; ++p) {
+			const fs::path f = d / ("r" + std::to_string(r) + "p" + std::to_string(p) + ".clap");
+			fs::copy_file(probe("ok"), f);
+			round.push_back(f);
+			all.push_back(f);
+		}
+		std::vector<std::thread> threads;
+		std::vector<int> codes(kProcs, -1);
+		for (int p = 0; p < kProcs; ++p) {
+			threads.emplace_back([&, p] {
+				const ProcessResult res = openInChild(d.root, round[static_cast<size_t>(p)].string(), true);
+				codes[static_cast<size_t>(p)] = res.started && !res.signalled ? res.exitCode : -2;
+			});
+		}
+		for (std::thread& t : threads) {
+			t.join();
+		}
+		for (const int c : codes) {
+			REQUIRE(c == 0);
+		}
+	}
+	PluginDirectory last(statePaths(d.root), makeInProcessScanner());
+	last.load();
+	CHECK(last.blocked().empty());
+	int missing = 0;
+	for (const fs::path& f : all) {
+		missing += last.openedBefore(f.string()) ? 0 : 1;
+	}
+	CHECK(missing == 0);
+}
+
+TEST_CASE("an old opened list is read as it is, and a later mark for a file replaces its entry") {
+	const HostingOn on;
+	Dir d;
+	const fs::path a = d / "a.clap";
+	const fs::path b = d / "b.clap";
+	fs::copy_file(probe("ok"), a);
+	fs::copy_file(probe("ok"), b);
+	const DirectoryPaths paths = statePaths(d.root);
+	// THE FILE AS EVERY EARLIER BUILD WROTE IT: one "opened" line a file (a's taken from a directory that marked it, so its mtime is the platform's), and one for b with an mtime it never had.
+	std::string aLine;
+	{
+		Dir scratch;
+		PluginDirectory marker(statePaths(scratch.root), makeInProcessScanner());
+		marker.load();
+		REQUIRE(marker.beginFirstOpen(a.string()));
+		marker.endFirstOpen(a.string(), true);
+		std::ifstream in(statePaths(scratch.root).openedFile);
+		std::getline(in, aLine);
+		REQUIRE(aLine.rfind("opened\t", 0) == 0);
+	}
+	{
+		std::ofstream out(paths.openedFile);
+		out << aLine << "\n";
+		out << "opened\t" << b.string() << "\t1\n";
+	}
+	PluginDirectory dir(paths, makeInProcessScanner());
+	dir.load();
+	CHECK(dir.openedBefore(a.string()));
+	CHECK_FALSE(dir.openedBefore(b.string())); // an entry for another mtime is not the file as it is now
+	REQUIRE(dir.beginFirstOpen(b.string()));
+	dir.endFirstOpen(b.string(), true);
+	PluginDirectory again(paths, makeInProcessScanner());
+	again.load();
+	CHECK(again.openedBefore(a.string()));
+	CHECK(again.openedBefore(b.string())); // the later line replaced the stale one
+}
+
 TEST_CASE("a host killed in the middle of a first open is indistinguishable from a crash: the file is blocklisted, says why, and Retry gives it back") {
 	const HostingOn on;
 	Dir d;

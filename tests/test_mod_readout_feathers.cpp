@@ -22,6 +22,7 @@
 #include "fx/fmrack/fm_rack_types.h"
 #include "fx/fmsource/fm_source_types.h"
 #include "mod/arp/pattern_types.h"
+#include "rack/scene_table.h"
 #include "rack/inner_chain.h"
 #include "rack/rack_bridge.h"
 #include "plugin/bridge_device_host.h"
@@ -47,6 +48,10 @@
 
 using namespace feathers;
 namespace pat = mod::arp::pat;
+
+// SCENES' PER-SOUND EDITING IS SWITCHED OFF IN THE PRODUCT (`rack/scene_table.h`); the cases in this file that test the dormant code run with the switch on, and the cases
+// that say what the product does with it off (an ordinary base edit, no offset, a saved member ignored) turn it off for their own length.
+static const feathers::rack::ScenesOnForTest kScenesOnForThisBinary { true };
 
 TEST_CASE("PU in Feathers: a Pattern's Scale in the strip, a macro at on, reads the label the engine plays") {
 	ParamSet params;

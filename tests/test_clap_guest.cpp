@@ -55,6 +55,7 @@
 #if defined(FEATHERS_VST3_PROBE_PATH)
 #include "hosting/vst3_module.h"
 #endif
+#include "rack/scene_table.h"
 #include "rack/inner_chain.h"
 #include "rack/rack_axes.h"
 #include "rack/rack_bridge.h"
@@ -180,6 +181,10 @@ probe::Report reportOf(const clap_plugin* plugin) {
 constexpr double kRate = 48000.0;
 
 } // namespace
+
+// SCENES' PER-SOUND EDITING IS SWITCHED OFF IN THE PRODUCT (`rack/scene_table.h`); the cases in this file that test the dormant code run with the switch on, and the cases
+// that say what the product does with it off (an ordinary base edit, no offset, a saved member ignored) turn it off for their own length.
+static const feathers::rack::ScenesOnForTest kScenesOnForThisBinary { true };
 
 TEST_CASE("the probe loads and scales a buffer by its default gain") {
 	std::string error;

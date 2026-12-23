@@ -45,6 +45,7 @@
 #include "fx/filter/filter_types.h"
 #include "fx/resonate/resonate_lanes.h"
 #include "fx/resonate/resonate_types.h"
+#include "rack/scene_table.h"
 #include "rack/inner_chain.h"
 #include "rack/rack_bridge.h"
 #include "fx/shaper/shaper_types.h"
@@ -572,6 +573,10 @@ void requireNotDefault(const Snapshot& s) {
 }
 
 } // namespace
+
+// SCENES' PER-SOUND EDITING IS SWITCHED OFF IN THE PRODUCT (`rack/scene_table.h`); the cases in this file that test the dormant code run with the switch on, and the cases
+// that say what the product does with it off (an ordinary base edit, no offset, a saved member ignored) turn it off for their own length.
+static const feathers::rack::ScenesOnForTest kScenesOnForThisBinary { true };
 
 TEST_CASE(PLUGIN_NAME "restart (a): stop, deactivate, activate at 44.1k and a new block size, start — the whole patch survives") {
 	Instance inst;

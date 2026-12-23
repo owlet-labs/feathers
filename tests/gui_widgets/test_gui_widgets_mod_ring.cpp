@@ -21,6 +21,7 @@
 
 // THE MOD RING AND WHAT IT DRAWS. Ten cases gathered 2026-09-03 from the modulation panel, the source grid and the shaper plots, so the surface AO and BF will extend has one file: an armed knob writes an AMOUNT, the ring follows the live value, arming lights a card's knobs, the halo greys with the card, a host-modulated macro shows on both ends, every knob is wired to the modulation state, the coordinate boxes' coarse:fine pair, and what a bipolar or unipolar source draws. modRing() returns a STRUCT and these cases read values from it — never a render comparison.
 
+#include "rack/scene_table.h"
 #include "fixtures.h"
 #include "../param_routes.h"
 
@@ -39,6 +40,10 @@ float macroAmount(const ParamBridge& bridge, size_t macro, int destination) {
 bool anyRoute(const ParamBridge& bridge) { return bridge.routeList().count() > 0; }
 
 } // namespace
+
+// SCENES' PER-SOUND EDITING IS SWITCHED OFF IN THE PRODUCT (`rack/scene_table.h`); the cases in this file that test the dormant code run with the switch on, and the cases
+// that say what the product does with it off (an ordinary base edit, no offset, a saved member ignored) turn it off for their own length.
+static const feathers::rack::ScenesOnForTest kScenesOnForThisBinary { true };
 
 TEST_CASE("a drag on an armed knob writes an AMOUNT, and leaves the parameter where it was") {
 	ModFixture f;

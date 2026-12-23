@@ -25,6 +25,7 @@
 // the value BY VALUE, and redoes. A parameter's undo is also asserted to reach the HOST as a gesture — Begin,
 // the value, End — because the DAW and its automation have to see an undo as an edit of the parameter.
 
+#include "rack/scene_table.h"
 #include "fixtures.h"
 
 #include "fx/automod/automod_types.h"
@@ -105,6 +106,10 @@ void undoRedoParam(ModFixture& f, ParamId id, double before, double after) {
 //------------------------------------------------------------------------------------------------//
 // A1 — A HAND ON A FEATHERS PARAMETER                                                              //
 //------------------------------------------------------------------------------------------------//
+
+// SCENES' PER-SOUND EDITING IS SWITCHED OFF IN THE PRODUCT (`rack/scene_table.h`); the cases in this file that test the dormant code run with the switch on, and the cases
+// that say what the product does with it off (an ordinary base edit, no offset, a saved member ignored) turn it off for their own length.
+static const feathers::rack::ScenesOnForTest kScenesOnForThisBinary { true };
 
 TEST_CASE("undo, A1: a value gesture on a Feathers parameter is ONE step, and undo reaches the host as a gesture") {
 	ModFixture f;

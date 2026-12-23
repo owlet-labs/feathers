@@ -176,7 +176,7 @@ public:
 	/// WHAT THE WRITER WOULD DO, asked without writing (the UI's affordances use these): `capable` is a control a flag may be set on (a modulation
 	/// destination the weights reach); `perSound` is a control an offset write is taken for now.
 	[[nodiscard]] bool capable(DeviceInstanceId device, std::string_view key) const {
-		if (!bound()) {
+		if (!scenesOn() || !bound()) {
 			return false;
 		}
 		const size_t control = engine_->sceneControlOf(device, key);

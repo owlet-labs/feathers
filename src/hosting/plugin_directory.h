@@ -213,7 +213,9 @@ private:
 	std::filesystem::path firstOpenOwn_; ///< THIS directory's own first-open sentinel: the configured name plus "<pid>-<n>", so two instances (Feathers and the Chain in one host, or two hosts) never share one
 	std::vector<std::pair<std::string, int64_t>> opened_; ///< under `firstOpenMutex_`
 	bool firstOpenActive_ = false;                         ///< a sentinel is written (under `firstOpenMutex_`)
-	void saveOpened(const std::string& dropPath = {}) const;
+	void appendOpenedLine(const std::string& line) const;       ///< one append of one whole line to the shared list
+	void saveOpened(const std::string& path, int64_t mtime) const; ///< "opened": a file opened without ending the process
+	void saveDropped(const std::string& path) const;               ///< "dropped": a file whose first open ended the process is no longer opened
 	std::string roadNote_; ///< why files are read in this process, when the helper could not be started (under `mutex_`)
 	std::vector<std::pair<std::string, std::unique_ptr<FileScanner>>> otherScanners_; ///< by extension, lowercase
 	[[nodiscard]] FileScanner& scannerFor(const std::string& path);

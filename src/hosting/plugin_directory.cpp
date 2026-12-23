@@ -457,8 +457,14 @@ void PluginDirectory::load() {
 			std::string line;
 			while (std::getline(in, line)) {
 				const std::vector<std::string> f = split(line, '\t');
+				// THE LIST IS APPEND-ONLY, read in the order written: a later "opened" line for a file replaces its earlier one, a "dropped" line removes it. A list an earlier build wrote whole (one
+				// "opened" line a file) reads as it did.
 				if (f.size() >= 3 && f[0] == "opened") {
+					std::erase_if(opened_, [&](const auto& o) { return o.first == f[1]; });
 					opened_.emplace_back(f[1], std::strtoll(f[2].c_str(), nullptr, 10));
+				}
+				else if (f.size() >= 2 && f[0] == "dropped") {
+					std::erase_if(opened_, [&](const auto& o) { return o.first == f[1]; });
 				}
 			}
 		}
@@ -492,7 +498,7 @@ void PluginDirectory::load() {
 				if (f.size() >= 2) {
 					blockLocked(f[0], std::strtoll(f[1].c_str(), nullptr, 10), kFirstOpenReason);
 					std::erase_if(opened_, [&](const auto& o) { return o.first == f[0]; });
-					saveOpened(f[0]);
+					saveDropped(f[0]);
 				}
 			}
 		}
@@ -514,33 +520,26 @@ void PluginDirectory::load() {
 	}
 }
 
-void PluginDirectory::saveOpened(const std::string& dropPath) const {
+// THE SHARED LIST IS APPEND-ONLY: a mark is one line written by one append (O_APPEND on POSIX, the append mode's FILE_APPEND_DATA on Windows), so two writers, in one process or in two, never rewrite
+// each other's lines and a reader never meets a file another writer has just emptied. A rewrite in place (truncate, then the whole list from this one's memory) lost a mark whenever a second
+// writer read the file inside the first one's truncate. The line is built whole and handed over with one write; it stays well inside the atomic bound for any path a file system allows.
+void PluginDirectory::appendOpenedLine(const std::string& line) const {
 	if (paths_.openedFile.empty()) {
 		return;
 	}
-	// THE LIST IS SHARED BY EVERY INSTANCE (Feathers and the Chain in one host, two hosts): what another one added is kept, not overwritten from this one's memory.
-	std::vector<std::pair<std::string, int64_t>> all;
-	{
-		std::ifstream in(paths_.openedFile);
-		std::string line;
-		while (std::getline(in, line)) {
-			const std::vector<std::string> f = split(line, '\t');
-			if (f.size() >= 3 && f[0] == "opened" && f[1] != dropPath && std::none_of(opened_.begin(), opened_.end(), [&](const auto& o) { return o.first == f[1]; })) {
-				all.emplace_back(f[1], std::strtoll(f[2].c_str(), nullptr, 10));
-			}
-		}
-	}
-	for (const auto& o : opened_) {
-		if (o.first != dropPath) {
-			all.push_back(o);
-		}
-	}
 	std::error_code ec;
 	fs::create_directories(paths_.openedFile.parent_path(), ec);
-	std::ofstream out(paths_.openedFile, std::ios::trunc);
-	for (const auto& [path, mtime] : all) {
-		out << "opened\t" << clean(path) << '\t' << mtime << '\n';
-	}
+	std::ofstream out(paths_.openedFile, std::ios::app | std::ios::binary);
+	out << line;
+	out.flush();
+}
+
+void PluginDirectory::saveOpened(const std::string& path, int64_t mtime) const {
+	appendOpenedLine("opened\t" + clean(path) + '\t' + std::to_string(mtime) + '\n');
+}
+
+void PluginDirectory::saveDropped(const std::string& path) const {
+	appendOpenedLine("dropped\t" + clean(path) + '\n');
 }
 
 bool PluginDirectory::openedBefore(const std::string& path) const {
@@ -577,7 +576,7 @@ void PluginDirectory::endFirstOpen(const std::string& path, bool markOpened) {
 	if (markOpened) {
 		std::erase_if(opened_, [&](const auto& o) { return o.first == path; });
 		opened_.emplace_back(path, mtime);
-		saveOpened();
+		saveOpened(path, mtime);
 	}
 }
 

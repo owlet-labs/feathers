@@ -28,12 +28,14 @@
 #include "plugin/ui/fx_card.h"
 #include "plugin/ui/knob.h"
 #include "plugin/ui/marble_view.h"
+#include "plugin/ui/switch_chip.h"
 #include "plugin/ui/trig_pad.h"
 #include "plugin/ui/value_box.h"
 #include "plugin/ui/vertical_fader.h"
 #include "plugin/ui/widget_registry.h"
 #include "plugin/ui/mode_value_cell.h"
 
+#include <array>
 #include <functional>
 #include <span>
 #include <memory>
@@ -42,7 +44,7 @@
 // MARBLE RUN'S CARD — the track is the hero, Bounce a fader beside it (`CONCEPT.md`; layout picked 2026-12-23 from three
 // after `docs/design/device-ui.md`: "track + bounce fader").
 //
-//   (◉) [Hits|Clock|Both|Trig]  [Levels]    the Trig's pad (lit on each fire), what drops a marble, how many ramps
+//   (◉) [Hits][Clock][Notes]  [Levels]      the Trig's pad (lit on each fire), what drops a marble, how many ramps
 //   ┌────────────────────────┐ ┃
 //   │ ◆ ●                    │ ┃B           THE HERO (`MarbleView`): the run from the side, the marbles where the
 //   │ ══════╲                │ ┃O           engine has them; the fall (Height) and the tilt (Slope) are its handles,
@@ -56,7 +58,7 @@
 // offers every control here and those. Clack Material is a kind with a value per kind (Murmuration's Motion), so a
 // `ModeValueCell`: the material's dropdown, and under it the box for that material's own value.
 //
-// WHAT REACHES WHAT, because the reachability guard takes this card's word: Feed — a segmented control; Trig — the pad;
+// WHAT REACHES WHAT, because the reachability guard takes this card's word: Hits, Clock and Notes — a switch chip each; Trig — the pad;
 // Levels — a value box; Height and Slope — gestures on the picture; Bounce — the fader; Clack Material and its eight
 // values — a mode cell;
 // the rest knobs; Enabled — the square in the head, drawn by `FxCard` and answered here.
@@ -110,7 +112,7 @@ private:
 
 	mutable std::vector<std::unique_ptr<DeviceControl>> controls_;
 	std::unique_ptr<TrigPad> trig_;
-	std::unique_ptr<SegmentedControl> feed_;
+	std::array<std::unique_ptr<SwitchChip>, 3> feeds_; ///< Hits, Clock, Notes: what drops a marble, each its own toggle
 	std::unique_ptr<ValueBox> levels_;
 	std::unique_ptr<MarbleView> view_;
 	std::unique_ptr<VerticalFader> bounce_;

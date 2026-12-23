@@ -1301,6 +1301,10 @@ TEST_CASE("EVERY device with a NOTE road: fields and notes may arrive in either 
 	// **A GENERATOR'S NOTE CONTEXT CARRIES THE TICK PHASE ALONE** (`NoteContext::tickPhase`, where its call starts in the control tick,
 	// so a note lands on its own sample): the pitch and the gate it also receives reach nothing, the notes themselves arriving by the note
 	// road. Listed, as the members' are; its tick phase is held in test_drum_device (the rack places a note on its sample at every cut).
+	// MARBLE RUN JOINS IT (2026-12-23) though it makes no notes: a played note drops a marble through its NOTE road
+	// (`fx/note_onsets.h`), and its note context is only where the call starts in the tick, so a note lands on its sample.
+	// Its notes are held by value in test_fx_marble ("Notes drops a marble on every note-on, on its own sample...").
+	const std::vector<std::string> tickOnlyListeners { "Marble Run" };
 	std::vector<std::string> readsTickOnly;
 	for (const device::Descriptor* desc : devices) {
 		if (desc->audio->setNoteContext == nullptr) {
@@ -1308,7 +1312,8 @@ TEST_CASE("EVERY device with a NOTE road: fields and notes may arrive in either 
 		}
 		const std::string who = deviceName(*desc);
 		CAPTURE(who);
-		if (isNoteGenerator(*desc)) {
+		if (isNoteGenerator(*desc)
+		    || std::find(tickOnlyListeners.begin(), tickOnlyListeners.end(), who) != tickOnlyListeners.end()) {
 			readsTickOnly.push_back(who);
 			continue;
 		}
@@ -1506,7 +1511,8 @@ TEST_CASE("EVERY device with a NOTE road: fields and notes may arrive in either 
 	std::sort(throughMembers.begin(), throughMembers.end());
 	CHECK(throughMembers == reachesOnlyThroughMembers);
 	// THE FM RACK IS LISTED WITH THE GENERATORS (an empty one adds nothing to a probe, so the probe sweeps are blind on it); its note does reach its lanes, which test_fm_rack holds.
-	CHECK(readsTickOnly == std::vector<std::string> { "Drum", "FM" });
+	std::sort(readsTickOnly.begin(), readsTickOnly.end());
+	CHECK(readsTickOnly == std::vector<std::string> { "Drum", "FM", "Marble Run" });
 }
 
 TEST_CASE("EVERY device with a MONO road: it is the stereo road's left channel, sample for sample") {

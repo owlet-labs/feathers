@@ -134,6 +134,7 @@ void MarbleRun::reset() noexcept {
 	quietSamples_ = quietLimit_;
 	hp_.reset();
 	mix_.reset();
+	notes_.reset();
 }
 
 void MarbleRun::setTransportClock(const device::TransportClock& clock) noexcept {
@@ -552,7 +553,7 @@ void MarbleRun::latchSpace() noexcept {
 
 void MarbleRun::beginBlock() noexcept {
 	// THE TRIG, ONE COMPARE A BLOCK (the house convention: the row is resolved once a block, so that is where its edge is):
-	// a rise drops a marble on the block's first sample, whatever Feed says and whatever the input is — a trigger asks.
+	// a rise drops a marble on the block's first sample, whatever the feeds are and whatever the input is — a trigger asks.
 	if (trigEdge_.step(target_.trig)) {
 		trigPending_ = true;
 		++trigFires_;
@@ -576,9 +577,10 @@ void MarbleRun::processFrames(float* left, float* right, int frames, bool mono) 
 	const double spb = clock_.haveTempo() ? clock_.secondsPerBeat : kFallbackSecondsPerBeat;
 	const double beatsPerSample = 1.0 / (spb * sampleRate_);
 	const double div = device::kDivisionBeats[static_cast<size_t>(clockRate_)];
-	const Feed feed = static_cast<Feed>(std::clamp(target_.feed, 0, static_cast<int>(Feed::kCount) - 1));
-	const bool hitsFeed = feed == Feed::Hits || feed == Feed::Both;
-	const bool clockFeed = feed == Feed::Clock || feed == Feed::Both;
+	const bool hitsFeed = target_.feedHits;
+	const bool clockFeed = target_.feedClock;
+	const bool notesFeed = target_.feedNotes;
+	notes_.begin();
 	const bool poisson = target_.poisson;
 	dsp::RandomEventSettings poissonSettings {};
 	poissonSettings.timing = dsp::EventTiming::Poisson;
@@ -643,6 +645,10 @@ void MarbleRun::processFrames(float* left, float* right, int frames, bool mono) 
 		beats_ += beatsPerSample;
 		if (trigPending_) {
 			trigPending_ = false;
+			dropNow = true;
+		}
+		// A PLAYED NOTE, on its own sample (`fx/note_onsets.h`); several on one sample are one drop, as a chord is one hit.
+		if (notes_.dueAt(f) > 0 && notesFeed) {
 			dropNow = true;
 		}
 		if (dropNow) {
@@ -875,6 +881,7 @@ void MarbleRun::processFrames(float* left, float* right, int frames, bool mono) 
 		quietSamples_ = sound ? 0 : quietSamples_ + 1;
 		++sampleCount_;
 	}
+	notes_.end(frames);
 	publish();
 }
 
@@ -961,6 +968,7 @@ const device::AudioOps kAudioOps {
 	.setFields = [](void* storage, const float* fields, size_t fieldsPresent) {
 		asMarble(storage)->setFields(fields, fieldsPresent);
 	},
+	.setNoteContext = [](void* storage, const device::NoteContext& note) { asMarble(storage)->engine.setTickPhase(note.tickPhase); },
 	.setTransportClock = [](void* storage, const device::TransportClock& clock) {
 		asMarble(storage)->engine.setTransportClock(clock);
 	},
@@ -973,5 +981,30 @@ const device::AudioOps kAudioOps {
 };
 
 const device::TextOps kTextOps { .format = &formatText };
+
+const device::NoteOps kNoteOps {
+	.stateBytes = sizeof(OpsMarble),
+	.stateAlign = alignof(OpsMarble),
+	.construct = [](void* storage) { new (storage) OpsMarble {}; },
+	.destruct = [](void* storage) { asMarble(storage)->~OpsMarble(); },
+	// THE NOTE TABLE CARRIES NO LONGEST BLOCK: a rack prepares this object once, through the audio table.
+	.prepare = [](void* storage, double sampleRate) { asMarble(storage)->engine.prepare(sampleRate); },
+	.setFields = [](void* storage, const float* fields, size_t fieldsPresent) {
+		asMarble(storage)->setFields(fields, fieldsPresent);
+	},
+	// **A LISTENER, SO A PASS-THROUGH**: every note goes on down the chain as it came, and with Notes on its onsets are
+	// queued for the next process call, where each drops a marble on its sample.
+	.processNotes =
+	    [](void* storage, const device::NoteEvent* in, size_t inCount, device::NoteEvent* out, size_t outCapacity,
+	       size_t* outCount) {
+		    const size_t n = std::min(inCount, outCapacity);
+		    std::copy(in, in + n, out);
+		    *outCount = n;
+		    asMarble(storage)->engine.queueNotes(in, n);
+	    },
+	.listensOnly = true,
+	// NOTES OFF IS NO NOTE DEVICE: the host passes it over, so a run that does not listen costs the note road nothing.
+	.active = [](const void* storage) { return static_cast<const OpsMarble*>(storage)->engine.target().feedNotes; },
+};
 
 } // namespace feathers::fx::marble

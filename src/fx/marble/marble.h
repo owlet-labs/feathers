@@ -24,6 +24,7 @@
 #include "dsp/random_events.h"
 #include "fx/dyn/meter_ramp.h"
 #include "fx/marble/marble_types.h"
+#include "fx/note_onsets.h"
 
 #include <array>
 #include <cstdint>
@@ -46,6 +47,14 @@ public:
 	void processMono(float* mono, int frames) noexcept;
 
 	void setReadingsSink(const device::ReadingsSink& sink) noexcept { sink_ = sink; }
+	/// THE NOTES' ROAD (`fx/note_onsets.h`): the block's events, and where the next call starts in its tick. Queued only
+	/// while Notes is on.
+	void queueNotes(const device::NoteEvent* in, size_t count) noexcept {
+		if (target_.feedNotes) {
+			notes_.queue(in, count);
+		}
+	}
+	void setTickPhase(int phase) noexcept { notes_.setTickPhase(phase); }
 
 	/// SOUND TO COME: a marble on the track or still sounding, a clack ringing, or the HP Wet's ring within kQuietSeconds
 	/// of the last sound out.
@@ -326,6 +335,7 @@ private:
 	uint64_t bumpsTotal_ = 0;
 	int attackSamples_ = 1;
 	int releaseSamples_ = 1;
+	fx::NoteOnsets notes_ {};
 	dsp::RandomEvents poisson_ {}; ///< the clock's drops under Poisson, its own stream from the seed
 	int clackHoldTicks_ = 1;
 

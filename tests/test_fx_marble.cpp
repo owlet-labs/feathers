@@ -447,7 +447,8 @@ TEST_CASE("with Sync on, the fall is Height Beats at the host's tempo, so the fi
 
 TEST_CASE("the clock drops a marble on every grid line of the song while the input sounds, and none on silence") {
 	marble::Settings s = allWet();
-	s.feed = static_cast<int>(marble::Feed::Clock);
+	s.feedHits = false;
+	s.feedClock = true;
 	s.rate = 6; // 1/16: a quarter beat
 	Engine e;
 	prepared(e, s);
@@ -471,7 +472,8 @@ TEST_CASE("the clock drops a marble on every grid line of the song while the inp
 	CHECK(!quiet.holdsTail());
 
 	// BOTH: the clock's drops and the hits'
-	s.feed = static_cast<int>(marble::Feed::Both);
+	s.feedHits = true;
+	s.feedClock = true;
 	Engine both;
 	prepared(both, s);
 	std::vector<float> in = noise(4 * step, 0.01f);
@@ -484,10 +486,11 @@ TEST_CASE("the clock drops a marble on every grid line of the song while the inp
 	CHECK(both.dropsForTest() == 4 + both.hitsForTest());
 }
 
-TEST_CASE("the Trig drops a marble on the block where it rises, whatever Feed says, once per rise") {
-	// FEED ON CLOCK, the input a held tone that no grid line falls on within the run: only the Trig drops anything
+TEST_CASE("the Trig drops a marble on the block where it rises, whatever the feeds are, once per rise") {
+	// THE CLOCK ALONE, the input a held tone that no grid line falls on within the run: only the Trig drops anything
 	marble::Settings s = allWet();
-	s.feed = static_cast<int>(marble::Feed::Clock);
+	s.feedHits = false;
+	s.feedClock = true;
 	s.rate = 24; // 4 bars
 	Engine e;
 	prepared(e, s);
@@ -528,10 +531,11 @@ TEST_CASE("the Trig drops a marble on the block where it rises, whatever Feed sa
 	CHECK(quiet.dropsForTest() == 1);
 	CHECK(quiet.hitsForTest() == 0);
 
-	// FEED ON TRIG: the hits and the clock drop nothing, the Trig drops what it always does
+	// EVERY FEED OFF: the hits, the clock and the notes drop nothing, the Trig drops what it always does
 	marble::Settings only = allWet();
-	only.feed = static_cast<int>(marble::Feed::Trig);
-	only.rate = 0; // 1/64: a line every 31 ms, which Clock or Both would drop on
+	only.feedHits = false;
+	only.feedClock = false;
+	only.rate = 0; // 1/64: a line every 31 ms, which the clock would drop on
 	Engine t;
 	prepared(t, only);
 	std::vector<float> in = noise(static_cast<size_t>(0.5 * kSampleRate), 0.05f);
@@ -548,9 +552,127 @@ TEST_CASE("the Trig drops a marble on the block where it rises, whatever Feed sa
 	CHECK(t.dropsForTest() == 1);
 }
 
+namespace {
+feathers::device::NoteEvent noteOn(uint32_t at, double velocity = 0.8) {
+	feathers::device::NoteEvent e {};
+	e.kind = feathers::device::NoteEvent::Kind::On;
+	e.timeSamples = at;
+	e.velocity = velocity;
+	return e;
+}
+} // namespace
+
+TEST_CASE("Notes drops a marble on every note-on, on its own sample; with Notes off a note drops nothing") {
+	using NoteEvent = feathers::device::NoteEvent;
+	marble::Settings s = allWet();
+	s.feedHits = false;
+	s.feedNotes = true;
+	const auto block = [](Engine& e, int frames = 256) {
+		std::vector<float> l(static_cast<size_t>(frames), 0.0f);
+		std::vector<float> r = l;
+		e.processStereo(l.data(), r.data(), frames);
+	};
+	// A HOST THAT SAYS NOTHING OF ITS TICK: a note's time is from the start of the call
+	{
+		Engine e;
+		prepared(e, s);
+		const NoteEvent one = noteOn(100);
+		e.queueNotes(&one, 1);
+		block(e);
+		CHECK(e.dropsForTest() == 1);
+		CHECK(e.lastDropAtForTest() == 100);
+		// AN OFF AND A ZERO-VELOCITY ON DROP NOTHING; TWO ONS ON ONE SAMPLE ARE ONE DROP (a chord is one hit)
+		NoteEvent off = noteOn(20);
+		off.kind = NoteEvent::Kind::Off;
+		const NoteEvent events[] = { off, noteOn(40, 0.0), noteOn(60), noteOn(60), noteOn(200) };
+		e.queueNotes(events, std::size(events));
+		block(e);
+		CHECK(e.dropsForTest() == 3);
+		CHECK(e.lastDropAtForTest() == 256 + 200);
+		// ONE PAST THE CALL's END waits for the next, rebased onto its start
+		const NoteEvent late = noteOn(300);
+		e.queueNotes(&late, 1);
+		block(e);
+		CHECK(e.dropsForTest() == 3);
+		block(e);
+		CHECK(e.dropsForTest() == 4);
+		CHECK(e.lastDropAtForTest() == 3 * 256 + (300 - 256));
+	}
+	// A HOST THAT CUTS ON ITS TICK: the note lands at its time less where the call starts in the tick; one before the call's
+	// start was meant for a call that never ran, and is dropped, not fired late
+	{
+		Engine e;
+		prepared(e, s);
+		const NoteEvent events[] = { noteOn(10), noteOn(40) };
+		e.queueNotes(events, std::size(events));
+		e.setTickPhase(32);
+		block(e, 32);
+		CHECK(e.dropsForTest() == 1);
+		CHECK(e.lastDropAtForTest() == 40 - 32);
+	}
+	// NOTES OFF: the note is not even queued
+	{
+		marble::Settings o = s;
+		o.feedNotes = false;
+		Engine e;
+		prepared(e, o);
+		const NoteEvent one = noteOn(10);
+		e.queueNotes(&one, 1);
+		o.feedNotes = true; // and turning Notes on after does not bring it back
+		e.setTarget(o);
+		block(e);
+		CHECK(e.dropsForTest() == 0);
+	}
+}
+
+TEST_CASE("the device's note road: a listener that passes every note on, active only while Notes is on") {
+	using NoteEvent = feathers::device::NoteEvent;
+	const feathers::device::NoteOps& ops = marble::kNoteOps;
+	REQUIRE(marble::kDescriptor.notes == &ops);
+	CHECK(ops.listensOnly);
+	alignas(std::max_align_t) static unsigned char storage[1 << 20];
+	REQUIRE(ops.stateBytes <= sizeof(storage));
+	ops.construct(storage);
+	marble::State st {};
+	st.settings = allWet();
+	st.settings.feedHits = false;
+	const auto apply = [&] {
+		const marble::Row row = marble::rowOf(st);
+		ops.setFields(storage, row.data(), row.size());
+	};
+	apply();
+	ops.prepare(storage, kSampleRate);
+	CHECK_FALSE(ops.active(storage));
+	st.settings.feedNotes = true;
+	apply();
+	CHECK(ops.active(storage));
+	// EVERY EVENT LEAVES AS IT CAME
+	NoteEvent off = noteOn(5);
+	off.kind = NoteEvent::Kind::Off;
+	off.key = 61;
+	const NoteEvent in[] = { noteOn(64), off };
+	NoteEvent out[4] {};
+	size_t count = 0;
+	ops.processNotes(storage, in, std::size(in), out, std::size(out), &count);
+	REQUIRE(count == 2);
+	CHECK(out[0].kind == NoteEvent::Kind::On);
+	CHECK(out[0].timeSamples == 64);
+	CHECK(out[1].kind == NoteEvent::Kind::Off);
+	CHECK(out[1].key == 61);
+	// AND THE ON DROPS A MARBLE IN THE AUDIO CALL
+	std::vector<float> l(256, 0.0f);
+	std::vector<float> r = l;
+	marble::kAudioOps.processStereo(storage, l.data(), r.data(), 256);
+	auto* engine = reinterpret_cast<Engine*>(storage); // the engine is the ops state's first member
+	CHECK(engine->dropsForTest() == 1);
+	CHECK(engine->lastDropAtForTest() == 64);
+	ops.destruct(storage);
+}
+
 TEST_CASE("the track holds sixteen marbles: a drop with it full takes the oldest's place") {
 	marble::Settings s = allWet();
-	s.feed = static_cast<int>(marble::Feed::Clock);
+	s.feedHits = false;
+	s.feedClock = true;
 	s.rate = 0; // 1/64
 	s.levels = 6;
 	s.slope = 0.0f;
@@ -578,7 +700,8 @@ TEST_CASE("the level is normalised to the marbles sounding: a pile-up is as loud
 	// the input at the same delay, so the pile-up is IN PHASE (+17 dB unnormalised, +8.5 under 1/sqrt(n)); with Wobble the
 	// delays differ and it is not (+8.5 dB unnormalised).
 	marble::Settings s = allWet();
-	s.feed = static_cast<int>(marble::Feed::Clock);
+	s.feedHits = false;
+	s.feedClock = true;
 	s.levels = 1;
 	s.size = static_cast<float>(marble::kSizeLog2Max);
 	s.height = static_cast<float>(marble::kHeightLog2Min);
@@ -677,7 +800,8 @@ TEST_CASE("Rumble 0 replays nothing while rolling; raised, a rolling marble chat
 
 TEST_CASE("Wobble 0 is exact whatever the seed; raised, the seed picks the wobble, and it stays within its reach") {
 	marble::Settings s = allWet();
-	s.feed = static_cast<int>(marble::Feed::Both);
+	s.feedHits = true;
+	s.feedClock = true;
 	s.bounce = 0.9f;
 	const std::vector<float> in = noise(static_cast<size_t>(1.5 * kSampleRate), 0.2f);
 	auto run = [&](float wobble, int seed) {
@@ -771,7 +895,8 @@ TEST_CASE("marbles meet only when the one behind is the faster, bouncing or not,
 	int moving = 0; // meetings where a bouncing marble was moving into, or away from, a rolling one
 	for (const int seed : { 1, 2, 3, 4, 5 }) {
 		marble::Settings s = allWet();
-		s.feed = static_cast<int>(marble::Feed::Clock);
+		s.feedHits = false;
+		s.feedClock = true;
 		s.rate = 3; // 1/32
 		s.levels = 2;
 		s.bounce = 0.8f;
@@ -1116,7 +1241,8 @@ TEST_CASE("Clack Var 0 gives every marble the same tick whatever the seed; raise
 TEST_CASE("Bounce Var 0 gives every marble the knob's springiness; raised, each its own, within its reach") {
 	const auto springs = [](float var, int seed) {
 		marble::Settings s = allWet();
-		s.feed = static_cast<int>(marble::Feed::Clock);
+		s.feedHits = false;
+		s.feedClock = true;
 		s.rate = 6; // 1/16
 		s.levels = 6;
 		s.slope = 0.0f;
@@ -1159,7 +1285,8 @@ TEST_CASE("Bounce Var 0 gives every marble the knob's springiness; raised, each 
 TEST_CASE("Poisson drops the clock's marbles at random, Rate apart on average, off the grid; off, every drop is on it") {
 	const auto dropTimes = [](bool poisson, int seed) {
 		marble::Settings s = allWet();
-		s.feed = static_cast<int>(marble::Feed::Clock);
+		s.feedHits = false;
+		s.feedClock = true;
 		s.rate = 6; // 1/16: 6000 samples at the fallback tempo
 		s.levels = 1;
 		s.slope = 1.0f;
@@ -1303,7 +1430,8 @@ TEST_CASE("the obstacles' and the space's laws, restated: none of anything at Am
 
 TEST_CASE("every obstacle and space at Amount 0 renders the device without them, to the bit, whatever the kind and value") {
 	marble::Settings base = allWet();
-	base.feed = static_cast<int>(marble::Feed::Both);
+	base.feedHits = true;
+	base.feedClock = true;
 	base.width = 1.0f;
 	base.rumble = 0.5f;
 	base.clack = 1.0f;
@@ -1762,7 +1890,8 @@ TEST_CASE("Mix 0 is the dry signal to the bit, whatever the marbles do") {
 	s.mix = 0.0f;
 	s.hpWet = 8.0f; // the crossover in the road too: at Mix 0 its split of the dry must not be what comes out
 	s.subThru = true;
-	s.feed = static_cast<int>(marble::Feed::Both);
+	s.feedHits = true;
+	s.feedClock = true;
 	s.rumble = 1.0f;
 	s.clack = 1.0f;
 	s.wobble = 1.0f;
@@ -1776,7 +1905,8 @@ TEST_CASE("Mix 0 is the dry signal to the bit, whatever the marbles do") {
 
 TEST_CASE("the render is the same in any partition of the blocks, everything on") {
 	marble::Settings s = allWet();
-	s.feed = static_cast<int>(marble::Feed::Both);
+	s.feedHits = true;
+	s.feedClock = true;
 	s.width = 1.0f;
 	s.rumble = 0.7f;
 	s.clack = 1.0f;
@@ -1845,7 +1975,8 @@ TEST_CASE("the tail reaches exact silence when the last marble settles, and then
 
 TEST_CASE("a NaN or Inf input sample is silence to the run: what comes after is finite and the tail still ends") {
 	marble::Settings s = allWet();
-	s.feed = static_cast<int>(marble::Feed::Both);
+	s.feedHits = true;
+	s.feedClock = true;
 	s.hpWet = 8.0f;
 	s.subThru = true;
 	s.levels = 1;
@@ -1867,7 +1998,8 @@ TEST_CASE("a NaN or Inf input sample is silence to the run: what comes after is 
 
 TEST_CASE("reset forgets the marbles and the clock, as if just switched on") {
 	marble::Settings s = allWet();
-	s.feed = static_cast<int>(marble::Feed::Both);
+	s.feedHits = true;
+	s.feedClock = true;
 	Engine e;
 	prepared(e, s);
 	(void)render(e, noise(24000, 0.3f));
@@ -1893,7 +2025,8 @@ TEST_CASE("reset forgets the marbles and the clock, as if just switched on") {
 TEST_CASE("the mono road renders the stereo road's mid") {
 	marble::Settings s = allWet();
 	s.width = 1.0f;
-	s.feed = static_cast<int>(marble::Feed::Both);
+	s.feedHits = true;
+	s.feedClock = true;
 	const std::vector<float> in = noise(24000, 0.3f);
 	Engine st;
 	prepared(st, s);

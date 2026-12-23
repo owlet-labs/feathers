@@ -51,7 +51,9 @@ Row rowOf(const State& state) {
 	const Settings& s = state.settings;
 	const auto put = [&](Param p, float v) { row[static_cast<size_t>(p)] = v; };
 	put(Param::Enabled, s.enabled ? 1.0f : 0.0f);
-	put(Param::Feed, static_cast<float>(s.feed));
+	put(Param::FeedHits, s.feedHits ? 1.0f : 0.0f);
+	put(Param::FeedClock, s.feedClock ? 1.0f : 0.0f);
+	put(Param::FeedNotes, s.feedNotes ? 1.0f : 0.0f);
 	put(Param::Trig, s.trig);
 	put(Param::Rate, static_cast<float>(s.rate));
 	put(Param::Poisson, s.poisson ? 1.0f : 0.0f);
@@ -103,7 +105,9 @@ State stateOf(const Row& row, size_t fieldsPresent) {
 	const auto readInt = [&](Param p) { return static_cast<int>(std::lround(read(p))); };
 	Settings& s = out.settings;
 	s.enabled = read(Param::Enabled) >= 0.5f;
-	s.feed = std::clamp(readInt(Param::Feed), 0, static_cast<int>(Feed::kCount) - 1);
+	s.feedHits = read(Param::FeedHits) >= 0.5f;
+	s.feedClock = read(Param::FeedClock) >= 0.5f;
+	s.feedNotes = read(Param::FeedNotes) >= 0.5f;
 	s.trig = read(Param::Trig);
 	s.rate = std::clamp(readInt(Param::Rate), 0, static_cast<int>(device::kDivisionCount) - 1);
 	s.poisson = read(Param::Poisson) >= 0.5f;

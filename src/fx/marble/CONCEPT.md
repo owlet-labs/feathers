@@ -12,10 +12,11 @@ goes quiet. When two marbles meet on a ramp they clack together and knock each o
 The picture is the run seen from the side: the ramps zigzag down, and the marbles drawn on them are where the
 engine has them, so what you see rolling is what you hear.
 
-- **The drop** (how a marble is made and how hard it lands): Feed (what drops a marble: Hits, every onset in the
-  input; Clock, one every step of a synced rate, or with Poisson on at random, the step their average gap; Both;
-  or Trig, the Trig alone), Trig (the house trigger: a rise
-  drops a marble under every Feed, from a route such as a sequencer's or a press on the pad), Size (how long a slice each marble carries, from a
+- **The drop** (how a marble is made and how hard it lands): the feeds, three toggles that run together in any
+  mix (Hits, every onset in the input; Clock, one every step of a synced rate, or with Poisson on at random, the
+  step their average gap; Notes, every note played into the lane, on its own sample), Trig (the house trigger: a
+  rise always drops a marble, whatever the feeds, from a route such as a sequencer's or a press on the pad — so
+  with every feed off it is the Trig's drops alone), Size (how long a slice each marble carries, from a
   click to a phrase fragment), and Height (how far the marble falls onto the first ramp, which sets how long its
   first bounce is; with Sync on, in beats). Height is a handle on the picture, the drop point at the top.
 - **The bounce** (what each landing sounds like): Bounce (how springy the marbles are: low and a marble thuds
@@ -59,10 +60,11 @@ engine has them, so what you see rolling is what you hear.
 6. Raise **Rumble** so marbles rattle along the ramps between drops, and **Clack** so a busy part builds a pile-up
    of ticks. Pick what they are made of with **Clack Material** and turn its value, and raise **Clack Var** and
    **Bounce Var** so no two marbles sound or bounce alike.
-7. For pads and drones, set **Feed** to Clock, so marbles drop on the grid rather than on hits, and take a longer
-   **Size**.
-   Turn on **Poisson** for a scattered rain of marbles instead of a grid. Or route a sequencer or a modulator's
-   trigger into **Trig** and set Feed to Trig, so marbles drop where the pattern says.
+7. For pads and drones, turn **Clock** on and **Hits** off, so marbles drop on the grid rather than on hits, and take
+   a longer **Size**.
+   Turn on **Poisson** for a scattered rain of marbles instead of a grid. Or put a pattern before it in the lane and
+   turn on **Notes**, so every step drops a marble on its sample; or route a sequencer or a modulator's trigger into
+   **Trig** with every feed off, so marbles drop only where the pattern says.
 8. On a drum bus, raise **HP Wet** to keep the bouncing out of the kick, and turn on **Sub Thru**.
 
 ## Design notes (engine)

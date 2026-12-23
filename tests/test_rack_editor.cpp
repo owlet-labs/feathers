@@ -8634,9 +8634,9 @@ TEST_CASE("Pond's window: the picture is on the modulation state's watchers and 
 // track's handles from their values to the picture and back.                                                         //
 //--------------------------------------------------------------------------------------------------//
 
-TEST_CASE("Marble Run's card: inside itself, nothing overlapping, under every Feed, Sync off or on, folded or open") {
+TEST_CASE("Marble Run's card: inside itself, nothing overlapping, under every set of feeds, Sync off or on, folded or open") {
 	namespace mbl = fx::marble;
-	for (const int feed : { 0, 1, 2, 3 }) {
+	for (const int feed : { 0, 1, 2, 3, 4, 5, 6, 7 }) { // Hits, Clock and Notes, bit by bit
 		for (const bool sync : { false, true }) {
 			for (const bool fold : { false, true }) {
 				CAPTURE(feed);
@@ -8645,7 +8645,9 @@ TEST_CASE("Marble Run's card: inside itself, nothing overlapping, under every Fe
 				Fixture f;
 				const DeviceInstanceId id = f.add(mbl::kTraits.tag);
 				REQUIRE(id != kNoInstance);
-				f.bridge.setField(id, static_cast<size_t>(mbl::Param::Feed), static_cast<float>(feed));
+				f.bridge.setField(id, static_cast<size_t>(mbl::Param::FeedHits), (feed & 1) != 0 ? 1.0f : 0.0f);
+				f.bridge.setField(id, static_cast<size_t>(mbl::Param::FeedClock), (feed & 2) != 0 ? 1.0f : 0.0f);
+				f.bridge.setField(id, static_cast<size_t>(mbl::Param::FeedNotes), (feed & 4) != 0 ? 1.0f : 0.0f);
 				f.bridge.setField(id, static_cast<size_t>(mbl::Param::Sync), sync ? 1.0f : 0.0f);
 				f.bridge.drain();
 				f.editor.syncCards();
@@ -8674,7 +8676,7 @@ TEST_CASE("Marble Run's card: inside itself, nothing overlapping, under every Fe
 				const visage::Frame* bounce = card->widgetForTest(mbl::Param::Bounce);
 				CHECK(bounce->height() == doctest::Approx(view->height()));
 				CHECK(bounce->x() >= view->x() + view->width());
-				for (const mbl::Param p : { mbl::Param::Feed, mbl::Param::Trig, mbl::Param::Levels, mbl::Param::Spin,
+				for (const mbl::Param p : { mbl::Param::FeedHits, mbl::Param::FeedClock, mbl::Param::FeedNotes, mbl::Param::Trig, mbl::Param::Levels, mbl::Param::Spin,
 				                            mbl::Param::Wobble, mbl::Param::BounceVar, mbl::Param::Rumble, mbl::Param::Clack,
 				                            mbl::Param::ClackMaterial, mbl::Param::ClackVar, mbl::Param::Mix }) {
 					CAPTURE(static_cast<int>(p));
@@ -8689,16 +8691,18 @@ TEST_CASE("Marble Run's card: inside itself, nothing overlapping, under every Fe
 	}
 }
 
-TEST_CASE("Marble Run's window: every control, inside it, nothing overlapping, Rate by Feed and Height by Sync") {
+TEST_CASE("Marble Run's window: every control, inside it, nothing overlapping, Rate by Clock and Height by Sync") {
 	namespace mbl = fx::marble;
-	for (const int feed : { 0, 1, 2, 3 }) {
+	for (const int feed : { 0, 1, 2, 3, 4, 5, 6, 7 }) { // Hits, Clock and Notes, bit by bit
 		for (const bool sync : { false, true }) {
 			CAPTURE(feed);
 			CAPTURE(sync);
 			Fixture f;
 			const DeviceInstanceId id = f.add(mbl::kTraits.tag);
 			REQUIRE(id != kNoInstance);
-			f.bridge.setField(id, static_cast<size_t>(mbl::Param::Feed), static_cast<float>(feed));
+			f.bridge.setField(id, static_cast<size_t>(mbl::Param::FeedHits), (feed & 1) != 0 ? 1.0f : 0.0f);
+			f.bridge.setField(id, static_cast<size_t>(mbl::Param::FeedClock), (feed & 2) != 0 ? 1.0f : 0.0f);
+			f.bridge.setField(id, static_cast<size_t>(mbl::Param::FeedNotes), (feed & 4) != 0 ? 1.0f : 0.0f);
 			f.bridge.setField(id, static_cast<size_t>(mbl::Param::Sync), sync ? 1.0f : 0.0f);
 			f.bridge.drain();
 			ui::WidgetRegistry registry;
@@ -8717,7 +8721,7 @@ TEST_CASE("Marble Run's window: every control, inside it, nothing overlapping, R
 				REQUIRE(w != nullptr);
 				bool shown = true;
 				if (param == mbl::Param::Rate || param == mbl::Param::Poisson) {
-					shown = feed == 1 || feed == 2; // Clock, Both
+					shown = (feed & 2) != 0; // while the clock drops
 				}
 				else if (param == mbl::Param::Height) {
 					shown = !sync;

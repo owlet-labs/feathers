@@ -80,12 +80,14 @@ std::string marblePercent(double value) {
 	return text;
 }
 
-MarbleCard::MarbleCard(backplane::DeviceHost& host, WidgetRegistry& registry, DeviceInstanceId id, Notifier* notifier)
+MarbleCard::MarbleCard(backplane::DeviceHost& host, WidgetRegistry& /*registry*/, DeviceInstanceId id, Notifier* notifier)
     : host_(host), device_(id), notifier_(notifier) {
 	controls_.resize(static_cast<size_t>(mbl::Param::kCount));
 	trig_ = std::make_unique<TrigPad>(control(mbl::Param::Trig),
 	                                  [&host, id](uint32_t& fires) { return marbleTrigFires(host, id, fires); });
-	feed_ = std::make_unique<SegmentedControl>(control(mbl::Param::Feed), registry, mbl::kFeedNames, notifier_);
+	feeds_ = { std::make_unique<SwitchChip>(control(mbl::Param::FeedHits), "Hits"),
+		       std::make_unique<SwitchChip>(control(mbl::Param::FeedClock), "Clock"),
+		       std::make_unique<SwitchChip>(control(mbl::Param::FeedNotes), "Notes") };
 	levels_ = std::make_unique<ValueBox>(control(mbl::Param::Levels), "Levels");
 	view_ = std::make_unique<MarbleView>(host_, device_, control(mbl::Param::Height), control(mbl::Param::Slope));
 	bounce_ = std::make_unique<VerticalFader>(control(mbl::Param::Bounce), "Bounce");
@@ -110,7 +112,8 @@ MarbleCard::MarbleCard(backplane::DeviceHost& host, WidgetRegistry& registry, De
 	clackVar_ = knob(mbl::Param::ClackVar, "C. Var");
 	mix_ = knob(mbl::Param::Mix, "Mix");
 	for (visage::Frame* f : std::initializer_list<visage::Frame*> {
-	         trig_.get(), feed_.get(), levels_.get(), view_.get(), bounce_.get(), spin_.get(), wobble_.get(), bounceVar_.get(),
+	         trig_.get(), feeds_[0].get(), feeds_[1].get(), feeds_[2].get(), levels_.get(), view_.get(), bounce_.get(),
+	         spin_.get(), wobble_.get(), bounceVar_.get(),
 	         rumble_.get(), clack_.get(), clackMaterial_.get(), clackVar_.get(), mix_.get() }) {
 		addChild(f);
 	}
@@ -176,13 +179,18 @@ void MarbleCard::layOut() {
 	const float left = bodyLeft() + kPad;
 	const float width = std::max(0.0f, bodyWidth() - 2.0f * kPad);
 
-	// ROW 1 — the Trig's pad at the run's top-left corner, where the marbles drop; Feed; Levels at the row's end.
+	// ROW 1 — the Trig's pad at the run's top-left corner, where the marbles drop; the three feeds; Levels at the row's end.
 	// `setBounds` unconditionally (CLAUDE.md's DPI rule).
 	float y = kSlotHeadHeight + 4.0f;
 	trig_->setBounds(left + 0.5f * (kPadCell - TrigPad::kDiameter), y + 0.5f * (ValueBox::kHeight - TrigPad::kDiameter),
 	                 TrigPad::kDiameter, TrigPad::kDiameter);
 	const float feedWidth = std::max(0.0f, width - kPadCell - kLevelsWidth - kRowGap);
-	feed_->setBounds(left + kPadCell, y + 0.5f * (ValueBox::kHeight - kSegmentHeight), feedWidth, kSegmentHeight);
+	const float chipGap = 4.0f;
+	const float chipWidth = std::max(0.0f, (feedWidth - 2.0f * chipGap) / 3.0f);
+	for (size_t i = 0; i < feeds_.size(); ++i) {
+		feeds_[i]->setBounds(left + kPadCell + static_cast<float>(i) * (chipWidth + chipGap),
+		                     y + 0.5f * (ValueBox::kHeight - SwitchChip::kHeight), chipWidth, SwitchChip::kHeight);
+	}
 	levels_->setBounds(left + width - kLevelsWidth, y, kLevelsWidth, ValueBox::kHeight);
 	y += ValueBox::kHeight + kRowGap;
 
@@ -202,7 +210,7 @@ void MarbleCard::layOut() {
 			rows[r][i]->setVisible(open);
 		}
 	}
-	for (visage::Frame* f : std::initializer_list<visage::Frame*> { trig_.get(), feed_.get(), levels_.get(), view_.get(),
+	for (visage::Frame* f : std::initializer_list<visage::Frame*> { trig_.get(), feeds_[0].get(), feeds_[1].get(), feeds_[2].get(), levels_.get(), view_.get(),
 	                                                                bounce_.get() }) {
 		f->setVisible(open);
 	}
@@ -232,7 +240,9 @@ void MarbleCard::drawContent(visage::Canvas&) {}
 
 visage::Frame* MarbleCard::widgetForTest(mbl::Param p) const {
 	switch (p) {
-	case mbl::Param::Feed: return feed_.get();
+	case mbl::Param::FeedHits: return feeds_[0].get();
+	case mbl::Param::FeedClock: return feeds_[1].get();
+	case mbl::Param::FeedNotes: return feeds_[2].get();
 	case mbl::Param::Trig: return trig_.get();
 	case mbl::Param::Levels: return levels_.get();
 	case mbl::Param::Height:

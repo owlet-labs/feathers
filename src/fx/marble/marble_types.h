@@ -59,8 +59,10 @@ namespace feathers::fx::marble {
 
 enum class Param : int {
 	Enabled,
-	Feed,        ///< what drops a marble: Hits, Clock, Both, or the Trig alone (`Feed`)
-	Trig,        ///< the house Trig (`mod/trig.h`): a rise drops a marble, whatever Feed says
+	FeedHits,    ///< Off/On: a hit in the input drops a marble (the onset detector)
+	FeedClock,   ///< Off/On: the clock drops one every Rate, while the input sounds
+	FeedNotes,   ///< Off/On: a played note drops one, on its own sample (`fx/note_onsets.h`)
+	Trig,        ///< the house Trig (`mod/trig.h`): a rise drops a marble, whatever the feeds are
 	Rate,        ///< the clock's step, a musical division (Clock and Both only)
 	Poisson,     ///< Off/On: the clock's drops fall at random, Rate's step their average gap (Clock and Both only)
 	Size,        ///< log2(seconds): how long a slice each marble carries
@@ -112,12 +114,10 @@ inline constexpr const char* kOffOnNames[] = { "Off", "On" };
 /// EIGHT CLACK MATERIALS AND TWIST (`ClackKind`), each with its own value control from Param::ClackGlass on.
 inline constexpr size_t kClackKindCount = 9;
 
-/// THE TRIG DROPS A MARBLE UNDER EVERY FEED (Sample & Hold's rule for its clock), so the pad drops one by hand on any of
-/// them; `Trig` as the Feed means the Trig and nothing else — a sequencer's or a modulator's drops alone.
-enum class Feed : int { Hits, Clock, Both, Trig, kCount };
-inline constexpr const char* kFeedNames[] = { "Hits", "Clock", "Both", "Trig" };
-inline constexpr int16_t kFeedControl = static_cast<int16_t>(Param::Feed);
-inline constexpr uint32_t kClockFeeds = (1u << static_cast<unsigned>(Feed::Clock)) | (1u << static_cast<unsigned>(Feed::Both));
+/// WHAT DROPS A MARBLE: three feeds, each its own toggle, so any of them can run together — and the Trig, always (Sample &
+/// Hold's rule for its clock), so with every feed off it is the Trig's drops alone: a sequencer's or a modulator's.
+inline constexpr int16_t kFeedClockControl = static_cast<int16_t>(Param::FeedClock);
+inline constexpr uint32_t kFeedOn = 1u << 1;
 inline constexpr int16_t kSyncControl = static_cast<int16_t>(Param::Sync);
 inline constexpr uint32_t kSyncOff = 1u << 0;
 inline constexpr uint32_t kSyncOn = 1u << 1;
@@ -868,6 +868,7 @@ inline constexpr const char* kTags[] = { "delay", "stutter", "stereo", "fx" };
 inline constexpr device::RetiredKey kRetiredKeys[] = {
 	{ "marble_clack_zone", "2026-12-23",
 	  "a zoned coordinate whose value rolled into the next material; became Clack Material and a value per material" },
+	{ "marble_feed", "2026-12-23", "one Choice of Hits, Clock, Both or Trig; became three toggles, Hits, Clock and Notes" },
 	{ "marble_space_doppler", "2026-12-23", "Doppler's value, the listening point; the space became Binaural, a head's width and shadow" },
 	{ "marble_space_kind", "2026-12-23", "the space's choice when one was Doppler; Doppler became Binaural, so the choice took a new key" },
 };
@@ -892,26 +893,34 @@ inline constexpr fx::ParamDesc kParamDescs[] = {
 	 .min = 0.0, .max = 1.0, .def = 1.0, .stepped = true, .unit = fx::ParamUnit::Choice, .names = kOffOnNames,
 	 .modulatable = true, .offsetsMayLeaveRange = false,
 	 .tooltip = "Bypass — off removes Marble Run from the chain"},
-	{.key = "marble_feed", .name = "Marble Run Feed",
-	 .min = 0.0, .max = static_cast<double>(static_cast<int>(Feed::kCount) - 1), .def = 0.0, .stepped = true,
-	 .unit = fx::ParamUnit::Choice, .names = kFeedNames,
+	{.key = "marble_feed_hits", .name = "Marble Run Hits",
+	 .min = 0.0, .max = 1.0, .def = 1.0, .stepped = true, .unit = fx::ParamUnit::Choice, .names = kOffOnNames,
 	 .modulatable = false, .offsetsMayLeaveRange = false,
-	 .tooltip = "What drops a marble: Hits drops one on every hit you play, Clock one every Rate, Both does both, Trig only "
-	            "the Trig. The Trig drops one under every Feed",
-	 .shortName = "Feed"},
+	 .tooltip = "Drop a marble on every hit in the sound coming in. With every feed off, only the Trig drops them",
+	 .shortName = "Hits"},
+	{.key = "marble_feed_clock", .name = "Marble Run Clock",
+	 .min = 0.0, .max = 1.0, .def = 0.0, .stepped = true, .unit = fx::ParamUnit::Choice, .names = kOffOnNames,
+	 .modulatable = false, .offsetsMayLeaveRange = false,
+	 .tooltip = "Drop a marble every Rate, on the song's grid, while sound is coming in. With every feed off, only the Trig "
+	            "drops them", .shortName = "Clock"},
+	{.key = "marble_feed_notes", .name = "Marble Run Notes",
+	 .min = 0.0, .max = 1.0, .def = 0.0, .stepped = true, .unit = fx::ParamUnit::Choice, .names = kOffOnNames,
+	 .modulatable = false, .offsetsMayLeaveRange = false,
+	 .tooltip = "Drop a marble on every note played into this lane, on the note's own sample — a pattern's steps drop them. "
+	            "With every feed off, only the Trig drops them", .shortName = "Notes"},
 	mod::trigParamDesc("marble_trig", "Marble Run Trig",
-	                   mod::trigTooltip<"Drops a marble when it rises — from a route, or a press on the pad — whatever Feed says.">()),
+	                   mod::trigTooltip<"Drops a marble when it rises — from a route, or a press on the pad — whatever the feeds are.">()),
 	{.key = "marble_rate", .name = "Marble Run Rate",
 	 .min = 0.0, .max = static_cast<double>(device::kDivisionCount) - 1.0, .def = static_cast<double>(kDefaultRate),
 	 .stepped = true, .unit = fx::ParamUnit::Choice, .names = device::kDivisionNames,
 	 .modulatable = false, .offsetsMayLeaveRange = false,
 	 .tooltip = "How often the clock drops a marble, on the song's grid",
-	 .gateControl = kFeedControl, .gateMask = kClockFeeds, .shortName = "Rate"},
+	 .gateControl = kFeedClockControl, .gateMask = kFeedOn, .shortName = "Rate"},
 	{.key = "marble_poisson", .name = "Marble Run Poisson",
 	 .min = 0.0, .max = 1.0, .def = 0.0, .stepped = true, .unit = fx::ParamUnit::Choice, .names = kOffOnNames,
 	 .modulatable = false, .offsetsMayLeaveRange = false,
 	 .tooltip = "Drop the clock's marbles at random rather than on the grid, Rate apart on average — a scattered rain of "
-	            "them", .gateControl = kFeedControl, .gateMask = kClockFeeds, .shortName = "Poisson"},
+	            "them", .gateControl = kFeedClockControl, .gateMask = kFeedOn, .shortName = "Poisson"},
 	{.key = "marble_size", .name = "Marble Run Size",
 	 .min = kSizeLog2Min, .max = kSizeLog2Max, .def = kSizeLog2Default, .stepped = false,
 	 .unit = fx::ParamUnit::LogSeconds, .names = {},
@@ -1162,7 +1171,9 @@ static_assert(std::size(kParamDescs) == static_cast<size_t>(Param::kCount));
 
 struct Settings {
 	bool enabled = true;
-	int feed = static_cast<int>(Feed::Hits);
+	bool feedHits = true;
+	bool feedClock = false;
+	bool feedNotes = false;
 	float trig = 0.0f;
 	int rate = static_cast<int>(kDefaultRate);
 	bool poisson = false;
@@ -1224,12 +1235,15 @@ static_assert(static_cast<size_t>(Reading::kCount) <= 224, "the readings store h
 
 extern const device::AudioOps kAudioOps;
 extern const device::TextOps kTextOps;
+extern const device::NoteOps kNoteOps;
 
 inline constexpr device::Descriptor kDescriptor {
 	.traits = kTraits,
 	.params = kParamDescs,
 	.outputs = {},
 	.audio = &kAudioOps,
+	// A LISTENER ON THE NOTE ROAD, for Notes: a played note drops a marble (`fx/note_onsets.h`).
+	.notes = &kNoteOps,
 	.text = &kTextOps,
 	.category = device::Category::TimeSpace,
 };

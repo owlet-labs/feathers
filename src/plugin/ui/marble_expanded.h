@@ -35,6 +35,7 @@
 #include "plugin/ui/widget_registry.h"
 #include "plugin/ui/mode_value_cell.h"
 
+#include <array>
 #include <memory>
 #include <string>
 #include <vector>
@@ -46,7 +47,7 @@
 //   │  the run, large — the fall ◆ and the tilt ◆ as handles   │
 //   └─────────────────────────────────────────────────────────┘
 //   DROP
-//   (◉) [Hits | Clock | Both | Trig] [Rate] [Poisson] (◯)Size [Sync] [Height]   (Rate and Poisson while the clock
+//   (◉) [Hits] [Clock] [Notes] [Rate] [Poisson] (◯)Size [Sync] [Height]          (Rate and Poisson while the clock
 //   BOUNCE                                TRACK                                  drops; Height Beats in Height's cell
 //   (◯)Bounce (◯)B.Var (◯)Spin (◯)Wobble  [Levels] (◯)Slope (◯)Rumble (◯)Width   while Sync is on)
 //   CLACK                                 OBSTACLES              SPACE
@@ -110,7 +111,7 @@ private:
 	mutable std::vector<std::unique_ptr<DeviceControl>> controls_;
 	std::unique_ptr<MarbleView> view_;
 	std::unique_ptr<TrigPad> trig_;
-	std::unique_ptr<SegmentedControl> feed_;
+	std::array<std::unique_ptr<SwitchChip>, 3> feeds_; ///< Hits, Clock, Notes: what drops a marble, each its own toggle
 	std::unique_ptr<ValueBox> rate_;
 	std::unique_ptr<SwitchChip> poisson_;
 	std::unique_ptr<Knob> size_;

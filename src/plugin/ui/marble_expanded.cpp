@@ -33,7 +33,7 @@ namespace feathers::ui {
 
 namespace mbl = fx::marble;
 
-MarbleExpanded::MarbleExpanded(backplane::DeviceHost& host, WidgetRegistry& registry, DeviceInstanceId id, Notifier* notifier)
+MarbleExpanded::MarbleExpanded(backplane::DeviceHost& host, WidgetRegistry& /*registry*/, DeviceInstanceId id, Notifier* notifier)
     : host_(host), device_(id), notifier_(notifier) {
 	controls_.resize(static_cast<size_t>(mbl::Param::kCount));
 	view_ = std::make_unique<MarbleView>(host_, device_, control(mbl::Param::Height), control(mbl::Param::Slope));
@@ -44,7 +44,9 @@ MarbleExpanded::MarbleExpanded(backplane::DeviceHost& host, WidgetRegistry& regi
 	};
 	trig_ = std::make_unique<TrigPad>(control(mbl::Param::Trig),
 	                                  [&host, id](uint32_t& fires) { return marbleTrigFires(host, id, fires); });
-	feed_ = std::make_unique<SegmentedControl>(control(mbl::Param::Feed), registry, mbl::kFeedNames, notifier_);
+	feeds_ = { std::make_unique<SwitchChip>(control(mbl::Param::FeedHits), "Hits"),
+		       std::make_unique<SwitchChip>(control(mbl::Param::FeedClock), "Clock"),
+		       std::make_unique<SwitchChip>(control(mbl::Param::FeedNotes), "Notes") };
 	rate_ = std::make_unique<ValueBox>(control(mbl::Param::Rate), "Rate");
 	poisson_ = std::make_unique<SwitchChip>(control(mbl::Param::Poisson), "Poisson");
 	size_ = knob(mbl::Param::Size, "Size");
@@ -82,7 +84,7 @@ MarbleExpanded::MarbleExpanded(backplane::DeviceHost& host, WidgetRegistry& regi
 	hp_ = std::make_unique<WetHighpassControl>(control(mbl::Param::HpWet), nullptr, control(mbl::Param::SubThru), notifier_,
 	                                           kKnobDiameter);
 	for (visage::Frame* f : std::initializer_list<visage::Frame*> {
-	         view_.get(), trig_.get(), feed_.get(), rate_.get(), poisson_.get(), size_.get(), sync_.get(), height_.get(),
+	         view_.get(), trig_.get(), feeds_[0].get(), feeds_[1].get(), feeds_[2].get(), rate_.get(), poisson_.get(), size_.get(), sync_.get(), height_.get(),
 	         heightBeats_.get(), bounce_.get(), bounceVar_.get(), spin_.get(), wobble_.get(), levels_.get(), slope_.get(),
 	         rumble_.get(), width_.get(), clack_.get(), clackMaterial_.get(), clackVar_.get(), obstacle_.get(),
 	         obstacleAmount_.get(), space_.get(), spaceAmount_.get(), seed_.get(), mix_.get() }) {
@@ -159,7 +161,9 @@ void MarbleExpanded::layOut() {
 	const float chipY = y + (kCellHeight - SwitchChip::kHeight) * 0.5f;
 	trig_->setBounds(left + 0.5f * (kCell - TrigPad::kDiameter), y + 0.5f * (kCellHeight - TrigPad::kDiameter),
 	                 TrigPad::kDiameter, TrigPad::kDiameter);
-	feed_->setBounds(left + kCell, y + (kCellHeight - kSegmentHeight) * 0.5f, 3.0f * kCell - 6.0f, kSegmentHeight);
+	for (size_t i = 0; i < feeds_.size(); ++i) {
+		feeds_[i]->setBounds(left + static_cast<float>(i + 1) * kCell + 4.0f, chipY, kCell - 8.0f, SwitchChip::kHeight);
+	}
 	rate_->setBounds(left + 4.0f * kCell, boxY, kCell - 6.0f, ValueBox::kHeight);
 	rate_->setVisible(isLive(mbl::Param::Rate));
 	poisson_->setBounds(left + 5.0f * kCell + 4.0f, chipY, kCell - 8.0f, SwitchChip::kHeight);
@@ -264,7 +268,9 @@ void MarbleExpanded::draw(visage::Canvas& canvas) {
 
 visage::Frame* MarbleExpanded::widgetForTest(mbl::Param p) const {
 	switch (p) {
-	case mbl::Param::Feed: return feed_.get();
+	case mbl::Param::FeedHits: return feeds_[0].get();
+	case mbl::Param::FeedClock: return feeds_[1].get();
+	case mbl::Param::FeedNotes: return feeds_[2].get();
 	case mbl::Param::Trig: return trig_.get();
 	case mbl::Param::Rate: return rate_.get();
 	case mbl::Param::Poisson: return poisson_.get();

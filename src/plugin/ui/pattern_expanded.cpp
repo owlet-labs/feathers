@@ -37,6 +37,7 @@
 #include "plugin/ui/value_box.h"
 #include "plugin/ui/switch_chip.h"
 #include "plugin/ui/theme.h"
+#include "plugin/ui/section_heading.h"
 
 #include <algorithm>
 #include <chrono>
@@ -758,6 +759,52 @@ void LikeButton::draw(visage::Canvas& canvas) {
 	canvas.text("\u2665", font(kKnobReadoutSize), visage::Font::kCenter, 0.0f, 0.0f, w, h);
 }
 
+FoldButton::FoldButton(const char* caption, const char* tooltip) : caption_(caption), tooltip_(tooltip) {
+	onMouseDown() = [this](const visage::MouseEvent&) {
+		if (onPress) {
+			onPress();
+		}
+	};
+	installTooltipHover(*this, *this);
+}
+
+void FoldButton::setOpen(bool open) {
+	if (open != open_) {
+		open_ = open;
+		redraw();
+	}
+}
+
+void FoldButton::setMark(Mark mark) {
+	if (mark != mark_) {
+		mark_ = mark;
+		redraw();
+	}
+}
+
+void FoldButton::draw(visage::Canvas& canvas) {
+	const auto w = static_cast<float>(width());
+	const auto h = static_cast<float>(height());
+	canvas.setColor(withAlpha(kSurfaceRaised, open_ ? 1.0f : 0.7f));
+	canvas.roundedRectangle(0.0f, 0.0f, w, h, 4.0f);
+	canvas.setColor(withAlpha(open_ ? kAccent : kLine, 0.8f));
+	canvas.roundedRectangleBorder(0.0f, 0.0f, w, h, 4.0f, 1.0f);
+	canvas.setColor(kInk);
+	const std::string text = std::string(caption_) + (open_ ? " \u25be" : " \u25b8");
+	canvas.text(text.c_str(), font(kKnobLabelSize), visage::Font::kCenter, 0.0f, 0.0f, w, h);
+	// WHAT IS LIVE BEHIND THE FOLD: a dot, filled while a source is armed, a ring while one is routed.
+	if (mark_ != Mark::None) {
+		constexpr float kDot = 6.0f;
+		canvas.setColor(kModulation);
+		if (mark_ == Mark::Armed) {
+			canvas.circle(w - kDot - 3.0f, 3.0f, kDot);
+		}
+		else {
+			canvas.ring(w - kDot - 3.0f, 3.0f, kDot, 1.5f);
+		}
+	}
+}
+
 //------------------------------------------------------------------------------------------------//
 // The window                                                                                     //
 //------------------------------------------------------------------------------------------------//
@@ -967,9 +1014,10 @@ void StepInspector::resized() {
 
 void StepInspector::layOut() {
 	const auto w = static_cast<float>(width());
+	const auto h = static_cast<float>(height());
 	const float labelW = 92.0f;
 	const float gap = 4.0f;
-	// THE FIRST ROW: the label, the switches, the pitch box.
+	// ONE ROW: the label, the switches, the pitch box, then the two amounts share what is left.
 	float x = labelW;
 	const float chipW = 52.0f;
 	for (const What c : { What::Note, What::Tie, What::Accent, What::Slide, What::Hit, What::HitAccent }) {
@@ -977,24 +1025,26 @@ void StepInspector::layOut() {
 		if (!f->isVisible()) {
 			continue;
 		}
-		f->setBounds(x, 2.0f, chipW, SwitchChip::kHeight);
+		f->setBounds(x, 0.5f * (h - SwitchChip::kHeight), chipW, SwitchChip::kHeight);
 		x += chipW + gap;
 	}
-	widgets_[static_cast<size_t>(What::Pitch)]->setBounds(x, 2.0f, std::max(0.0f, std::min(96.0f, w - x)), ValueBox::kCompactHeight);
-	// THE SECOND: the two amounts, half each.
-	const float half = std::max(0.0f, (w - gap) * 0.5f);
-	const float y = 2.0f + SwitchChip::kHeight + gap;
-	widgets_[static_cast<size_t>(What::Velocity)]->setBounds(0.0f, y, half, PatternExpanded::kPillHeight);
-	widgets_[static_cast<size_t>(What::CellVelocity)]->setBounds(0.0f, y, half, PatternExpanded::kPillHeight);
-	widgets_[static_cast<size_t>(What::CellValue)]->setBounds(0.0f, y, half, PatternExpanded::kPillHeight);
-	widgets_[static_cast<size_t>(What::Gate)]->setBounds(half + gap, y, half, PatternExpanded::kPillHeight);
+	visage::Frame* pitch = widgets_[static_cast<size_t>(What::Pitch)];
+	if (pitch->isVisible()) {
+		pitch->setBounds(x, 0.5f * (h - ValueBox::kCompactHeight), std::max(0.0f, std::min(96.0f, w - x)), ValueBox::kCompactHeight);
+		x += 96.0f + gap;
+	}
+	const float half = std::max(0.0f, std::min(200.0f, (w - x - gap) * 0.5f));
+	widgets_[static_cast<size_t>(What::Velocity)]->setBounds(x, 0.0f, half, h);
+	widgets_[static_cast<size_t>(What::CellVelocity)]->setBounds(x, 0.0f, half, h);
+	widgets_[static_cast<size_t>(What::CellValue)]->setBounds(x, 0.0f, half, h);
+	widgets_[static_cast<size_t>(What::Gate)]->setBounds(x + half + gap, 0.0f, half, h);
 }
 
 void StepInspector::draw(visage::Canvas& canvas) {
 	canvas.setColor(label_.empty() ? kMuted : kInk);
 	const char* text = label_.empty() ? kHint : label_.c_str();
-	canvas.text(text, font(kKnobLabelSize), visage::Font::kLeft, 2.0f, 2.0f, label_.empty() ? static_cast<float>(width()) : 88.0f,
-	            SwitchChip::kHeight);
+	canvas.text(text, font(kKnobLabelSize), visage::Font::kLeft, 2.0f, 0.0f, label_.empty() ? static_cast<float>(width()) : 88.0f,
+	            static_cast<float>(height()));
 }
 
 namespace {
@@ -1007,7 +1057,6 @@ bool isSwitch(const device::ParamDesc& d) {
 
 PatternExpanded::PatternExpanded(backplane::DeviceHost& host, WidgetRegistry& registry, DeviceInstanceId id, Notifier* notifier)
     : host_(host), device_(id), notifier_(notifier) {
-	(void)registry;
 	controls_.resize(pt::kParamCount);
 	tabs_ = std::make_unique<PatternTabs>();
 	tabs_->onFocus = [this](size_t p) { setFocus(p); };
@@ -1044,7 +1093,6 @@ PatternExpanded::PatternExpanded(backplane::DeviceHost& host, WidgetRegistry& re
 		addChild(midiGrips_[p].get());
 	}
 	terrain_ = std::make_unique<PatternTerrain>(host, id, nullptr, nullptr);
-	addChild(terrain_.get());
 	lane_ = std::make_unique<PatternLane>(host, id);
 	// THE WINDOW'S LANE IS EDITABLE BY HAND (design §15-bis); the card's is a view.
 	lane_->setEditable(true, nullptr);
@@ -1056,12 +1104,18 @@ PatternExpanded::PatternExpanded(backplane::DeviceHost& host, WidgetRegistry& re
 	heart_ = std::make_unique<LikeButton>();
 	heart_->onLike = [this] { (void)terrain_->toggleLike(); };
 	heart_->onMenu = [this] { showMenuAt(terrain_->likesMenu(), *heart_, { 0.0f, 0.0f, heart_->width(), heart_->height() }); };
-	addChild(heart_.get());
+	moreButton_ = std::make_unique<FoldButton>("More", "The settings reached for less often: the seed, the offset, the transposition, the note range, Run and the rest");
+	moreButton_->onPress = [this] { setMoreOpen(!moreOpen_); };
+	addChild(moreButton_.get());
+	outputsButton_ = std::make_unique<FoldButton>("Outputs", "The modulation sources this device publishes, to arm and route. A dot: one is routed (ring) or armed (filled)");
+	outputsButton_->onPress = [this] { setOutputsOpen(!outputsOpen_); };
+	addChild(outputsButton_.get());
 
 	// THE DEVICE'S OWN. The selector stays a knob (it reads better as one); Humanize is SKLITTER's zone cell — the feel's
 	// names on a ZoneSelect, its Amount the box beside them (`ModeValueCell`, the groove's precedent: two params, one look);
 	// two-state choices are chips; other choices compact boxes; the rest a slider bank.
-	selector_ = std::make_unique<Knob>(control(pt::at(pt::Global::Selector)), "Pattern", notifier_);
+	selectorControl_ = makePatternSelectorControl(host_, device_, mod_, history_); // "1 · C Maj": a long name would not fit
+	selector_ = std::make_unique<Knob>(*selectorControl_, "Pattern", notifier_);
 	addChild(selector_.get());
 	{
 		const size_t mode = pt::at(pt::Global::HumanizeMode);
@@ -1079,41 +1133,65 @@ PatternExpanded::PatternExpanded(backplane::DeviceHost& host, WidgetRegistry& re
 		                       std::make_unique<ValueBox>(control(pt::at(pt::Global::FreePhase)), ""));
 		addChild(humanize_.get());
 	}
+	// THE GROOVE IS ONE UNIT: Humanize, Wobble and how much of Wobble.
+	wobbleAmount_ = std::make_unique<Knob>(control(pt::at(pt::Global::WobbleAmount)), "Amount", notifier_);
+	wobbleAmount_->setFaceDiameter(Knob::kEngineRailDiameter);
+	addChild(wobbleAmount_.get());
+	const auto ownBox = [&](pt::Global g, const char* caption) {
+		auto box = std::make_unique<ValueBox>(control(pt::at(g)), caption);
+		box->setCompact(true);
+		visage::Frame* f = box.get();
+		addChild(f);
+		globalWidgets_.push_back(std::move(box));
+		return f;
+	};
+	const auto ownChip = [&](pt::Global g, const char* caption) {
+		auto chip = makeModulatedChip(control(pt::at(g)), caption);
+		visage::Frame* f = chip.get();
+		addChild(f);
+		globalWidgets_.push_back(std::move(chip));
+		return f;
+	};
+	const auto ownPill = [&](pt::Global g, const char* caption) {
+		auto pill = std::make_unique<FaderPill>(control(pt::at(g)), caption);
+		visage::Frame* f = pill.get();
+		addChild(f);
+		globalWidgets_.push_back(std::move(pill));
+		return f;
+	};
+	strip_ = { { pt::at(pt::Global::Wobble), ownBox(pt::Global::Wobble, "Wobble"), 64.0f, ValueBox::kCompactHeight },
+		       { pt::at(pt::Global::WobbleAmount), wobbleAmount_.get(), 56.0f, Knob::columnHeight(Knob::kEngineRailDiameter) },
+		       { pt::at(pt::Global::Keys), ownBox(pt::Global::Keys, "Keys"), 118.0f, ValueBox::kCompactHeight },
+		       { pt::at(pt::Global::Latch), ownChip(pt::Global::Latch, "Latch"), 56.0f, SwitchChip::kHeight },
+		       { pt::at(pt::Global::PlayMode), ownChip(pt::Global::PlayMode, "Cycle"), 58.0f, SwitchChip::kHeight },
+		       { pt::at(pt::Global::Nudge), ownPill(pt::Global::Nudge, "Nudge"), 90.0f, kRowItem },
+		       { pt::at(pt::Global::Velocity), ownPill(pt::Global::Velocity, "Velocity"), 100.0f, kRowItem } };
+	// EVERY OTHER GLOBAL FOLDS BEHIND MORE, so a global added later is reached without being named here.
 	for (size_t i = 0; i < pt::kGlobalCount; ++i) {
 		const auto g = static_cast<pt::Global>(i);
-		if (g == pt::Global::Enabled || g == pt::Global::Selector || g == pt::Global::HumanizeMode
-		    || g == pt::Global::HumanizeAmount || g == pt::Global::FreePhase) {
-			continue; // the header's chip; the knob; the zone cell and what it holds
+		if (g == pt::Global::Enabled || g == pt::Global::Selector || g == pt::Global::HumanizeMode || g == pt::Global::HumanizeAmount
+		    || g == pt::Global::FreePhase
+		    || std::any_of(strip_.begin(), strip_.end(), [i](const Seat& s) { return s.param == i; })) {
+			continue; // the header's chip; the knob; the zone cell and what it holds; the strip's own
 		}
 		const device::ParamDesc& d = pt::kParamDescs[i];
 		const char* caption = d.shortName != nullptr ? d.shortName : d.name;
 		if (g == pt::Global::Run) {
-			// RUN, EVERY CHOICE ON THE FACE (Note mode replaced the Only w/ Transport switch): a segmented
-			// row, so which of Always / Transport / Note is chosen is seen before it is chosen (the multivalue rule).
+			// RUN, EVERY CHOICE ON THE FACE: a segmented row, so which of Always / Transport / Note is chosen is seen
+			// before it is chosen (the multivalue rule).
 			auto seg = std::make_unique<SegmentedControl>(control(i), registry, std::span<const char* const>(d.names));
-			globalWide_.push_back({ i, seg.get(), SwitchChip::kHeight });
+			more_.push_back({ i, seg.get(), 230.0f, SwitchChip::kHeight });
 			addChild(seg.get());
 			globalWidgets_.push_back(std::move(seg));
-			continue;
 		}
-		if (isSwitch(d)) {
-			auto chip = makeModulatedChip(control(i), caption);
-			globalChips_.push_back({ i, chip.get(), SwitchChip::kHeight });
-			addChild(chip.get());
-			globalWidgets_.push_back(std::move(chip));
+		else if (isSwitch(d)) {
+			more_.push_back({ i, ownChip(g, caption), 84.0f, SwitchChip::kHeight });
 		}
-		else if (d.unit == device::Unit::Choice || d.stepped || d.digitBox) { // (a digit box: Wobble, unbounded)
-			auto box = std::make_unique<ValueBox>(control(i), caption);
-			box->setCompact(true);
-			globalBoxes_.push_back({ i, box.get(), ValueBox::kCompactHeight });
-			addChild(box.get());
-			globalWidgets_.push_back(std::move(box));
+		else if (d.unit == device::Unit::Choice || d.stepped || d.digitBox) {
+			more_.push_back({ i, ownBox(g, caption), 116.0f, ValueBox::kCompactHeight });
 		}
 		else {
-			auto pill = std::make_unique<FaderPill>(control(i), caption);
-			globalBank_.push_back({ i, pill.get(), kPillHeight });
-			addChild(pill.get());
-			globalWidgets_.push_back(std::move(pill));
+			more_.push_back({ i, ownPill(g, caption), 116.0f, kRowItem });
 		}
 	}
 	buildPatternWidgets();
@@ -1192,74 +1270,84 @@ void PatternExpanded::buildPatternWidgets() {
 		removeChild(w.get());
 	}
 	patternWidgets_.clear();
-	patternBoxes_.clear();
-	patternChips_.clear();
-	patternBank_.clear();
-	for (auto* old : std::initializer_list<visage::Frame*> { rotate_.get(), zone_.get(), zoneOffset_.get(), gamma_.get() }) {
-		if (old != nullptr) {
-			removeChild(old);
-		}
-	}
-	const auto box = [&](Field f, const char* caption) {
+	phrase_.clear();
+	// THE TERRAIN'S OWN (held until the cluster has let the old ones go).
+	std::unique_ptr<GammaBox> oldRotate = std::move(rotate_);
+	std::unique_ptr<ValueBox> oldZone = std::move(zone_);
+	std::unique_ptr<ValueBox> oldOffset = std::move(zoneOffset_);
+	std::unique_ptr<GammaBox> oldGamma = std::move(gamma_);
+	const auto place = [&](Field f, const char* caption) {
 		auto b = std::make_unique<ValueBox>(control(pt::at(focus_, f)), caption);
 		b->setCompact(true);
-		addChild(b.get());
 		return b;
 	};
-	// THE TERRAIN'S OWN, lying in it (made after the terrain, so they draw over the map they move).
 	rotate_ = std::make_unique<GammaBox>(control(pt::at(focus_, Field::Rotate)), "Rotate");
 	rotate_->setDragSpan(1.0); // the Phaser's and the Shaper's: one unit of Rotate a full drag
-	addChild(rotate_.get());
-	zone_ = box(Field::Zone, "Zone");
-	zoneOffset_ = box(Field::ZoneOffset, "Fine"); // the zone's fine half (Zone Offset); "Offset" is the global step offset
+	zone_ = place(Field::Zone, "Zone");
+	zoneOffset_ = place(Field::ZoneOffset, "Fine"); // the zone's fine half (Zone Offset); "Offset" is the global step offset
 	gamma_ = std::make_unique<GammaBox>(control(pt::at(focus_, Field::Gamma)), "Gamma");
-	addChild(gamma_.get());
-	// THE PATTERN'S OWN, beside the terrain, by what each control is.
-	const auto seat = [&](size_t i) {
+	TerrainCluster::Parts parts;
+	parts.pad = terrain_.get();
+	parts.rotate = rotate_.get();
+	parts.rotateHeight = rotate_->naturalHeight();
+	parts.place = { zone_.get(), zoneOffset_.get(), gamma_.get() };
+	parts.verbs = { { heart_.get(), 30.0f, kRowItem } };
+	parts.padHeight = kPadHeight;
+	if (cluster_ == nullptr) {
+		cluster_ = std::make_unique<TerrainCluster>(std::move(parts));
+		cluster_->onInset = [this](visage::Bounds inset) { terrain_->setInsets({ inset }); }; // no like mark under Rotate
+		addChild(cluster_.get());
+	}
+	else {
+		cluster_->rebind(std::move(parts));
+	}
+	// THE PHRASE ROW, by what each control is.
+	const auto seat = [&](Field f, float width) {
+		const size_t i = pt::at(focus_, f);
 		const device::ParamDesc& d = pt::kParamDescs[i];
 		const char* caption = d.shortName != nullptr ? d.shortName : d.name;
+		std::unique_ptr<visage::Frame> widget;
+		float height = kRowItem;
 		if (isSwitch(d)) {
-			auto chip = makeModulatedChip(control(i), caption);
-			patternChips_.push_back({ i, chip.get(), SwitchChip::kHeight });
-			addChild(chip.get());
-			patternWidgets_.push_back(std::move(chip));
+			widget = makeModulatedChip(control(i), caption);
+			height = SwitchChip::kHeight;
 		}
-		else if (d.unit == device::Unit::Choice) {
+		else if (d.unit == device::Unit::Choice || f == Field::TransposeSteps || f == Field::TransposeOctaves) {
 			auto b = std::make_unique<ValueBox>(control(i), caption);
 			b->setCompact(true);
-			patternBoxes_.push_back({ i, b.get(), ValueBox::kCompactHeight });
-			addChild(b.get());
-			patternWidgets_.push_back(std::move(b));
+			widget = std::move(b);
+			height = ValueBox::kCompactHeight;
 		}
 		else {
-			auto pill = std::make_unique<FaderPill>(control(i), caption);
-			patternBank_.push_back({ i, pill.get(), kPillHeight });
-			addChild(pill.get());
-			patternWidgets_.push_back(std::move(pill));
+			widget = std::make_unique<FaderPill>(control(i), caption);
 		}
+		phrase_.push_back({ i, widget.get(), width, height });
+		addChild(widget.get());
+		patternWidgets_.push_back(std::move(widget));
+	};
+	// WHAT SETS THE KIND OF PHRASE FIRST, in one order for every Mode.
+	const std::array<std::pair<Field, float>, 9> lead { { { Field::Mode, 122.0f }, { Field::Scale, 128.0f }, { Field::Root, 60.0f },
+		                                                  { Field::Degree, 72.0f }, { Field::TimeBase, 72.0f }, { Field::Rate, 80.0f },
+		                                                  { Field::Length, 80.0f }, { Field::Gate, 80.0f }, { Field::Accent, 80.0f } } };
+	for (const auto& [f, width] : lead) {
+		seat(f, width);
+	}
+	// THEN EVERY OTHER CONTROL OF THE PATTERN'S, the Mode's own with them (hidden where the Mode does not read it).
+	const auto seated = [&](Field f) {
+		return std::any_of(lead.begin(), lead.end(), [f](const auto& e) { return e.first == f; });
 	};
 	for (size_t k = 0; k < pt::kFieldCount; ++k) {
 		const auto f = static_cast<Field>(k);
-		if (f == Field::Enable || f == Field::Solo || f == Field::PlaceX || f == Field::PlaceY || f == Field::Zone
-		    || f == Field::ZoneOffset || f == Field::Gamma || f == Field::Rotate
-		    || k >= static_cast<size_t>(Field::Pin0)) {
-			continue; // the tabs, the puck, the terrain's own, the pins' bank, Drum's lane bank
+		if (seated(f) || f == Field::Enable || f == Field::Solo || f == Field::PlaceX || f == Field::PlaceY || f == Field::Zone
+		    || f == Field::ZoneOffset || f == Field::Gamma || f == Field::Rotate || k >= static_cast<size_t>(Field::Pin0)) {
+			continue; // the tabs, the puck, the terrain's own, the pins' pills, Drum's lane bank
 		}
-		seat(pt::at(focus_, f));
+		seat(f, 92.0f);
 	}
-	// MODULATION'S LANES (design §7.10): fields past the pins too, each seated by what it is; shown in Modulation alone.
-	for (const Field f : { Field::ModSmooth, Field::ModTime, Field::ModPolarity, Field::ModNeutral }) {
-		seat(pt::at(focus_, f));
-	}
-	// THE PATTERN'S OWN TRANSPOSE (design §7.7), with its boxes — fields past the pins, so the loop above leaves them.
-	for (const Field f : { Field::TransposeSteps, Field::TransposeOctaves }) {
-		const size_t i = pt::at(focus_, f);
-		const device::ParamDesc& d = pt::kParamDescs[i];
-		auto b = std::make_unique<ValueBox>(control(i), d.shortName != nullptr ? d.shortName : d.name);
-		b->setCompact(true);
-		patternBoxes_.push_back({ i, b.get(), ValueBox::kCompactHeight });
-		addChild(b.get());
-		patternWidgets_.push_back(std::move(b));
+	// MODULATION'S LANES' OWN and the pattern's transposition: fields past the pins, so the loop above leaves them.
+	for (const Field f : { Field::ModSmooth, Field::ModTime, Field::ModPolarity, Field::ModNeutral, Field::TransposeSteps,
+	                       Field::TransposeOctaves }) {
+		seat(f, 92.0f);
 	}
 	modulationBound(mod_, history_);
 }
@@ -1294,7 +1382,10 @@ void PatternExpanded::modulationBound(ModState* mod, EditHistory* history) {
 	for (auto& c : pinAmounts_) {
 		c->setModulation(mod, history);
 	}
+	selectorControl_->setModulation(mod, history);
 	selector_->setModulation(mod, history);
+	wobbleAmount_->setModulation(mod, history);
+	cluster_->setHistory(history);
 	// **EVERY SOURCE'S HANDLE** (design §7.10): the card shows the open tab's, the window all of them. No state, no
 	// handles (`ArpExpanded`'s rule).
 	for (size_t n = 0; n < arms_.size(); ++n) {
@@ -1311,7 +1402,7 @@ void PatternExpanded::modulationBound(ModState* mod, EditHistory* history) {
 }
 
 visage::Frame* PatternExpanded::widgetForTest(size_t param) const {
-	for (const auto* seats : { &patternBoxes_, &patternChips_, &patternBank_, &globalBoxes_, &globalWide_, &globalChips_, &globalBank_ }) {
+	for (const auto* seats : { &phrase_, &strip_, &more_ }) {
 		for (const Seat& s : *seats) {
 			if (s.param == param) {
 				return s.widget;
@@ -1346,34 +1437,48 @@ std::vector<uint8_t> PatternExpanded::liveSet() const {
 	return out;
 }
 
-float PatternExpanded::flow(std::vector<Seat>& seats, float x, float y, float w, float cell, bool stretch) {
-	const auto perRow = static_cast<size_t>(std::max(1.0f, std::floor((w + kPillGap) / (cell + kPillGap))));
-	const float cw = stretch ? (w - kPillGap * static_cast<float>(perRow - 1)) / static_cast<float>(perRow) : std::min(cell, w);
-	size_t n = 0;
-	float rowHeight = 0.0f;
+float PatternExpanded::flow(std::vector<Seat>& seats, float x, float y, float w) {
+	float cx = x;
 	float top = y;
+	bool any = false;
 	for (Seat& s : seats) {
 		const bool shown = live(s.param);
 		s.widget->setVisible(shown);
 		if (!shown) {
 			continue;
 		}
-		const size_t col = n % perRow;
-		if (col == 0 && n > 0) {
-			top += rowHeight + kPillGap;
-			rowHeight = 0.0f;
+		const float width = std::min(s.width, w);
+		if (any && cx + width > x + w + 0.5f) {
+			cx = x;
+			top += kRowItem + kPillGap;
 		}
-		s.widget->setBounds(x + static_cast<float>(col) * (cw + kPillGap), top, cw, s.height);
-		rowHeight = std::max(rowHeight, s.height);
-		++n;
+		s.widget->setBounds(cx, top + 0.5f * (kRowItem - s.height), width, s.height);
+		cx += width + kPillGap;
+		any = true;
 	}
-	return n == 0 ? y : top + rowHeight + kGap;
+	return any ? top + kRowItem : y;
+}
+
+void PatternExpanded::setMoreOpen(bool open) {
+	moreOpen_ = open;
+	outputsOpen_ = outputsOpen_ && !open;
+	layOut();
+	redraw();
+}
+
+void PatternExpanded::setOutputsOpen(bool open) {
+	outputsOpen_ = open;
+	moreOpen_ = moreOpen_ && !open;
+	layOut();
+	redraw();
 }
 
 void PatternExpanded::layOut() {
 	laidLive_ = liveSet();
 	laidFocus_ = focus_;
-	const float w = std::max(0.0f, static_cast<float>(width()) - 2.0f * kPad);
+	const auto fullWidth = static_cast<float>(width());
+	const auto fullHeight = static_cast<float>(height());
+	const float w = std::max(0.0f, fullWidth - 2.0f * kPad);
 	// THE TAB STRIP, every tab's E and S on it — and in Cycle a second row: each tab's Repeats and Next.
 	const bool cycling = live(pt::at(0, Field::Next));
 	const float stripH = kTabsHeight + (cycling ? kCycleRow : 0.0f);
@@ -1389,7 +1494,7 @@ void PatternExpanded::layOut() {
 		// F (a fill) left of E, and Go (its trigger) left of F while it is one.
 		fillChips_[p]->setBounds(x - chip, cy, chip, SwitchChip::kHeight);
 		// GO A LITTLE WIDER THAN A CHIP where the tab has room: routed, its ring sits at the right end and must clear the
-		// caption (the capture of 2026-11-08 showed "GoO" at a chip's width). Never over the MIDI grip at the tab's left.
+		// caption. Never over the MIDI grip at the tab's left.
 		const float gripRight = kPad + cell * static_cast<float>(p) + PatternTabs::kNumberRow + 16.0f + 2.0f;
 		const float goRight = x - chip - 2.0f;
 		const float goW = std::clamp(goRight - gripRight, 0.0f, chip + 10.0f);
@@ -1411,124 +1516,205 @@ void PatternExpanded::layOut() {
 		cycleRepeats_[p]->setVisible(live(pt::at(p, Field::Repeats)));
 		cycleNext_[p]->setVisible(live(pt::at(p, Field::Next)));
 	}
-	// THE PANEL: the terrain at the left, its own controls lying in it.
+	// THE PHRASE ROW of the focused tab, then Drum's (and Modulation's) lane bank as one row.
 	const float panelTop = kPad + stripH;
 	const float x0 = kPad + kGap;
 	const float iw = std::max(0.0f, w - 2.0f * kGap);
-	float y = panelTop + kGap;
-	const float tw = std::min(kTerrainWidth, iw * 0.55f);
-	terrain_->setBounds(x0, y, tw, kTerrainHeight);
-	heart_->setBounds(x0 + kOverlayInset, y + kOverlayInset, 22.0f, 18.0f);
-	rotate_->setBounds(x0 + tw - kRotateWidth - kOverlayInset, y + kOverlayInset, kRotateWidth, rotate_->naturalHeight());
-	{
-		// ALONG ITS FOOT: where you are — Zone, its fine half, Gamma.
-		const float bh = ValueBox::kCompactHeight;
-		const float by = y + kTerrainHeight - kOverlayInset - bh;
-		const float bw = std::min(kOverlayBoxWidth, (tw - 2.0f * kOverlayInset - 2.0f * kPillGap) / 3.0f);
-		float bx = x0 + kOverlayInset;
-		for (visage::Frame* f : std::initializer_list<visage::Frame*> { zone_.get(), zoneOffset_.get(), gamma_.get() }) {
-			f->setBounds(bx, by, bw, bh);
-			bx += bw + kPillGap;
-		}
-	}
-	{
-		// THE BOXES LYING IN THE MAP, in its own coordinates: no like mark is drawn under one (`PatternTerrain::markAt`).
-		std::vector<visage::Bounds> boxes;
-		for (const visage::Frame* f : std::initializer_list<const visage::Frame*> { heart_.get(), rotate_.get(), zone_.get(), zoneOffset_.get(), gamma_.get() }) {
-			if (f != nullptr) {
-				boxes.push_back({ f->x() - terrain_->x(), f->y() - terrain_->y(), f->width(), f->height() });
-			}
-		}
-		terrain_->setInsets(std::move(boxes));
-	}
-	// BESIDE IT: the lane, then the pattern's choices, its chip, and its slider bank.
-	const float rx = x0 + tw + kGap;
-	const float rw = std::max(0.0f, x0 + iw - rx);
-	lane_->setBounds(rx, y, rw, kLaneHeight);
-	inspector_->setBounds(rx, y + kLaneHeight + kGap, rw, StepInspector::kHeight);
-	float ry = y + kLaneHeight + kGap + StepInspector::kHeight + kGap;
-	ry = flow(patternBoxes_, rx, ry, rw, 96.0f);
-	ry = flow(patternChips_, rx, ry, rw, 96.0f);
-	ry = flow(patternBank_, rx, ry, rw, 120.0f);
-	// DRUM'S LANE BANK, in Drum and Modulation alone (the honesty rule): two lanes a row, each its chip and (Drum) its note.
+	float y = flow(phrase_, x0, panelTop + kGap, iw) + kPillGap;
 	{
 		const long focusMode = std::lround(host_.fieldAt(device_, pt::at(focus_, Field::Mode)));
 		const bool drum = focusMode == static_cast<long>(pt::Mode::Drum) || focusMode == static_cast<long>(pt::Mode::Modulation);
 		const bool notes = focusMode == static_cast<long>(pt::Mode::Drum);
-		const float half = (rw - kPillGap) * 0.5f;
-		const float chipW = std::min(54.0f, half * 0.45f);
+		const float each = (iw - kPillGap * static_cast<float>(pn::kDrumLanes - 1)) / static_cast<float>(pn::kDrumLanes);
+		const float chipW = notes ? std::min(48.0f, each * 0.5f) : each;
 		for (size_t l = 0; l < drumChips_.size(); ++l) {
 			drumChips_[l]->setVisible(drum);
 			drumChips_[l]->setLabel(notes ? pn::kDrumLaneShort[l] : pn::kModLaneNames[l]); // Modulation's lanes are Mod 1–8
 			// AND ITS TOOLTIP: the field's declared one names the kit lane; in Modulation it is Mod N, and what off means there.
 			control(pt::drumOnAt(focus_, l)).setTooltipOverride(notes ? std::string {} : "Whether " + std::string(pn::kModLaneNames[l]) + " moves. Off rests it at 0, so whatever it modulates is left as it is");
 			drumNotes_[l]->setVisible(notes);
-			const float x = rx + static_cast<float>(l % 2) * (half + kPillGap);
-			const float yy = ry + static_cast<float>(l / 2) * (ValueBox::kCompactHeight + kPillGap);
-			drumChips_[l]->setBounds(x, yy + 0.5f * (ValueBox::kCompactHeight - SwitchChip::kHeight), chipW, SwitchChip::kHeight);
-			drumNotes_[l]->setBounds(x + chipW + 2.0f, yy, std::max(0.0f, half - chipW - 2.0f), ValueBox::kCompactHeight);
+			const float x = x0 + static_cast<float>(l) * (each + kPillGap);
+			drumChips_[l]->setBounds(x, y + 0.5f * (kRowItem - SwitchChip::kHeight), chipW, SwitchChip::kHeight);
+			drumNotes_[l]->setBounds(x + chipW + 2.0f, y + 0.5f * (kRowItem - ValueBox::kCompactHeight), std::max(0.0f, each - chipW - 2.0f),
+			                         ValueBox::kCompactHeight);
 		}
 		if (drum) {
-			ry += static_cast<float>(pn::kDrumLanes / 2) * (ValueBox::kCompactHeight + kPillGap) + kGap;
+			y += kRowItem + kPillGap;
 		}
 	}
-	y = std::max(y + kTerrainHeight, ry) + kGap;
-	// THE PINS' BANK, under both — the ones the focused pattern's Mode reads (design §5: the others are not drawn).
+	// THE TERRAIN AT THE LEFT, ITS TRAITS IN THEIR GROUPS AT THE RIGHT.
+	const float terrainY = y + kPillGap;
+	const float clusterH = TerrainCluster::heightFor(kPadHeight);
+	cluster_->setBounds(x0, terrainY, kClusterWidth, clusterH);
 	const auto mode = static_cast<gn::Mode>(std::clamp(static_cast<int>(std::lround(host_.fieldAt(device_, pt::at(focus_, Field::Mode)))), 0,
 	                                                     static_cast<int>(gn::Mode::kCount) - 1));
-	const float pinW = (iw - kPillGap * static_cast<float>(kPillsPerRow - 1)) / static_cast<float>(kPillsPerRow);
-	size_t shown = 0;
-	for (size_t i = 0; i < pills_.size(); ++i) {
-		const bool read = gn::pinRead(mode, static_cast<gn::Pin>(i));
-		pills_[i]->setVisible(read);
-		if (!read) {
-			continue;
+	using P = gn::Pin;
+	static constexpr std::array<std::array<P, 7>, kTraitGroups> kGroups { {
+		{ P::Motion, P::Leap, P::Range, P::Octave, P::kCount, P::kCount, P::kCount },
+		{ P::Density, P::Length, P::Hold, P::Ratchet, P::kCount, P::kCount, P::kCount },
+		{ P::Repeat, P::Answer, P::Accent, P::Glide, P::Detail, P::VoiceLeading, P::Approach },
+	} };
+	const float rightX = x0 + kClusterWidth + kColumnGap;
+	const float groupW = std::max(0.0f, (x0 + iw - rightX - 2.0f * kColumnGap * 0.5f) / static_cast<float>(kTraitGroups));
+	for (size_t g = 0; g < kTraitGroups && pills_.size() == gn::kPinCount; ++g) { // (not yet built, mid-construction)
+		const float gx = rightX + static_cast<float>(g) * (groupW + kColumnGap * 0.5f);
+		groupHeads_[g] = { gx, terrainY + 1.0f, groupW, kSectionHeadingHeight };
+		float py = terrainY + TerrainCluster::kHeaderHeight;
+		for (const P pin : kGroups[g]) {
+			if (pin == P::kCount) {
+				continue;
+			}
+			FaderPill& pill = *pills_[static_cast<size_t>(pin)];
+			const bool read = gn::pinRead(mode, pin);
+			pill.setVisible(read);
+			if (read) {
+				pill.setBounds(gx, py, groupW, kTraitPillHeight);
+				py += kTraitPillHeight + kPillGap;
+			}
 		}
-		const size_t row = shown / kPillsPerRow;
-		const size_t col = shown % kPillsPerRow;
-		pills_[i]->setBounds(x0 + static_cast<float>(col) * (pinW + kPillGap),
-		                     y + static_cast<float>(row) * (kPillHeight + kPillGap), pinW, kPillHeight);
-		++shown;
 	}
-	const size_t pinRows = (shown + kPillsPerRow - 1) / kPillsPerRow;
-	y += static_cast<float>(pinRows) * (kPillHeight + kPillGap) + kGap;
-	panel_ = { kPad, panelTop, w, y - panelTop };
-	// THE DEVICE'S OWN, under the panel: the selector and Humanize's cell, then the boxes, the chips and the bank.
-	y += kGap;
-	const float knobW = 84.0f;
-	selector_->setBounds(kPad, y, knobW, Knob::columnHeight(Knob::kEngineRailDiameter));
-	selector_->setFaceDiameter(Knob::kEngineRailDiameter);
-	selector_->setVisible(live(pt::at(pt::Global::Selector))); // Cycle does not read it (the honesty rule)
-	humanize_->setFaceDiameter(Knob::kEngineRailDiameter);
-	humanize_->setBounds(kPad + knobW + kGap, y, std::max(humanize_->minimumWidth(), 120.0f),
-	                     Knob::columnHeight(Knob::kEngineRailDiameter));
-	(void)humanize_->refresh();
-	const float gx = kPad + knobW + kGap + std::max(humanize_->minimumWidth(), 120.0f) + kGap;
-	const float gw = std::max(0.0f, kPad + w - gx);
-	float gy = flow(globalBoxes_, gx, y, gw, 110.0f, false);
-	gy = flow(globalWide_, gx, gy, gw, 230.0f, false);
-	gy = flow(globalChips_, gx, gy, gw, 110.0f, false);
-	gy = flow(globalBank_, gx, gy, gw, 170.0f, false);
-	// THE SOURCES under the device's own — the same walk every host lays a card's chips by — those `windowOutputsFor` shows: the
-	// seven, every tab's gate, and the open tab's Mod 1–8 while it is in Modulation.
+	// THE FOOT, from the bottom up: the device's strip, the step inspector, and the lane in what is left.
+	const float stripTop = fullHeight - kPad - kStripHeight;
+	const float inspectorY = stripTop - kGap - kRowItem;
+	const float laneY = terrainY + clusterH + kGap;
+	const float laneH = std::max(0.0f, inspectorY - kPillGap - laneY);
+	const bool drawerOpen = moreOpen_ || outputsOpen_;
+	lane_->setBounds(x0, laneY, iw, laneH);
+	lane_->setVisible(!drawerOpen);
+	inspector_->setBounds(x0, inspectorY, iw, kRowItem);
+	inspector_->setVisible(!drawerOpen);
+	drawer_ = { x0, laneY, iw, std::max(0.0f, inspectorY + kRowItem - laneY) };
+	panel_ = { kPad, panelTop, w, std::max(0.0f, stripTop - kPillGap - panelTop) };
+	// MORE'S DRAWER.
+	if (moreOpen_) {
+		(void)flow(more_, drawer_.x() + kGap, drawer_.y() + kGap, std::max(0.0f, drawer_.width() - 2.0f * kGap));
+	}
+	else {
+		for (const Seat& s : more_) {
+			s.widget->setVisible(false);
+		}
+	}
+	// THE OUTPUTS' DRAWER — the same walk every host lays a card's chips by — those `windowOutputsFor` shows: the seven, every
+	// tab's gate, and the open tab's Mod 1–8 while it is in Modulation.
 	shownOutputs_ = windowShown();
-	const float sy = std::max(y + Knob::columnHeight(Knob::kEngineRailDiameter), gy) + kGap;
-	const size_t rows = outputChipRowsFor(pt::kDescriptor, w, {}, shownOutputs_);
-	sourceStrip_ = { kPad, sy, w, static_cast<float>(rows) * kCardOutputStripHeight };
+	const size_t rows = outputChipRowsFor(pt::kDescriptor, drawer_.width(), {}, shownOutputs_);
+	sourceStrip_ = { drawer_.x(), drawer_.y() + kGap, drawer_.width(), static_cast<float>(rows) * kCardOutputStripHeight };
 	const std::vector<visage::Bounds> chips = outputChipBoundsFor(pt::kDescriptor, sourceStrip_, {}, shownOutputs_);
 	for (size_t n = 0; n < arms_.size(); ++n) {
 		if (arms_[n] != nullptr && n < chips.size()) {
 			arms_[n]->setBounds(chips[n].x(), chips[n].y(), chips[n].width(), chips[n].height());
-			arms_[n]->setVisible(chips[n].width() > 0.0f);
+			arms_[n]->setVisible(outputsOpen_ && chips[n].width() > 0.0f);
 		}
 	}
+	moreButton_->setOpen(moreOpen_);
+	outputsButton_->setOpen(outputsOpen_);
+	layOutStrip(stripTop);
 	refreshReadouts();
+	refreshTraits();
+}
+
+void PatternExpanded::layOutStrip(float top) {
+	const float knobH = Knob::columnHeight(Knob::kEngineRailDiameter);
+	const float bodyY = top + kGrooveHead;
+	float x = kPad;
+	selector_->setBounds(x, bodyY, kSelectorWidth, knobH);
+	selector_->setFaceDiameter(Knob::kEngineRailDiameter);
+	selector_->setVisible(live(pt::at(pt::Global::Selector))); // Cycle does not read it (the honesty rule)
+	x += kSelectorWidth + kGap;
+	// THE GROOVE UNIT, boxed: Humanize's cell, Wobble, Wobble's amount.
+	const float boxX = x;
+	x += kGap;
+	const float cellW = std::max(humanize_->minimumWidth(), 116.0f);
+	humanize_->setFaceDiameter(Knob::kEngineRailDiameter);
+	humanize_->setBounds(x, bodyY, cellW, knobH);
+	(void)humanize_->refresh();
+	x += cellW + kGap;
+	const auto seat = [&](pt::Global g) -> Seat& {
+		return *std::find_if(strip_.begin(), strip_.end(), [&](const Seat& s) { return s.param == pt::at(g); });
+	};
+	const auto put = [&](pt::Global g, float sx, float sy, float width) {
+		Seat& s = seat(g);
+		s.widget->setVisible(live(s.param));
+		s.widget->setBounds(sx, sy, width, s.height);
+	};
+	put(pt::Global::Wobble, x, bodyY + 0.5f * (knobH - ValueBox::kCompactHeight), seat(pt::Global::Wobble).width);
+	x += seat(pt::Global::Wobble).width + kPillGap;
+	put(pt::Global::WobbleAmount, x, bodyY, seat(pt::Global::WobbleAmount).width);
+	x += seat(pt::Global::WobbleAmount).width + kGap;
+	grooveBox_ = { boxX, top, x - boxX, kStripHeight };
+	x += kGap;
+	// HOW IT IS PLAYED: Keys over Latch and Cycle.
+	const float keysW = seat(pt::Global::Keys).width;
+	const float upper = bodyY + 0.5f * (knobH * 0.5f - kRowItem);
+	const float lower = upper + knobH * 0.5f;
+	put(pt::Global::Keys, x, upper + 0.5f * (kRowItem - ValueBox::kCompactHeight), keysW);
+	put(pt::Global::Latch, x, lower, seat(pt::Global::Latch).width);
+	put(pt::Global::PlayMode, x + keysW - seat(pt::Global::PlayMode).width, lower, seat(pt::Global::PlayMode).width);
+	x += keysW + kGap;
+	// THE FOLDS.
+	moreButton_->setBounds(x, upper, 78.0f, kRowItem);
+	outputsButton_->setBounds(x, lower, 78.0f, kRowItem);
+	// AND FROM THE RIGHT: Velocity last (the window's last slot), Nudge before it.
+	const float right = static_cast<float>(width()) - kPad;
+	const float mid = bodyY + 0.5f * (knobH - kRowItem);
+	const float velocityX = right - seat(pt::Global::Velocity).width;
+	put(pt::Global::Velocity, velocityX, mid, seat(pt::Global::Velocity).width);
+	put(pt::Global::Nudge, velocityX - kGap - seat(pt::Global::Nudge).width, mid, seat(pt::Global::Nudge).width);
+}
+
+std::array<float, gn::kPinCount> PatternExpanded::terrainTraits() const {
+	std::vector<float> row(pt::kParamCount);
+	const size_t present = host_.fieldsPresentAt(device_);
+	for (size_t i = 0; i < row.size(); ++i) {
+		row[i] = i < present ? host_.fieldAt(device_, i) : static_cast<float>(pt::kParamDescs[i].def);
+	}
+	const pt::Settings s = pt::settingsOf(row.data(), row.size());
+	gn::Pins pins;
+	pins.amount.fill(0.5f); // the field's own value, bit for bit (`fieldWithOverride`)
+	pins.on.fill(true);
+	const gn::Wide wide = gn::wideOf(pt::PatternDevice::placeOf(s.patterns[focus_], terrain_->handNow().residue), pins,
+	                                 pt::recipeFor(s, focus_, pins.on).warp);
+	return wide.pinned;
+}
+
+void PatternExpanded::refreshTraits() {
+	const std::array<float, gn::kPinCount> terrain = terrainTraits();
+	for (size_t i = 0; i < pills_.size(); ++i) {
+		pills_[i]->setTerrain(terrain[i]);
+	}
+	refreshGroove();
+	refreshOutputsMark();
+}
+
+void PatternExpanded::refreshGroove() {
+	// WOBBLE'S AMOUNT IS GREY WHILE WOBBLE IS 0 (there is nothing to scale; the box beside it wakes it).
+	const size_t wobble = pt::at(pt::Global::Wobble);
+	wobbleAmount_->setActive(host_.fieldAt(device_, wobble) != 0.0f || host_.modulatedFieldAt(device_, wobble) != 0.0f);
+}
+
+void PatternExpanded::refreshOutputsMark() {
+	FoldButton::Mark mark = FoldButton::Mark::None;
+	for (size_t n = 0; n < arms_.size(); ++n) {
+		const backplane::Source source = backplane::Source::output(device_, n);
+		if (mod_ != nullptr && mod_->armed() && mod_->source() == source) {
+			mark = FoldButton::Mark::Armed;
+			break;
+		}
+		if (mark == FoldButton::Mark::None) {
+			bool routed = false;
+			host_.forEachRouteFrom(source, &routed, [](void* out, backplane::Destination) { *static_cast<bool*>(out) = true; });
+			if (routed || !host_.innerRoutesFrom(source).empty()) {
+				mark = FoldButton::Mark::Routed;
+			}
+		}
+	}
+	outputsButton_->setMark(mark);
 }
 
 void PatternExpanded::refreshReadouts() {
-	// A SLIDER BANK READS ITS VALUES: each amount-only pill prints its control's text at its right end.
-	for (const auto* bank : { &patternBank_, &globalBank_ }) {
-		for (const Seat& s : *bank) {
+	// EACH AMOUNT PILL PRINTS ITS CONTROL'S TEXT at its right end.
+	for (const auto* seats : { &phrase_, &strip_, &more_ }) {
+		for (const Seat& s : *seats) {
 			if (auto* pill = dynamic_cast<FaderPill*>(s.widget)) {
 				pill->setReadout(control(s.param).text());
 			}
@@ -1537,11 +1723,10 @@ void PatternExpanded::refreshReadouts() {
 }
 
 visage::Point PatternExpanded::minimumSize() const {
-	const float knobs = Knob::columnHeight(Knob::kEngineRailDiameter);
-	const float pins = 3.0f * (kPillHeight + kPillGap);
-	const float h = 2.0f * kPad + kTabsHeight + kCycleRow + kGap + kTerrainHeight + StepInspector::kHeight + kGap + pins + kGap + kGap + knobs + 3.0f * kGap
-	                + 2.0f * (kPillHeight + kPillGap) + kGap + kSourceRows * kCardOutputStripHeight;
-	return { 2.0f * kPad + kTerrainWidth + kGap + 380.0f, h };
+	// THE CYCLE ROW AND A PHRASE OF TWO ROWS (Drum's one and its lane bank take the same) are always budgeted.
+	const float h = kPad + kTabsHeight + kCycleRow + kGap + 2.0f * kRowItem + kPillGap + 2.0f * kPillGap
+	                + TerrainCluster::heightFor(kPadHeight) + kGap + kLaneHeight + kPillGap + kRowItem + kGap + kStripHeight + kPad;
+	return { kWidth, h };
 }
 
 void PatternExpanded::resized() {
@@ -1550,6 +1735,20 @@ void PatternExpanded::resized() {
 
 void PatternExpanded::draw(visage::Canvas& canvas) {
 	PatternTabs::drawPanel(canvas, panel_.x(), panel_.y(), panel_.width(), panel_.height());
+	static constexpr const char* kTitles[kTraitGroups] = { "PITCH", "RHYTHM", "PHRASE" };
+	for (size_t g = 0; g < kTraitGroups; ++g) {
+		drawSectionHeading(canvas, kTitles[g], groupHeads_[g].x(), groupHeads_[g].y(), groupHeads_[g].width());
+	}
+	// THE GROOVE UNIT'S BOX: Humanize and Wobble are one thing.
+	canvas.setColor(withAlpha(kLine, 0.8f));
+	canvas.roundedRectangleBorder(grooveBox_.x(), grooveBox_.y(), grooveBox_.width(), grooveBox_.height(), 6.0f, 1.0f);
+	canvas.setColor(kMuted);
+	canvas.text("GROOVE", font(kKnobLabelSize), visage::Font::kLeft, grooveBox_.x() + kGap, grooveBox_.y() + 1.0f, grooveBox_.width(),
+	            kGrooveHead);
+	if (moreOpen_ || outputsOpen_) {
+		canvas.setColor(withAlpha(kLine, 0.8f));
+		canvas.roundedRectangleBorder(drawer_.x(), drawer_.y(), drawer_.width(), drawer_.height(), 6.0f, 1.0f);
+	}
 }
 
 DeviceControl& PatternExpanded::controlForTest(size_t index) const { return control(index); }
@@ -1625,6 +1824,8 @@ bool PatternExpanded::updateContent() {
 		relaid = true;
 	}
 	refreshReadouts();
+	refreshTraits();
+	cluster_->refresh();
 	// THE PLAYING DOT, as the card's: on Cycle the device's playhead names the tab (the row cannot); else the selector's.
 	if (std::lround(host_.fieldAt(device_, pt::at(pt::Global::PlayMode))) == static_cast<long>(pt::PlayMode::Cycle)) {
 		uint32_t ordinal = mod::Playhead::kIdle;

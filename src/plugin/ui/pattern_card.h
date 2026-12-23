@@ -345,6 +345,10 @@ private:
 	size_t playing_ = mod::arp::pat::kPatterns;
 };
 
+/// The Pattern selector's control reading compactly ("1 · C Maj"), for a knob as narrow as the card's and the window's.
+[[nodiscard]] std::unique_ptr<DeviceControl> makePatternSelectorControl(backplane::DeviceHost& host, DeviceInstanceId id, ModState* mod,
+                                                                       EditHistory* history);
+
 class PatternCard final : public FxCard, public PagedControls {
 public:
 	PatternCard(backplane::DeviceHost& host, WidgetRegistry& registry, DeviceInstanceId id, Notifier* notifier = nullptr,

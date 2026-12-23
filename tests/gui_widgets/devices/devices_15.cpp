@@ -492,6 +492,7 @@ TEST_CASE("Pattern's Cycle (design §7.6): on Cycle the selector is not drawn an
 	auto view = ui::makeExpandedView(f.deviceHost, &f.bridge, registry, id, pt::kDescriptor);
 	auto* window = dynamic_cast<ui::PatternExpanded*>(view.get());
 	REQUIRE(window != nullptr);
+	window->setMoreOpen(true); // Seed and Play's neighbours are folded into More
 	window->setBounds(0.0f, 0.0f, 900.0f, 1400.0f);
 	const size_t selector = pt::at(pt::Global::Selector);
 	const size_t seed = pt::at(pt::Global::Seed);
@@ -571,6 +572,7 @@ TEST_CASE("Pattern's per-tab Transpose (design §7.7): the window shows the focu
 	auto view = ui::makeExpandedView(f.deviceHost, &f.bridge, registry, id, pt::kDescriptor);
 	auto* window = dynamic_cast<ui::PatternExpanded*>(view.get());
 	REQUIRE(window != nullptr);
+	window->setMoreOpen(true); // the device's pair is folded into More
 	window->setBounds(0.0f, 0.0f, 900.0f, 1400.0f);
 	const auto has = [](const std::set<size_t>& s, size_t i) { return s.count(i) != 0; };
 	for (size_t focus = 0; focus < pt::kPatterns; ++focus) {
@@ -1305,7 +1307,7 @@ const visage::Frame* frameOffering(const visage::Frame* root, const feathers::de
 }
 } // namespace
 
-TEST_CASE("the Pattern window is composed: the terrain's own controls lie in it, switches are chips, the rest a slider bank, Humanize SKLITTER's zone cell") {
+TEST_CASE("the Pattern window is composed: the terrain is the shared cluster with Rotate on the pad, switches are chips, the amounts pills, Humanize SKLITTER's zone cell") {
 	// Rotate and the other terrain controls sit close to the terrain, even in it as in the other effects; no single
 	// toggle holds a whole cell, and knobs that can be are compact slider banks; Swing/Humanize is a zone knob. By value,
 	// at every focus.
@@ -1327,22 +1329,29 @@ TEST_CASE("the Pattern window is composed: the terrain's own controls lie in it,
 	for (size_t focus = 0; focus < pt::kPatterns; ++focus) {
 		CAPTURE(focus);
 		window->showPage(focus);
+		// THE CLUSTER'S COORDINATES: the pad and what it holds are its children.
 		const visage::Bounds map = window->terrain().bounds();
 		for (const Field fld : { Field::Rotate, Field::Zone, Field::ZoneOffset, Field::Gamma }) {
 			CAPTURE(static_cast<int>(fld));
 			const visage::Frame* w = frameOffering(window, pt::kDescriptor, pt::at(focus, fld));
 			REQUIRE(w != nullptr);
 			CHECK(w->isVisible());
+			CHECK(w->parent() == &window->clusterForTest());
 			const visage::Bounds b = w->bounds();
 			CHECK(b.x() >= map.x());
 			CHECK(b.right() <= map.right());
-			CHECK(b.y() >= map.y());
-			CHECK(b.bottom() <= map.bottom());
+			if (fld == Field::Rotate) {
+				CHECK(b.y() >= map.y());
+				CHECK(b.bottom() <= map.bottom());
+			}
+			else {
+				CHECK(b.y() >= map.bottom()); // under the pad
+			}
 		}
 		CHECK(dynamic_cast<const ui::GammaBox*>(frameOffering(window, pt::kDescriptor, pt::at(focus, Field::Rotate))) != nullptr);
 		CHECK(dynamic_cast<const ui::GammaBox*>(frameOffering(window, pt::kDescriptor, pt::at(focus, Field::Gamma))) != nullptr);
 	}
-	// SWITCHES ARE CHIPS; CONTINUOUS CONTROLS A SLIDER BANK (the selector excepted: it reads better as a knob).
+	// SWITCHES ARE CHIPS; CONTINUOUS CONTROLS PILLS (the selector and the groove's amount excepted: knobs).
 	window->showPage(0);
 	for (size_t i = 0; i < pt::kParamCount; ++i) {
 		const auto& d = pt::kParamDescs[i];
@@ -1360,7 +1369,7 @@ TEST_CASE("the Pattern window is composed: the terrain's own controls lie in it,
 		if (offOn) {
 			CHECK(dynamic_cast<const ui::SwitchChip*>(w) != nullptr);
 		}
-		CHECK((dynamic_cast<const ui::Knob*>(w) == nullptr || i == pt::at(pt::Global::Selector)));
+		CHECK((dynamic_cast<const ui::Knob*>(w) == nullptr || i == pt::at(pt::Global::Selector) || i == pt::at(pt::Global::WobbleAmount)));
 	}
 	for (const Field fld : { Field::Rate, Field::Length, Field::Gate, Field::Accent }) {
 		CHECK(dynamic_cast<const ui::FaderPill*>(frameOffering(window, pt::kDescriptor, pt::at(0, fld))) != nullptr);

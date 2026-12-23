@@ -2636,6 +2636,13 @@ target_include_directories(test_drum_window PRIVATE ${CMAKE_SOURCE_DIR}/libs/doc
 add_test(NAME drum-window COMMAND ${CMAKE_SOURCE_DIR}/scripts/venue-xvfb.sh run -- $<TARGET_FILE:test_drum_window>)
 set_tests_properties(drum-window PROPERTIES LABELS "headless-incompatible")
 
+# THE PATTERN WINDOW'S LAYOUT (the same check), its trait pills, drawers and groove unit.
+add_executable(test_pattern_window test_pattern_window.cpp)
+target_link_libraries(test_pattern_window PRIVATE feathers-impl feathers-warnings)
+target_include_directories(test_pattern_window PRIVATE ${CMAKE_SOURCE_DIR}/libs/doctest ${CMAKE_SOURCE_DIR}/src)
+add_test(NAME pattern-window COMMAND ${CMAKE_SOURCE_DIR}/scripts/venue-xvfb.sh run -- $<TARGET_FILE:test_pattern_window>)
+set_tests_properties(pattern-window PROPERTIES LABELS "headless-incompatible")
+
 # THE PATTERN WINDOW'S LIKES held to the Drum's standard: unlike on the heart, Clear, undo, marks clear of the boxes in the map.
 add_executable(test_pattern_likes_gui test_pattern_likes_gui.cpp)
 target_link_libraries(test_pattern_likes_gui PRIVATE feathers-impl feathers-warnings)

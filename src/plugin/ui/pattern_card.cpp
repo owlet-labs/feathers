@@ -1441,6 +1441,11 @@ private:
 
 } // namespace
 
+std::unique_ptr<DeviceControl> makePatternSelectorControl(backplane::DeviceHost& host, DeviceInstanceId id, ModState* mod,
+                                                          EditHistory* history) {
+	return std::make_unique<CompactSelector>(host, id, mod, history);
+}
+
 PatternCard::PatternCard(backplane::DeviceHost& host, WidgetRegistry&, DeviceInstanceId id, Notifier* notifier,
                          ModState* mod, EditHistory* history)
     : host_(host), device_(id), notifier_(notifier), mod_(mod), history_(history) {

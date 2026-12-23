@@ -247,6 +247,7 @@ TEST_CASE("Pattern's sources on the surfaces (design §7.10): the card shows the
 	auto* window = dynamic_cast<ui::PatternExpanded*>(view.get());
 	REQUIRE(window != nullptr);
 	window->setModulation(&mod, nullptr);
+	window->setOutputsOpen(true); // the arm strip is folded behind its button
 	const visage::Point min = window->minimumSize();
 	window->setBounds(0.0f, 0.0f, min.x, min.y);
 	const auto shownArms = [&]() {
@@ -611,6 +612,9 @@ TEST_CASE("Pattern's Run (Note mode replaces Only w/ Transport): one segmented r
 	ui::WidgetRegistry registry;
 	auto view = ui::makeExpandedView(f.deviceHost, &f.bridge, registry, dev, pt::kDescriptor);
 	REQUIRE(view != nullptr);
+	auto* window = dynamic_cast<ui::PatternExpanded*>(view.get());
+	REQUIRE(window != nullptr);
+	window->setMoreOpen(true); // Run is folded into More
 	view->setBounds(0.0f, 0.0f, std::max(view->minimumSize().x, 900.0f), std::max(view->minimumSize().y, 600.0f));
 	const size_t run = pt::at(pt::Global::Run);
 	std::vector<ui::SegmentedControl*> segs;
@@ -1175,6 +1179,7 @@ TEST_CASE("Pattern's note range in the window: Lowest and Highest show as note n
 	REQUIRE(view != nullptr);
 	auto* window = dynamic_cast<ui::PatternExpanded*>(view.get());
 	REQUIRE(window != nullptr);
+	window->setMoreOpen(true); // Lowest and Highest are folded into More
 	window->setBounds(0.0f, 0.0f, std::max(window->minimumSize().x, 900.0f), std::max(window->minimumSize().y, 600.0f));
 	const auto boxOf = [&](const char* key) -> ui::ValueBox* {
 		std::vector<visage::Frame*> stack { window };

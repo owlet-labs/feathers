@@ -69,6 +69,7 @@ public:
 		float rotateHeight = 0.0f;
 		std::array<visage::Frame*, 3> place {};        ///< Zone, Offset, Gamma
 		std::vector<RowPart> verbs;                    ///< Like and Mutate, then the travel
+		float padHeight = 160.0f;                      ///< a device with room may give the map more
 	};
 	static constexpr float kWidth = 300.0f;
 	static constexpr float kPadHeight = 160.0f;
@@ -78,9 +79,14 @@ public:
 	static constexpr float kGap = 4.0f;
 	static constexpr float kRotateWidth = 96.0f;
 	static constexpr float kInset = 6.0f;
+	/// The height for a pad `padHeight` tall.
+	static constexpr float heightFor(float padHeight) { return kHeaderHeight + padHeight + kGap + kBoxHeight + kGap + kRowHeight; }
 	static constexpr float kHeight = kHeaderHeight + kPadHeight + kGap + kBoxHeight + kGap + kRowHeight;
 
 	explicit TerrainCluster(Parts parts);
+	/// Lets the old parts go and takes these, for an owner that rebuilds them (a device with a tab per terrain). The old
+	/// frames must still be alive; the owner destroys them afterwards.
+	void rebind(Parts parts);
 	void resized() override;
 	void draw(visage::Canvas& canvas) override;
 	void setHistory(EditHistory* history);
@@ -92,6 +98,7 @@ public:
 	[[nodiscard]] HistoryButton& redoForTest() { return redo_; }
 
 private:
+	void adopt();
 	Parts parts_;
 	HistoryButton undo_ { false };
 	HistoryButton redo_ { true };

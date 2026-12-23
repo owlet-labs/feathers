@@ -289,18 +289,21 @@ visage::Frame* MarbleExpanded::widgetForTest(mbl::Param p) const {
 	case mbl::Param::ClackClick:
 	case mbl::Param::ClackChime:
 	case mbl::Param::ClackStone:
-	case mbl::Param::ClackTin: return clackMaterial_.get();
+	case mbl::Param::ClackTin:
+	case mbl::Param::ClackTwist: return clackMaterial_.get();
 	case mbl::Param::ObstacleKind:
 	case mbl::Param::ObstacleGaps:
 	case mbl::Param::ObstacleBumpers:
 	case mbl::Param::ObstacleRampVar:
-	case mbl::Param::ObstacleGravity: return obstacle_.get();
+	case mbl::Param::ObstacleGravity:
+	case mbl::Param::ObstacleTwist: return obstacle_.get();
 	case mbl::Param::ObstacleAmount: return obstacleAmount_.get();
 	case mbl::Param::SpaceKind:
 	case mbl::Param::SpaceDepth:
 	case mbl::Param::SpaceSpread:
-	case mbl::Param::SpaceDoppler:
-	case mbl::Param::SpaceEcho: return space_.get();
+	case mbl::Param::SpaceBinaural:
+	case mbl::Param::SpaceEcho:
+	case mbl::Param::SpaceTwist: return space_.get();
 	case mbl::Param::SpaceAmount: return spaceAmount_.get();
 	case mbl::Param::ClackVar: return clackVar_.get();
 	case mbl::Param::HpWet: return hp_->hertz();

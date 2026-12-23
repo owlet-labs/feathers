@@ -105,6 +105,17 @@ public:
 	[[nodiscard]] int levelForTest(int slot) const noexcept { return slots_[static_cast<size_t>(slot)].level; }
 	[[nodiscard]] double alongForTest(int slot) const noexcept { return slots_[static_cast<size_t>(slot)].x; }
 	[[nodiscard]] double panForTest(int slot) const noexcept { return slots_[static_cast<size_t>(slot)].pan; }
+	/// THE DROP's ORDER, from 1 since reset: what Twist deals a marble's material, and Spread its line, from.
+	[[nodiscard]] uint64_t serialForTest(int slot) const noexcept { return slots_[static_cast<size_t>(slot)].serial; }
+	/// HOW DEEP DEPTH TAKES RAMP `level` this tick: its gain.
+	[[nodiscard]] double depthGainForTest(int level) const noexcept { return depthGain_[static_cast<size_t>(level)]; }
+	[[nodiscard]] double hopForTest(int slot) const noexcept { return slots_[static_cast<size_t>(slot)].hop; }
+	/// A MARBLE's FAR-EAR LAG (samples) and shadow coefficient, as the tick set them, and which ear is far.
+	[[nodiscard]] double binauralDelayForTest(int slot) const noexcept { return slots_[static_cast<size_t>(slot)].binauralDelay; }
+	[[nodiscard]] double shadowCoefForTest(int slot) const noexcept { return slots_[static_cast<size_t>(slot)].shadowCoef; }
+	[[nodiscard]] bool farLeftForTest(int slot) const noexcept { return slots_[static_cast<size_t>(slot)].farLeft; }
+	/// RAMP `level`'s HOLES this tick.
+	[[nodiscard]] const Gaps& gapsForTest(int level) const noexcept { return gaps_[static_cast<size_t>(level)]; }
 	/// THE RESTITUTION THIS RAMP's TRAIN WAS TAKEN WITH.
 	[[nodiscard]] double restitutionForTest(int slot) const noexcept { return slots_[static_cast<size_t>(slot)].e; }
 	/// A CLACK PARTIAL's PITCH AND T60 as last rung, read back from its rotation.
@@ -158,6 +169,19 @@ private:
 		double rampT = 0.0;     ///< samples it has moved on this ramp since its first landing (`speedOf`)
 		int bumps = 0;          ///< bumpers' throws on this ramp
 		double depthState = 0.0; ///< Depth's lowpass on its sound
+		// BINAURAL: which ear is far, its lag (samples) and its shadow's coefficient, set on the tick; its line's write
+		// place, the shadow's state, and how many samples the far ear has still to hear.
+		bool farLeft = false;
+		double hop = 0.0;        ///< Binaural's sideways offset across the field now (`binauralGlideOf`)
+		double hopFrom = 0.0;    ///< where the glide set off from at the last landing
+		double hopTo = 0.0;      ///< and where it is going (`binauralHopOf`)
+		double hopAge = 0.0;     ///< samples since that landing
+		double hopLength = 1.0;  ///< its replay's length: the glide's
+		double binauralDelay = 0.0;
+		double shadowCoef = 1.0;
+		int binauralWrite = 0;
+		double shadowState = 0.0;
+		int binauralHeld = 0;
 		double fall = 0.1;      ///< this ramp's fall, seconds, latched when it left the ramp above
 		double e = 0.5;         ///< this ramp's restitution, latched with it
 		int train = 1;          ///< landings in this ramp's train
@@ -206,6 +230,12 @@ private:
 	/// OFF THIS RAMP AND ONTO THE NEXT (through a gap, or off its end): straight down, so the same place across.
 	void dropToNext(Slot& s, int levels, double across) noexcept;
 	void latchSpace() noexcept;
+	/// THE MATERIAL THIS MARBLE RINGS (the chosen one, or under Twist its own) and its value's ramp share.
+	[[nodiscard]] ClackKind materialOf(const Slot& s) const noexcept;
+	[[nodiscard]] double rampShareOf(const Slot& s) const noexcept;
+	[[nodiscard]] size_t binauralAt(int slot) const noexcept {
+		return static_cast<size_t>(slot) * static_cast<size_t>(binauralMax_);
+	}
 	[[nodiscard]] size_t bufferAt(int slot) const noexcept {
 		return static_cast<size_t>(slot) * static_cast<size_t>(maxSlice_);
 	}
@@ -270,6 +300,8 @@ private:
 	/// are this tick.
 	std::array<double, kMaxLevels> rollSamples_ {};
 	double gravityTime_ = 1.0;
+	std::array<float, kObstacles> obstacleAmounts_ {}; ///< how much of each obstacle, this tick (`kindAmountsOf`)
+	std::array<float, kSpaces> spaceAmounts_ {};       ///< and of each space
 	bool gapsOn_ = false;
 	std::array<Gaps, kMaxLevels> gaps_ {};
 	bool bumpersOn_ = false;
@@ -278,7 +310,9 @@ private:
 	std::array<double, kMaxLevels> depthGain_ {};
 	std::array<double, kMaxLevels> depthCoef_ {};
 	bool spreadOn_ = false;
-	bool dopplerOn_ = false;
+	bool binauralOn_ = false;
+	std::vector<float> binauralBuffer_; ///< kSlots x binauralMax_, each slot's far-ear line, sized in `prepare`
+	int binauralMax_ = 2;
 	// THE ECHO: kEchoCombs combs a side, sized in `prepare` for the longest; each its length and write place.
 	std::vector<float> echoBuffer_;
 	int echoMax_ = 1;

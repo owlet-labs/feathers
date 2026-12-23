@@ -8987,3 +8987,70 @@ TEST_CASE("Marble Run's picture draws the obstacles the engine runs: Gaps' holes
 	}
 	CHECK(view->slopeAt(0) != doctest::Approx(view->slopeAt(1)));
 }
+
+TEST_CASE("Marble Run under Twist draws every obstacle at its share, and each kind cell shows Twist's own value") {
+	namespace mbl = fx::marble;
+	Fixture f;
+	const DeviceInstanceId id = f.add(mbl::kTraits.tag);
+	REQUIRE(id != kNoInstance);
+	constexpr float kAmount = 0.8f;
+	constexpr float kTwist = 0.7f;
+	f.bridge.setField(id, static_cast<size_t>(mbl::Param::Levels), 3.0f);
+	f.bridge.setField(id, static_cast<size_t>(mbl::Param::ObstacleAmount), kAmount);
+	f.bridge.setField(id, static_cast<size_t>(mbl::Param::ObstacleKind), static_cast<float>(mbl::ObstacleKind::Twist));
+	f.bridge.setField(id, static_cast<size_t>(mbl::Param::ObstacleTwist), kTwist);
+	f.bridge.setField(id, static_cast<size_t>(mbl::Param::ObstacleRampVar), 0.4f);
+	f.bridge.setField(id, static_cast<size_t>(mbl::Param::ClackMaterial), static_cast<float>(mbl::ClackKind::Twist));
+	f.bridge.setField(id, static_cast<size_t>(mbl::Param::SpaceKind), static_cast<float>(mbl::SpaceKind::Twist));
+	f.bridge.drain();
+	ui::WidgetRegistry registry;
+	ui::MarbleExpanded window(f.bridge, registry, id);
+	window.setBounds(0, 0, window.minimumSize().x, window.minimumSize().y);
+	window.resized();
+	(void)window.updateContent();
+	ui::MarbleView* view = window.viewForTest();
+	REQUIRE(view != nullptr);
+	const auto share = [&](mbl::ObstacleKind k) {
+		return static_cast<float>(kAmount * mbl::twistWeightOf(static_cast<size_t>(k), kTwist));
+	};
+	// EVERY OBSTACLE AT ONCE, each at Amount x its weight: the holes, the post and the tilts all drawn
+	REQUIRE(share(mbl::ObstacleKind::Gaps) > 0.0f);
+	REQUIRE(share(mbl::ObstacleKind::Gaps) < kAmount);
+	for (int level = 0; level < 3; ++level) {
+		CAPTURE(level);
+		const mbl::Gaps g = mbl::gapsOf(level, 0.0f, share(mbl::ObstacleKind::Gaps));
+		double drawn = 0.0;
+		for (const auto& sp : view->spansOf(level)) {
+			drawn += sp.to - sp.from;
+		}
+		double holes = 0.0; // the holes' own widths, where they do not overlap
+		constexpr int kGrid = 20000;
+		for (int i = 0; i < kGrid; ++i) {
+			holes += mbl::inGap(g, (i + 0.5) / kGrid) ? 1.0 / kGrid : 0.0;
+		}
+		CHECK(holes > 0.0);
+		CHECK(drawn == doctest::Approx(1.0 - holes).epsilon(1e-3));
+		const float slope = f.bridge.fieldAt(id, static_cast<size_t>(mbl::Param::Slope));
+		CHECK(view->slopeAt(level) == doctest::Approx(mbl::rampSlopeOf(level, slope, 0.4f, share(mbl::ObstacleKind::RampVar))));
+	}
+	CHECK(view->bumperHeight()
+	      == doctest::Approx(std::max(3.0, mbl::bumperOf(0.0f, share(mbl::ObstacleKind::Bumpers)).reach * 0.8 * view->rampGap())));
+	// THE CELLS SHOW TWIST's OWN VALUE under Twist, though every kind's value is live then; a kind's own under that kind
+	const auto active = [&](mbl::Param kind) {
+		auto* cell = dynamic_cast<ui::ModeValueCell*>(window.widgetForTest(kind));
+		REQUIRE(cell != nullptr);
+		return cell->activeParam();
+	};
+	CHECK(active(mbl::Param::ClackMaterial) == static_cast<long>(mbl::Param::ClackTwist));
+	CHECK(active(mbl::Param::ObstacleKind) == static_cast<long>(mbl::Param::ObstacleTwist));
+	CHECK(active(mbl::Param::SpaceKind) == static_cast<long>(mbl::Param::SpaceTwist));
+	f.bridge.setField(id, static_cast<size_t>(mbl::Param::ObstacleKind), static_cast<float>(mbl::ObstacleKind::Bumpers));
+	f.bridge.setField(id, static_cast<size_t>(mbl::Param::ClackMaterial), static_cast<float>(mbl::ClackKind::Tin));
+	f.bridge.drain();
+	(void)window.updateContent();
+	CHECK(active(mbl::Param::ObstacleKind) == static_cast<long>(mbl::Param::ObstacleBumpers));
+	CHECK(active(mbl::Param::ClackMaterial) == static_cast<long>(mbl::Param::ClackTin));
+	// AND THE PICTURE BACK TO ONE: Bumpers alone, at the whole Amount
+	CHECK(view->spansOf(0).size() == 1);
+	CHECK(view->bumperHeight() == doctest::Approx(std::max(3.0, mbl::bumperOf(0.0f, kAmount).reach * 0.8 * view->rampGap())));
+}

@@ -51,7 +51,10 @@ std::unique_ptr<ModeValueCell> marbleKindCell(device::Modulatable& kind, const c
 		zones.push_back({ names[i], {}, faces[i] });
 	}
 	auto cell = std::make_unique<ModeValueCell>(kind, caption, std::move(zones), std::move(relevant));
-	for (size_t k = 0; k < count; ++k) {
+	// TWIST's BOX FIRST: under Twist every kind's value is live (it mixes them all), and the cell shows the first live
+	// follower, so it is Twist's own value that is shown then; under any other kind Twist's is not live and that kind's is.
+	for (size_t n = 0; n < count; ++n) {
+		const size_t k = (n + count - 1) % count;
 		const auto p = static_cast<mbl::Param>(static_cast<int>(firstValue) + static_cast<int>(k));
 		auto box = std::make_unique<ValueBox>(controlOf(p), "");
 		box->setCompact(true);
@@ -248,7 +251,8 @@ visage::Frame* MarbleCard::widgetForTest(mbl::Param p) const {
 	case mbl::Param::ClackClick:
 	case mbl::Param::ClackChime:
 	case mbl::Param::ClackStone:
-	case mbl::Param::ClackTin: return clackMaterial_.get();
+	case mbl::Param::ClackTin:
+	case mbl::Param::ClackTwist: return clackMaterial_.get();
 	case mbl::Param::ClackVar: return clackVar_.get();
 	case mbl::Param::Mix: return mix_.get();
 	default: return nullptr;

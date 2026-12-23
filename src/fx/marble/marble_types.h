@@ -85,18 +85,21 @@ enum class Param : int {
 	ClackChime,
 	ClackStone,
 	ClackTin,
+	ClackTwist,  ///< Twist's own value: which materials the marbles are dealt, and how many of each (`twistWeightOf`)
 	ClackVar,    ///< 0..1: how far each marble's own tick strays in pitch and ring, fixed at its drop
 	ObstacleKind,    ///< what is on the track (`ObstacleKind`), a mode cell: each kind keeps its own value below
 	ObstacleGaps,    ///< each kind's own value, unbounded: the phi triangles behind it place and shape that obstacle
 	ObstacleBumpers,
 	ObstacleRampVar,
 	ObstacleGravity,
+	ObstacleTwist,   ///< Twist's own value: how much of each obstacle there is in the mix (`twistWeightOf`)
 	ObstacleAmount,  ///< 0..1: how much of the obstacle there is; 0 none
 	SpaceKind,       ///< where the run is (`SpaceKind`), a mode cell: each kind keeps its own value below
 	SpaceDepth,      ///< each kind's own value, unbounded
 	SpaceSpread,
-	SpaceDoppler,
+	SpaceBinaural,
 	SpaceEcho,
+	SpaceTwist,      ///< Twist's own value: how much of each space there is in the mix
 	SpaceAmount,     ///< 0..1: how much of it; 0 none
 	HpWet,       ///< log2(Hz): the marbles' highpass, after them and inside the mix (`fx/wet_highpass.h`); bottom off
 	SubThru,     ///< Off/On: give back from the dry what HP Wet took
@@ -106,8 +109,8 @@ enum class Param : int {
 };
 
 inline constexpr const char* kOffOnNames[] = { "Off", "On" };
-/// EIGHT CLACK MATERIALS (`ClackKind`), each with its own value control from Param::ClackGlass on.
-inline constexpr size_t kClackKindCount = 8;
+/// EIGHT CLACK MATERIALS AND TWIST (`ClackKind`), each with its own value control from Param::ClackGlass on.
+inline constexpr size_t kClackKindCount = 9;
 
 /// THE TRIG DROPS A MARBLE UNDER EVERY FEED (Sample & Hold's rule for its clock), so the pad drops one by hand on any of
 /// them; `Trig` as the Feed means the Trig and nothing else — a sequencer's or a modulator's drops alone.
@@ -356,10 +359,17 @@ struct PanGains {
 /// CLACK MATERIAL IS A KIND, AND EACH MATERIAL KEEPS ITS OWN UNBOUNDED VALUE: the dropdown picks the material, and turning
 /// that material's value walks its own parameter and its colour (`clackColour`) — never into the next material, which a
 /// zoned coordinate did. 0 is each one's centre, uncoloured: Glass at 0 is the first tick this device had.
-enum class ClackKind : int { Glass, Steel, Wood, Bell, Click, Chime, Stone, Tin, kCount };
+///
+/// TWIST, THE LAST CHOICE, IS NO MATERIAL: under it each marble is dealt one of the eight (`twistMaterialOf`) and rings that
+/// one at that one's own value, so a pile-up is glass on stone on tin. Twist's own value says which are dealt, and how often.
+enum class ClackKind : int { Glass, Steel, Wood, Bell, Click, Chime, Stone, Tin, Twist, kCount };
 inline constexpr uint32_t kClackKinds = static_cast<uint32_t>(ClackKind::kCount);
-inline constexpr const char* kClackKindNames[] = { "Glass", "Steel", "Wood", "Bell", "Click", "Chime", "Stone", "Tin" };
+/// THE MATERIALS PROPER, Twist not among them.
+inline constexpr size_t kClackMaterials = static_cast<size_t>(ClackKind::Twist);
+inline constexpr const char* kClackKindNames[] = { "Glass", "Steel", "Wood", "Bell", "Click", "Chime", "Stone", "Tin",
+	                                                "Twist" };
 static_assert(std::size(kClackKindNames) == kClackKinds);
+static_assert(kClackKindCount == kClackKinds);
 inline constexpr double kClackCoordMax = 8388608.0;
 
 /// A MATERIAL AND ITS PARAMETER, 0..1.
@@ -421,6 +431,7 @@ using ClackRecipe = std::array<ClackPartial, kClackPartials>;
 		set(1, octave * 1.59, 0.7, 0.025);
 		set(2, octave * 2.14, 0.5, 0.025);
 		break;
+	case ClackKind::Twist: // never rung as itself: resolved to the marble's own material first (`materialOf`)
 	case ClackKind::kCount:
 		break;
 	}
@@ -562,15 +573,18 @@ inline constexpr double kClackCeiling = 0.45;
 // run is, and each kind keeps its own unbounded value, whose phi triangles place and shape it. Amount is how much; at 0
 // nothing of either is computed into the render.
 
-enum class ObstacleKind : int { Gaps, Bumpers, RampVar, Gravity, kCount };
+// TWIST, EACH ONE'S LAST CHOICE, IS EVERY OTHER KIND AT ONCE, each at Amount x its weight (`kindAmountsOf`).
+enum class ObstacleKind : int { Gaps, Bumpers, RampVar, Gravity, Twist, kCount };
 inline constexpr uint32_t kObstacleKinds = static_cast<uint32_t>(ObstacleKind::kCount);
-inline constexpr const char* kObstacleKindNames[] = { "Gaps", "Bumpers", "Ramp Var", "Gravity" };
-inline constexpr const char* kObstacleKindFaceNames[] = { "Gaps", "Bump", "RampV", "Grav" };
+inline constexpr size_t kObstacles = static_cast<size_t>(ObstacleKind::Twist); ///< the kinds proper, Twist not among them
+inline constexpr const char* kObstacleKindNames[] = { "Gaps", "Bumpers", "Ramp Var", "Gravity", "Twist" };
+inline constexpr const char* kObstacleKindFaceNames[] = { "Gaps", "Bump", "RampV", "Grav", "Twist" };
 static_assert(std::size(kObstacleKindNames) == kObstacleKinds);
-enum class SpaceKind : int { Depth, Spread, Doppler, Echo, kCount };
+enum class SpaceKind : int { Depth, Spread, Binaural, Echo, Twist, kCount };
 inline constexpr uint32_t kSpaceKinds = static_cast<uint32_t>(SpaceKind::kCount);
-inline constexpr const char* kSpaceKindNames[] = { "Depth", "Spread", "Doppler", "Echo" };
-inline constexpr const char* kSpaceKindFaceNames[] = { "Depth", "Sprd", "Dopp", "Echo" };
+inline constexpr size_t kSpaces = static_cast<size_t>(SpaceKind::Twist);
+inline constexpr const char* kSpaceKindNames[] = { "Depth", "Spread", "Binaural", "Echo", "Twist" };
+inline constexpr const char* kSpaceKindFaceNames[] = { "Depth", "Sprd", "Binau", "Echo", "Twist" };
 static_assert(std::size(kSpaceKindNames) == kSpaceKinds);
 inline constexpr double kKindCoordMax = 8388608.0;
 
@@ -583,6 +597,72 @@ inline constexpr double kPhiOne = 1.618033988749895;       // φ
 /// A BIPOLAR TRIANGLE, -1..1: 0 at 0 and rising — the value banks' middle-at-0 reading.
 [[nodiscard]] inline double bipolarAt(double x) noexcept {
 	return 2.0 * clackTriangle(x + 0.25) - 1.0;
+}
+
+//-- TWIST ------------------------------------------------------------------------------------------//
+
+/// **TWIST: EVERY KIND AT ONCE, EACH BY ITS WEIGHT.** Kind k's weight is a phi triangle of Twist's own value at rate
+/// ½ φ^(k/2 - 1): 1 at 0, where every kind is in, fully, and each fading out and back at its own rate, rates whose troughs
+/// never line up. So turning Twist walks through combinations — two of them, three, one alone — never the same twice.
+[[nodiscard]] inline double twistWeightOf(size_t k, float value) noexcept {
+	const double c = std::isfinite(value) ? static_cast<double>(value) : 0.0;
+	const double rate = 0.5 * std::pow(kPhiOne, 0.5 * static_cast<double>(k) - 1.0);
+	return clackTriangle(c * rate + 0.5);
+}
+
+/// HOW MUCH OF EACH OF `N` KINDS: the chosen one at Amount and the others none — or, `kind` N being Twist, every one at
+/// Amount x its weight at `twistValue`. Amount 0 is none of any.
+template <size_t N>
+[[nodiscard]] inline std::array<float, N> kindAmountsOf(int kind, float amount, float twistValue) noexcept {
+	std::array<float, N> out {};
+	const float a = std::clamp(std::isfinite(amount) ? amount : 0.0f, 0.0f, 1.0f);
+	if (!(a > 0.0f)) {
+		return out;
+	}
+	if (kind >= 0 && static_cast<size_t>(kind) < N) {
+		out[static_cast<size_t>(kind)] = a;
+	}
+	else if (static_cast<size_t>(kind) == N) {
+		for (size_t k = 0; k < N; ++k) {
+			out[k] = static_cast<float>(static_cast<double>(a) * twistWeightOf(k, twistValue));
+		}
+	}
+	return out;
+}
+[[nodiscard]] inline std::array<float, kObstacles> obstacleAmountsOf(int kind, float amount, float twistValue) noexcept {
+	return kindAmountsOf<kObstacles>(kind, amount, twistValue);
+}
+[[nodiscard]] inline std::array<float, kSpaces> spaceAmountsOf(int kind, float amount, float twistValue) noexcept {
+	return kindAmountsOf<kSpaces>(kind, amount, twistValue);
+}
+
+/// **UNDER CLACK TWIST, EACH MARBLE ITS OWN MATERIAL**: its drop's golden place (its serial x φ^-1, the sequence Spread
+/// deals its lines from) against the eight materials' weights laid end to end — so at Twist 0 the eight come round
+/// evenly, and turning it deals more of some and none of others. Glass if every weight is 0.
+[[nodiscard]] inline ClackKind twistMaterialOf(uint64_t serial, float twistValue) noexcept {
+	std::array<double, kClackMaterials> w {};
+	double total = 0.0;
+	for (size_t k = 0; k < kClackMaterials; ++k) {
+		w[k] = twistWeightOf(k, twistValue);
+		total += w[k];
+	}
+	if (!(total > 0.0)) {
+		return ClackKind::Glass;
+	}
+	const double place = static_cast<double>(serial % 100000u) * kPhiInv;
+	double u = (place - std::floor(place)) * total;
+	for (size_t k = 0; k < kClackMaterials; ++k) {
+		if (u < w[k]) {
+			return static_cast<ClackKind>(k);
+		}
+		u -= w[k];
+	}
+	return static_cast<ClackKind>(kClackMaterials - 1);
+}
+/// THE MATERIAL A MARBLE RINGS: the chosen one, or under Twist its own.
+[[nodiscard]] inline ClackKind materialOf(int chosen, uint64_t serial, float twistValue) noexcept {
+	const int c = std::clamp(chosen, 0, static_cast<int>(kClackKinds) - 1);
+	return c == static_cast<int>(ClackKind::Twist) ? twistMaterialOf(serial, twistValue) : static_cast<ClackKind>(c);
 }
 
 //-- GAPS -------------------------------------------------------------------------------------------//
@@ -698,25 +778,53 @@ struct Depth {
 	return a * bipolarAt(static_cast<double>(serial % 100000u) * kPhiInv + c * kPhiHalfUp);
 }
 
-//-- DOPPLER ----------------------------------------------------------------------------------------//
+//-- BINAURAL -------------------------------------------------------------------------------------//
 
-/// A MOVING MARBLE's REPLAYS BEND as it nears the listening point and away from it: up to kDopplerOctaves at full Amount
-/// and the ramp's top speed, the listening point across the picture from the value's triangle (the middle at 0).
-inline constexpr double kDopplerOctaves = 0.15;
-[[nodiscard]] inline double listenerOf(float value) noexcept {
+/// **A HEAD BETWEEN THE SPEAKERS**: a marble off to one side reaches the far ear later and duller, as a sound does a
+/// listener — late by up to kBinauralMaxSeconds (the interaural time of a wide head) and through a lowpass, the head's
+/// shadow, closing from kShadowTopHz by up to its octaves, both with how far to the side it is (|pan|) x Amount. The
+/// value's triangles set the head's width (½ .. 1 of the widest, ¾ at 0) and how dark its shadow (2 .. 4 octaves, 3 at
+/// 0). Its pan is the near ear's level as before, so this adds the time and the shadow to the level.
+inline constexpr double kBinauralMaxSeconds = 0.0007;
+inline constexpr double kShadowTopHz = 20000.0;
+struct Binaural {
+	double delaySeconds = 0.0; ///< the far ear's lag
+	double shadowHz = kShadowTopHz; ///< the far ear's lowpass
+};
+[[nodiscard]] inline Binaural binauralOf(double pan, float value, float amount) noexcept {
 	const double c = std::isfinite(value) ? static_cast<double>(value) : 0.0;
-	return clackTriangle(c * 0.5 + 0.25);
-}
-/// THE RATE FACTOR for a marble at `across` moving across at `acrossSpeed` (picture widths a sample, signed), on a ramp
-/// whose top speed is `topSpeed` (ramp per sample).
-[[nodiscard]] inline double dopplerOf(double across, double acrossSpeed, double topSpeed, float value, float amount) noexcept {
 	const double a = static_cast<double>(std::clamp(amount, 0.0f, 1.0f));
-	if (a <= 0.0 || topSpeed <= 0.0) {
-		return 1.0;
+	const double side = a * std::min(1.0, std::fabs(pan));
+	const double width = 0.5 + 0.5 * clackTriangle(c * 0.5 + 0.25);
+	const double dark = 2.0 + 2.0 * clackTriangle(c * kPhiHalfDown + 0.25);
+	return { side * width * kBinauralMaxSeconds, kShadowTopHz * std::exp2(-side * dark) };
+}
+
+/// **AND THE BALL BOUNCES A BIT SIDEWAYS ABOUT THE HEAD**: at each landing a golden gate (landing n's place, n x φ^-1, and its
+/// drop's, serial x φ^-2) sends it away on kBinauralHopDuty of them and leaves it home on the rest; away, it is moved
+/// across the field (gliding there over the landing's decay, `binauralGlideOf`) by Amount x kBinauralHopReach x a bipolar phi triangle of its drop, its landing and the value — so
+/// each marble's train hops its own way, never the same twice, and is home half the time.
+inline constexpr double kBinauralHopDuty = 0.5;
+inline constexpr double kBinauralHopReach = 0.6;
+[[nodiscard]] inline double binauralHopOf(uint64_t serial, int landing, float value, float amount) noexcept {
+	const double a = static_cast<double>(std::clamp(amount, 0.0f, 1.0f));
+	if (!(a > 0.0)) {
+		return 0.0;
 	}
-	const double towards = listenerOf(value) - across; // the side the listener is on
-	const double closing = (towards == 0.0 ? 0.0 : (towards > 0.0 ? acrossSpeed : -acrossSpeed)) / topSpeed;
-	return std::exp2(a * kDopplerOctaves * std::clamp(closing, -1.0, 1.0));
+	const double c = std::isfinite(value) ? static_cast<double>(value) : 0.0;
+	const double n = static_cast<double>(landing);
+	const double m = static_cast<double>(serial % 100000u);
+	const double gate = n * kPhiInv + m * kPhiInvSq;
+	if (gate - std::floor(gate) >= kBinauralHopDuty) {
+		return 0.0;
+	}
+	return a * kBinauralHopReach * bipolarAt(m * kPhiHalfUp + n * kPhiOne + c * kPhiInv);
+}
+/// THE GLIDE THERE: from `from` to `to` over the landing's replay, `t` 0..1 of it, easing out (1 - (1 - t)^2) — quick off
+/// the ramp, settling as the sound decays — and held at `to` after.
+[[nodiscard]] inline double binauralGlideOf(double from, double to, double t) noexcept {
+	const double u = 1.0 - std::clamp(t, 0.0, 1.0);
+	return from + (to - from) * (1.0 - u * u);
 }
 
 //-- ECHO -------------------------------------------------------------------------------------------//
@@ -749,12 +857,19 @@ struct Echo {
 // THE DESCRIPTOR.                                                                                  //
 //--------------------------------------------------------------------------------------------------//
 
+/// EVERY KIND'S OWN VALUE IS HEARD UNDER TWIST TOO, which mixes them all.
+inline constexpr uint32_t kClackTwistBit = 1u << static_cast<unsigned>(ClackKind::Twist);
+inline constexpr uint32_t kObstacleTwistBit = 1u << static_cast<unsigned>(ObstacleKind::Twist);
+inline constexpr uint32_t kSpaceTwistBit = 1u << static_cast<unsigned>(SpaceKind::Twist);
+
 inline constexpr const char* kTags[] = { "delay", "stutter", "stereo", "fx" };
 
 /// KEYS THAT NO LONGER NAME A CONTROL, never to be reused.
 inline constexpr device::RetiredKey kRetiredKeys[] = {
 	{ "marble_clack_zone", "2026-12-23",
 	  "a zoned coordinate whose value rolled into the next material; became Clack Material and a value per material" },
+	{ "marble_space_doppler", "2026-12-23", "Doppler's value, the listening point; the space became Binaural, a head's width and shadow" },
+	{ "marble_space_kind", "2026-12-23", "the space's choice when one was Doppler; Doppler became Binaural, so the choice took a new key" },
 };
 
 inline constexpr device::Traits kTraits {
@@ -857,13 +972,13 @@ inline constexpr fx::ParamDesc kParamDescs[] = {
 	{.key = "marble_clack", .name = "Marble Run Clack",
 	 .min = 0.0, .max = 1.0, .def = 0.0, .stepped = false, .unit = fx::ParamUnit::Percent, .names = {},
 	 .modulatable = true, .offsetsMayLeaveRange = false,
-	 .tooltip = "How loud marbles are when they meet — a tick in Clack Zone's material, and each knocks the other on. 0: "
+	 .tooltip = "How loud marbles are when they meet — a tick in Clack Material's material, and each knocks the other on. 0: "
 	            "they pass through each other"},
 	{.key = "marble_clack_material", .name = "Marble Run Clack Material",
 	 .min = 0.0, .max = static_cast<double>(kClackKinds - 1), .def = 0.0, .stepped = true, .unit = fx::ParamUnit::Choice,
 	 .names = kClackKindNames, .modulatable = true, .offsetsMayLeaveRange = false,
-	 .tooltip = "What the marbles are made of when they meet: Glass, Steel, Wood, Bell, Click, Chime, Stone or Tin. Each "
-	            "keeps its own value", .shortName = "Material", .modeCell = true},
+	 .tooltip = "What the marbles are made of when they meet: Glass, Steel, Wood, Bell, Click, Chime, Stone or Tin — or "
+	            "Twist, every marble its own. Each keeps its own value", .shortName = "Material", .modeCell = true},
 	{.key = "marble_clack_glass", .name = "Marble Run Clack Glass",
 	 .min = -kClackCoordMax, .max = kClackCoordMax, .def = 0.0, .stepped = false, .unit = fx::ParamUnit::Number,
 	 .names = {}, .modulatable = true, .offsetsMayLeaveRange = false,
@@ -871,7 +986,7 @@ inline constexpr fx::ParamDesc kParamDescs[] = {
 	            "ringing longer, a little higher — and how hard each landing ticks on the ramp. 0 is its centre",
 	 // A ROUTE'S SPAN IS ONE UNIT, as Murmuration's Motion values' (the range is a drag window, not a domain).
 	 .zones = 0, .modSpan = 1.0, .gateControl = kClackMaterialControl,
-	 .gateMask = 1u << static_cast<unsigned>(ClackKind::Glass), .shortName = "Glass"},
+	 .gateMask = (1u << static_cast<unsigned>(ClackKind::Glass)) | kClackTwistBit, .shortName = "Glass"},
 	{.key = "marble_clack_steel", .name = "Marble Run Clack Steel",
 	 .min = -kClackCoordMax, .max = kClackCoordMax, .def = 0.0, .stepped = false, .unit = fx::ParamUnit::Number,
 	 .names = {}, .modulatable = true, .offsetsMayLeaveRange = false,
@@ -879,7 +994,7 @@ inline constexpr fx::ParamDesc kParamDescs[] = {
 	            "ringing longer, a little higher — and how hard each landing ticks on the ramp. 0 is its centre",
 	 // A ROUTE'S SPAN IS ONE UNIT, as Murmuration's Motion values' (the range is a drag window, not a domain).
 	 .zones = 0, .modSpan = 1.0, .gateControl = kClackMaterialControl,
-	 .gateMask = 1u << static_cast<unsigned>(ClackKind::Steel), .shortName = "Steel"},
+	 .gateMask = (1u << static_cast<unsigned>(ClackKind::Steel)) | kClackTwistBit, .shortName = "Steel"},
 	{.key = "marble_clack_wood", .name = "Marble Run Clack Wood",
 	 .min = -kClackCoordMax, .max = kClackCoordMax, .def = 0.0, .stepped = false, .unit = fx::ParamUnit::Number,
 	 .names = {}, .modulatable = true, .offsetsMayLeaveRange = false,
@@ -887,7 +1002,7 @@ inline constexpr fx::ParamDesc kParamDescs[] = {
 	            "ringing longer, a little higher — and how hard each landing ticks on the ramp. 0 is its centre",
 	 // A ROUTE'S SPAN IS ONE UNIT, as Murmuration's Motion values' (the range is a drag window, not a domain).
 	 .zones = 0, .modSpan = 1.0, .gateControl = kClackMaterialControl,
-	 .gateMask = 1u << static_cast<unsigned>(ClackKind::Wood), .shortName = "Wood"},
+	 .gateMask = (1u << static_cast<unsigned>(ClackKind::Wood)) | kClackTwistBit, .shortName = "Wood"},
 	{.key = "marble_clack_bell", .name = "Marble Run Clack Bell",
 	 .min = -kClackCoordMax, .max = kClackCoordMax, .def = 0.0, .stepped = false, .unit = fx::ParamUnit::Number,
 	 .names = {}, .modulatable = true, .offsetsMayLeaveRange = false,
@@ -895,7 +1010,7 @@ inline constexpr fx::ParamDesc kParamDescs[] = {
 	            "ringing longer, a little higher — and how hard each landing ticks on the ramp. 0 is its centre",
 	 // A ROUTE'S SPAN IS ONE UNIT, as Murmuration's Motion values' (the range is a drag window, not a domain).
 	 .zones = 0, .modSpan = 1.0, .gateControl = kClackMaterialControl,
-	 .gateMask = 1u << static_cast<unsigned>(ClackKind::Bell), .shortName = "Bell"},
+	 .gateMask = (1u << static_cast<unsigned>(ClackKind::Bell)) | kClackTwistBit, .shortName = "Bell"},
 	{.key = "marble_clack_click", .name = "Marble Run Clack Click",
 	 .min = -kClackCoordMax, .max = kClackCoordMax, .def = 0.0, .stepped = false, .unit = fx::ParamUnit::Number,
 	 .names = {}, .modulatable = true, .offsetsMayLeaveRange = false,
@@ -903,7 +1018,7 @@ inline constexpr fx::ParamDesc kParamDescs[] = {
 	            "ringing longer, a little higher — and how hard each landing ticks on the ramp. 0 is its centre",
 	 // A ROUTE'S SPAN IS ONE UNIT, as Murmuration's Motion values' (the range is a drag window, not a domain).
 	 .zones = 0, .modSpan = 1.0, .gateControl = kClackMaterialControl,
-	 .gateMask = 1u << static_cast<unsigned>(ClackKind::Click), .shortName = "Click"},
+	 .gateMask = (1u << static_cast<unsigned>(ClackKind::Click)) | kClackTwistBit, .shortName = "Click"},
 	{.key = "marble_clack_chime", .name = "Marble Run Clack Chime",
 	 .min = -kClackCoordMax, .max = kClackCoordMax, .def = 0.0, .stepped = false, .unit = fx::ParamUnit::Number,
 	 .names = {}, .modulatable = true, .offsetsMayLeaveRange = false,
@@ -911,7 +1026,7 @@ inline constexpr fx::ParamDesc kParamDescs[] = {
 	            "ringing longer, a little higher — and how hard each landing ticks on the ramp. 0 is its centre",
 	 // A ROUTE'S SPAN IS ONE UNIT, as Murmuration's Motion values' (the range is a drag window, not a domain).
 	 .zones = 0, .modSpan = 1.0, .gateControl = kClackMaterialControl,
-	 .gateMask = 1u << static_cast<unsigned>(ClackKind::Chime), .shortName = "Chime"},
+	 .gateMask = (1u << static_cast<unsigned>(ClackKind::Chime)) | kClackTwistBit, .shortName = "Chime"},
 	{.key = "marble_clack_stone", .name = "Marble Run Clack Stone",
 	 .min = -kClackCoordMax, .max = kClackCoordMax, .def = 0.0, .stepped = false, .unit = fx::ParamUnit::Number,
 	 .names = {}, .modulatable = true, .offsetsMayLeaveRange = false,
@@ -919,7 +1034,7 @@ inline constexpr fx::ParamDesc kParamDescs[] = {
 	            "ringing longer, a little higher — and how hard each landing ticks on the ramp. 0 is its centre",
 	 // A ROUTE'S SPAN IS ONE UNIT, as Murmuration's Motion values' (the range is a drag window, not a domain).
 	 .zones = 0, .modSpan = 1.0, .gateControl = kClackMaterialControl,
-	 .gateMask = 1u << static_cast<unsigned>(ClackKind::Stone), .shortName = "Stone"},
+	 .gateMask = (1u << static_cast<unsigned>(ClackKind::Stone)) | kClackTwistBit, .shortName = "Stone"},
 	{.key = "marble_clack_tin", .name = "Marble Run Clack Tin",
 	 .min = -kClackCoordMax, .max = kClackCoordMax, .def = 0.0, .stepped = false, .unit = fx::ParamUnit::Number,
 	 .names = {}, .modulatable = true, .offsetsMayLeaveRange = false,
@@ -927,7 +1042,13 @@ inline constexpr fx::ParamDesc kParamDescs[] = {
 	            "ringing longer, a little higher — and how hard each landing ticks on the ramp. 0 is its centre",
 	 // A ROUTE'S SPAN IS ONE UNIT, as Murmuration's Motion values' (the range is a drag window, not a domain).
 	 .zones = 0, .modSpan = 1.0, .gateControl = kClackMaterialControl,
-	 .gateMask = 1u << static_cast<unsigned>(ClackKind::Tin), .shortName = "Tin"},
+	 .gateMask = (1u << static_cast<unsigned>(ClackKind::Tin)) | kClackTwistBit, .shortName = "Tin"},
+	{.key = "marble_clack_twist", .name = "Marble Run Clack Twist",
+	 .min = -kClackCoordMax, .max = kClackCoordMax, .def = 0.0, .stepped = false, .unit = fx::ParamUnit::Number,
+	 .names = {}, .modulatable = true, .offsetsMayLeaveRange = false,
+	 .tooltip = "Twist: every marble its own material, each ringing at that material's own value. At 0 all eight come round "
+	            "evenly; turning it deals more of some and none of others. It keeps turning, never the same twice",
+	 .zones = 0, .modSpan = 1.0, .gateControl = kClackMaterialControl, .gateMask = kClackTwistBit, .shortName = "Twist"},
 	{.key = "marble_clack_var", .name = "Marble Run Clack Var",
 	 .min = 0.0, .max = 1.0, .def = 0.0, .stepped = false, .unit = fx::ParamUnit::Percent, .names = {},
 	 .modulatable = true, .offsetsMayLeaveRange = false,
@@ -937,65 +1058,77 @@ inline constexpr fx::ParamDesc kParamDescs[] = {
 	 .min = 0.0, .max = static_cast<double>(kObstacleKinds - 1), .def = 0.0, .stepped = true, .unit = fx::ParamUnit::Choice,
 	 .names = kObstacleKindNames, .modulatable = true, .offsetsMayLeaveRange = false,
 	 .tooltip = "What is on the track: Gaps the marbles drop through, Bumpers that throw them back, Ramp Var — each ramp its "
-	            "own slope — or Gravity. Each keeps its own value; Amount is how much", .shortName = "Obstacle", .modeCell = true},
+	            "own slope — Gravity, or Twist, a mix of them all. Each keeps its own value; Amount is how much", .shortName = "Obstacle", .modeCell = true},
 	{.key = "marble_obstacle_gaps", .name = "Marble Run Gaps",
 	 .min = -kKindCoordMax, .max = kKindCoordMax, .def = 0.0, .stepped = false, .unit = fx::ParamUnit::Number,
 	 .names = {}, .modulatable = true, .offsetsMayLeaveRange = false,
 	 .tooltip = "Gaps: holes in the ramps that a marble drops straight through to the ramp below; its value sets how many and where. It keeps turning, never the same twice",
 	 .zones = 0, .modSpan = 1.0, .gateControl = kObstacleKindControl,
-	 .gateMask = 1u << static_cast<unsigned>(ObstacleKind::Gaps), .shortName = "Gaps"},
+	 .gateMask = (1u << static_cast<unsigned>(ObstacleKind::Gaps)) | kObstacleTwistBit, .shortName = "Gaps"},
 	{.key = "marble_obstacle_bumpers", .name = "Marble Run Bumpers",
 	 .min = -kKindCoordMax, .max = kKindCoordMax, .def = 0.0, .stepped = false, .unit = fx::ParamUnit::Number,
 	 .names = {}, .modulatable = true, .offsetsMayLeaveRange = false,
 	 .tooltip = "Bumpers: posts at the ramps' ends that throw a marble back up for another pass; its value sets how far and how fast they fade. It keeps turning, never the same twice",
 	 .zones = 0, .modSpan = 1.0, .gateControl = kObstacleKindControl,
-	 .gateMask = 1u << static_cast<unsigned>(ObstacleKind::Bumpers), .shortName = "Bumpers"},
+	 .gateMask = (1u << static_cast<unsigned>(ObstacleKind::Bumpers)) | kObstacleTwistBit, .shortName = "Bumpers"},
 	{.key = "marble_obstacle_ramp_var", .name = "Marble Run Ramp Var",
 	 .min = -kKindCoordMax, .max = kKindCoordMax, .def = 0.0, .stepped = false, .unit = fx::ParamUnit::Number,
 	 .names = {}, .modulatable = true, .offsetsMayLeaveRange = false,
 	 .tooltip = "Ramp Var: each ramp its own slope; its value picks which are steeper. It keeps turning, never the same twice",
 	 .zones = 0, .modSpan = 1.0, .gateControl = kObstacleKindControl,
-	 .gateMask = 1u << static_cast<unsigned>(ObstacleKind::RampVar), .shortName = "Ramp Var"},
+	 .gateMask = (1u << static_cast<unsigned>(ObstacleKind::RampVar)) | kObstacleTwistBit, .shortName = "Ramp Var"},
 	{.key = "marble_obstacle_gravity", .name = "Marble Run Gravity",
 	 .min = -kKindCoordMax, .max = kKindCoordMax, .def = 0.0, .stepped = false, .unit = fx::ParamUnit::Number,
 	 .names = {}, .modulatable = true, .offsetsMayLeaveRange = false,
 	 .tooltip = "Gravity: every fall, bounce and roll stretched or squeezed; its value walks from floaty at 0 to heavy. It keeps turning, never the same twice",
 	 .zones = 0, .modSpan = 1.0, .gateControl = kObstacleKindControl,
-	 .gateMask = 1u << static_cast<unsigned>(ObstacleKind::Gravity), .shortName = "Gravity"},
+	 .gateMask = (1u << static_cast<unsigned>(ObstacleKind::Gravity)) | kObstacleTwistBit, .shortName = "Gravity"},
+	{.key = "marble_obstacle_twist", .name = "Marble Run Obstacle Twist",
+	 .min = -kKindCoordMax, .max = kKindCoordMax, .def = 0.0, .stepped = false, .unit = fx::ParamUnit::Number,
+	 .names = {}, .modulatable = true, .offsetsMayLeaveRange = false,
+	 .tooltip = "Twist: every obstacle at once, each shaped by its own value. At 0 all four are in; turning it walks "
+	            "through combinations of them. It keeps turning, never the same twice",
+	 .zones = 0, .modSpan = 1.0, .gateControl = kObstacleKindControl, .gateMask = kObstacleTwistBit, .shortName = "Twist"},
 	{.key = "marble_obstacle_amount", .name = "Marble Run Obstacle Amount",
 	 .min = 0.0, .max = 1.0, .def = 0.0, .stepped = false, .unit = fx::ParamUnit::Percent, .names = {},
 	 .modulatable = true, .offsetsMayLeaveRange = false,
 	 .tooltip = "How much of the obstacle: wider gaps, harder bumpers, more different ramps, stronger gravity. 0: none",
 	 .shortName = "Amount"},
-	{.key = "marble_space_kind", .name = "Marble Run Space",
+	{.key = "marble_space", .name = "Marble Run Space",
 	 .min = 0.0, .max = static_cast<double>(kSpaceKinds - 1), .def = 0.0, .stepped = true, .unit = fx::ParamUnit::Choice,
 	 .names = kSpaceKindNames, .modulatable = true, .offsetsMayLeaveRange = false,
-	 .tooltip = "Where the run is: Depth — lower ramps further away — Spread, Doppler or Echo. Each keeps its own value; "
-	            "Amount is how much", .shortName = "Space", .modeCell = true},
+	 .tooltip = "Where the run is: Depth — lower ramps further away — Spread, Binaural, Echo, or Twist, a mix of them all. "
+	            "Each keeps its own value; Amount is how much", .shortName = "Space", .modeCell = true},
 	{.key = "marble_space_depth", .name = "Marble Run Depth",
 	 .min = -kKindCoordMax, .max = kKindCoordMax, .def = 0.0, .stepped = false, .unit = fx::ParamUnit::Number,
 	 .names = {}, .modulatable = true, .offsetsMayLeaveRange = false,
 	 .tooltip = "Depth: lower ramps further away, quieter and darker; its value shares the distance between the two. It keeps turning, never the same twice",
 	 .zones = 0, .modSpan = 1.0, .gateControl = kSpaceKindControl,
-	 .gateMask = 1u << static_cast<unsigned>(SpaceKind::Depth), .shortName = "Depth"},
+	 .gateMask = (1u << static_cast<unsigned>(SpaceKind::Depth)) | kSpaceTwistBit, .shortName = "Depth"},
 	{.key = "marble_space_spread", .name = "Marble Run Spread",
 	 .min = -kKindCoordMax, .max = kKindCoordMax, .def = 0.0, .stepped = false, .unit = fx::ParamUnit::Number,
 	 .names = {}, .modulatable = true, .offsetsMayLeaveRange = false,
 	 .tooltip = "Spread: each marble rolls its own line across the field; its value deals the lines. It keeps turning, never the same twice",
 	 .zones = 0, .modSpan = 1.0, .gateControl = kSpaceKindControl,
-	 .gateMask = 1u << static_cast<unsigned>(SpaceKind::Spread), .shortName = "Spread"},
-	{.key = "marble_space_doppler", .name = "Marble Run Doppler",
+	 .gateMask = (1u << static_cast<unsigned>(SpaceKind::Spread)) | kSpaceTwistBit, .shortName = "Spread"},
+	{.key = "marble_space_binaural", .name = "Marble Run Binaural",
 	 .min = -kKindCoordMax, .max = kKindCoordMax, .def = 0.0, .stepped = false, .unit = fx::ParamUnit::Number,
 	 .names = {}, .modulatable = true, .offsetsMayLeaveRange = false,
-	 .tooltip = "Doppler: a moving marble bends up as it nears you and down as it leaves; its value moves where you listen. It keeps turning, never the same twice",
+	 .tooltip = "Binaural: a head between the speakers — a marble off to one side reaches the far ear a little later and duller, as on headphones — and on half its bounces is knocked a bit sideways, its sound gliding about the head as it decays; its value sets the head's width, how dark its shadow and where it bounces. It keeps turning, never the same twice",
 	 .zones = 0, .modSpan = 1.0, .gateControl = kSpaceKindControl,
-	 .gateMask = 1u << static_cast<unsigned>(SpaceKind::Doppler), .shortName = "Doppler"},
+	 .gateMask = (1u << static_cast<unsigned>(SpaceKind::Binaural)) | kSpaceTwistBit, .shortName = "Binaural"},
 	{.key = "marble_space_echo", .name = "Marble Run Echo",
 	 .min = -kKindCoordMax, .max = kKindCoordMax, .def = 0.0, .stepped = false, .unit = fx::ParamUnit::Number,
 	 .names = {}, .modulatable = true, .offsetsMayLeaveRange = false,
 	 .tooltip = "Echo: a short room the marbles ring in; its value sizes the room and how long it rings. It keeps turning, never the same twice",
 	 .zones = 0, .modSpan = 1.0, .gateControl = kSpaceKindControl,
-	 .gateMask = 1u << static_cast<unsigned>(SpaceKind::Echo), .shortName = "Echo"},
+	 .gateMask = (1u << static_cast<unsigned>(SpaceKind::Echo)) | kSpaceTwistBit, .shortName = "Echo"},
+	{.key = "marble_space_twist", .name = "Marble Run Space Twist",
+	 .min = -kKindCoordMax, .max = kKindCoordMax, .def = 0.0, .stepped = false, .unit = fx::ParamUnit::Number,
+	 .names = {}, .modulatable = true, .offsetsMayLeaveRange = false,
+	 .tooltip = "Twist: every space at once, each shaped by its own value. At 0 all four are in; turning it walks through "
+	            "combinations of them. It keeps turning, never the same twice",
+	 .zones = 0, .modSpan = 1.0, .gateControl = kSpaceKindControl, .gateMask = kSpaceTwistBit, .shortName = "Twist"},
 	{.key = "marble_space_amount", .name = "Marble Run Space Amount",
 	 .min = 0.0, .max = 1.0, .def = 0.0, .stepped = false, .unit = fx::ParamUnit::Percent, .names = {},
 	 .modulatable = true, .offsetsMayLeaveRange = false,
@@ -1047,13 +1180,13 @@ struct Settings {
 	float width = 0.7f;
 	float clack = 0.0f;
 	int clackMaterial = 0;
-	std::array<float, kClackKindCount> clackValues {}; ///< each material's own value, by `ClackKind`
+	std::array<float, kClackKindCount> clackValues {}; ///< each material's own value, by `ClackKind`, Twist's last
 	float clackVar = 0.0f;
 	int obstacleKind = 0;
-	std::array<float, 4> obstacleValues {}; ///< by `ObstacleKind`
+	std::array<float, kObstacleKinds> obstacleValues {}; ///< by `ObstacleKind`, Twist's last
 	float obstacleAmount = 0.0f;
 	int spaceKind = 0;
-	std::array<float, 4> spaceValues {}; ///< by `SpaceKind`
+	std::array<float, kSpaceKinds> spaceValues {}; ///< by `SpaceKind`, Twist's last
 	float spaceAmount = 0.0f;
 	float hpWet = static_cast<float>(fx::kWetHighpassLog2Min);
 	bool subThru = false;

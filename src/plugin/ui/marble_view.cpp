@@ -163,23 +163,28 @@ float MarbleView::tiltOf(double s) const {
 	return rampGap() * (kMinTilt + (kMaxTilt - kMinTilt) * static_cast<float>(std::clamp(s, 0.0, 1.0)));
 }
 
+std::array<float, fx::marble::kObstacles> MarbleView::obstacleAmounts() const {
+	// THE ENGINE's LAW (`kindAmountsOf`), so the picture draws what is heard: the chosen kind, or under Twist all of them.
+	const auto field = [&](mbl::Param p) { return host_.fieldAt(device_, static_cast<size_t>(p)); };
+	return mbl::obstacleAmountsOf(static_cast<int>(std::lround(field(mbl::Param::ObstacleKind))),
+	                              field(mbl::Param::ObstacleAmount), field(mbl::Param::ObstacleTwist));
+}
+
 double MarbleView::slopeAt(int level) const {
 	const auto field = [&](mbl::Param p) { return host_.fieldAt(device_, static_cast<size_t>(p)); };
-	const int kind = static_cast<int>(std::lround(field(mbl::Param::ObstacleKind)));
-	const float amount = field(mbl::Param::ObstacleAmount);
-	if (kind != static_cast<int>(mbl::ObstacleKind::RampVar) || !(amount > 0.0f)) {
+	const float amount = obstacleAmounts()[static_cast<size_t>(mbl::ObstacleKind::RampVar)];
+	if (!(amount > 0.0f)) {
 		return slope();
 	}
 	return mbl::rampSlopeOf(level, static_cast<float>(slope()), field(mbl::Param::ObstacleRampVar), amount);
 }
 
 std::vector<MarbleView::Span> MarbleView::spansOf(int level) const {
-	const auto field = [&](mbl::Param p) { return host_.fieldAt(device_, static_cast<size_t>(p)); };
-	const int kind = static_cast<int>(std::lround(field(mbl::Param::ObstacleKind)));
-	if (kind != static_cast<int>(mbl::ObstacleKind::Gaps)) {
+	const float amount = obstacleAmounts()[static_cast<size_t>(mbl::ObstacleKind::Gaps)];
+	if (!(amount > 0.0f)) {
 		return { Span {} };
 	}
-	const mbl::Gaps g = mbl::gapsOf(level, field(mbl::Param::ObstacleGaps), field(mbl::Param::ObstacleAmount));
+	const mbl::Gaps g = mbl::gapsOf(level, host_.fieldAt(device_, static_cast<size_t>(mbl::Param::ObstacleGaps)), amount);
 	// THE GAPS ARE ALONG THE RAMP (the engine's x); the picture's spans are across it, so an odd ramp's are mirrored.
 	std::vector<Span> holes;
 	for (int j = 0; j < g.count; ++j) {
@@ -203,12 +208,11 @@ std::vector<MarbleView::Span> MarbleView::spansOf(int level) const {
 }
 
 float MarbleView::bumperHeight() const {
-	const auto field = [&](mbl::Param p) { return host_.fieldAt(device_, static_cast<size_t>(p)); };
-	const int kind = static_cast<int>(std::lround(field(mbl::Param::ObstacleKind)));
-	if (kind != static_cast<int>(mbl::ObstacleKind::Bumpers)) {
+	const float amount = obstacleAmounts()[static_cast<size_t>(mbl::ObstacleKind::Bumpers)];
+	if (!(amount > 0.0f)) {
 		return 0.0f;
 	}
-	const mbl::Bumper b = mbl::bumperOf(field(mbl::Param::ObstacleBumpers), field(mbl::Param::ObstacleAmount));
+	const mbl::Bumper b = mbl::bumperOf(host_.fieldAt(device_, static_cast<size_t>(mbl::Param::ObstacleBumpers)), amount);
 	return b.reach > 0.0 ? std::max(3.0f, static_cast<float>(b.reach) * 0.8f * rampGap()) : 0.0f;
 }
 

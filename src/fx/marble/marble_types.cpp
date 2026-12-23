@@ -75,8 +75,10 @@ Row rowOf(const State& state) {
 	put(Param::ClackVar, s.clackVar);
 	put(Param::ObstacleKind, static_cast<float>(s.obstacleKind));
 	put(Param::SpaceKind, static_cast<float>(s.spaceKind));
-	for (size_t k = 0; k < 4; ++k) {
+	for (size_t k = 0; k < kObstacleKinds; ++k) {
 		row[static_cast<size_t>(Param::ObstacleGaps) + k] = s.obstacleValues[k];
+	}
+	for (size_t k = 0; k < kSpaceKinds; ++k) {
 		row[static_cast<size_t>(Param::SpaceDepth) + k] = s.spaceValues[k];
 	}
 	put(Param::ObstacleAmount, s.obstacleAmount);
@@ -125,8 +127,10 @@ State stateOf(const Row& row, size_t fieldsPresent) {
 	s.clackVar = read(Param::ClackVar);
 	s.obstacleKind = std::clamp(readInt(Param::ObstacleKind), 0, static_cast<int>(kObstacleKinds) - 1);
 	s.spaceKind = std::clamp(readInt(Param::SpaceKind), 0, static_cast<int>(kSpaceKinds) - 1);
-	for (size_t k = 0; k < 4; ++k) {
+	for (size_t k = 0; k < kObstacleKinds; ++k) {
 		s.obstacleValues[k] = read(static_cast<Param>(static_cast<int>(Param::ObstacleGaps) + static_cast<int>(k)));
+	}
+	for (size_t k = 0; k < kSpaceKinds; ++k) {
 		s.spaceValues[k] = read(static_cast<Param>(static_cast<int>(Param::SpaceDepth) + static_cast<int>(k)));
 	}
 	s.obstacleAmount = read(Param::ObstacleAmount);

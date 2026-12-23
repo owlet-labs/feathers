@@ -26,6 +26,7 @@
 #include "fx/marble/marble_types.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -823,7 +824,7 @@ TEST_CASE("Clack Material: eight materials, each its value's parameter across it
 	CHECK(glass[0].t60 == doctest::Approx(marble::kClackT60));
 	// EVERY MATERIAL, EVERY VALUE, THE SAME ENERGY (sum of a^2 T60): Clack is the loudness, the material only the colour
 	const double reference = 1.0 * 1.0 * marble::kClackT60 + 0.5 * 0.5 * marble::kClackT60;
-	for (int k = 0; k < static_cast<int>(marble::kClackKinds); ++k) {
+	for (int k = 0; k < static_cast<int>(marble::kClackMaterials); ++k) {
 		for (const float value : { 0.0f, -0.5f, 0.3f, 0.5f, 7.9f, -44.1f }) {
 			CAPTURE(k);
 			CAPTURE(value);
@@ -957,6 +958,100 @@ TEST_CASE("a tick rings the chosen material at its value: pitches, rings and amp
 			}
 		}
 	}
+}
+
+namespace {
+/// TWIST's WEIGHT FOR KIND k, restated: a triangle 0..1..0 over one unit, read at value x ½ φ^(k/2 - 1) + ½.
+double twistWeight(size_t k, double value) {
+	const double phi = (1.0 + std::sqrt(5.0)) / 2.0;
+	const double x = value * 0.5 * std::pow(phi, 0.5 * static_cast<double>(k) - 1.0) + 0.5;
+	return 1.0 - std::fabs(2.0 * (x - std::floor(x)) - 1.0);
+}
+} // namespace
+
+TEST_CASE("Twist's laws, restated: every kind fully in at 0, each by its own phi triangle, the marbles dealt by the golden sequence") {
+	for (size_t k = 0; k < marble::kClackMaterials; ++k) {
+		CAPTURE(k);
+		CHECK(marble::twistWeightOf(k, 0.0f) == 1.0);
+		for (const float value : { 0.37f, -1.3f, 2.9f, 41.0f }) {
+			CAPTURE(value);
+			CHECK(marble::twistWeightOf(k, value) == doctest::Approx(twistWeight(k, value)).epsilon(1e-9));
+		}
+	}
+	// TURNED, THE KINDS COME APART: a combination, not all of them at once
+	std::set<double> apart;
+	for (size_t k = 0; k < 4; ++k) {
+		apart.insert(std::round(1000.0 * marble::twistWeightOf(k, 1.3f)));
+	}
+	CHECK(apart.size() == 4);
+	// HOW MUCH OF EACH KIND: the chosen one at Amount, the rest none; Twist every one at Amount x its weight; Amount 0 none
+	const std::array<float, 4> chosen = marble::obstacleAmountsOf(static_cast<int>(marble::ObstacleKind::Bumpers), 0.6f, 9.0f);
+	CHECK(chosen == std::array<float, 4> { 0.0f, 0.6f, 0.0f, 0.0f });
+	const std::array<float, 4> twisted = marble::spaceAmountsOf(static_cast<int>(marble::SpaceKind::Twist), 0.6f, 1.3f);
+	for (size_t k = 0; k < 4; ++k) {
+		CAPTURE(k);
+		CHECK(twisted[k] == doctest::Approx(0.6 * twistWeight(k, 1.3)).epsilon(1e-6));
+	}
+	CHECK(marble::obstacleAmountsOf(static_cast<int>(marble::ObstacleKind::Twist), 0.0f, 1.3f) == std::array<float, 4> {});
+	// THE MATERIALS DEALT: marble n's golden place, n x φ^-1, against the weights end to end — at 0 the eight evenly
+	// (the golden sequence's discrepancy), turned each in its weight's share
+	for (const float value : { 0.0f, 1.3f, -2.2f }) {
+		CAPTURE(value);
+		constexpr int kMarbles = 4000;
+		std::array<int, marble::kClackMaterials> count {};
+		for (uint64_t n = 1; n <= kMarbles; ++n) {
+			++count[static_cast<size_t>(marble::twistMaterialOf(n, value))];
+		}
+		double total = 0.0;
+		for (size_t k = 0; k < marble::kClackMaterials; ++k) {
+			total += twistWeight(k, value);
+		}
+		for (size_t k = 0; k < marble::kClackMaterials; ++k) {
+			CAPTURE(k);
+			CHECK(std::abs(count[k] - kMarbles * twistWeight(k, value) / total) <= 8.0);
+		}
+	}
+	// THE FIRST TWO MARBLES AT 0: 0.618 x 8 is the fifth material (Click), 0.236 x 8 the second (Steel)
+	CHECK(marble::twistMaterialOf(1, 0.0f) == marble::ClackKind::Click);
+	CHECK(marble::twistMaterialOf(2, 0.0f) == marble::ClackKind::Steel);
+	// A CHOSEN MATERIAL IS EVERY MARBLE's
+	CHECK(marble::materialOf(static_cast<int>(marble::ClackKind::Bell), 2, 0.0f) == marble::ClackKind::Bell);
+}
+
+TEST_CASE("Clack Twist: each marble rings its own material, dealt at its drop, at that material's own value") {
+	marble::Settings s = clacking();
+	s.clackMaterial = static_cast<int>(marble::ClackKind::Twist);
+	for (size_t k = 0; k < marble::kClackMaterials; ++k) {
+		s.clackValues[k] = 0.37f * static_cast<float>(k) - 0.6f;
+	}
+	Engine e;
+	prepared(e, s);
+	(void)render(e, twoHits());
+	REQUIRE(e.clacksForTest() == 1);
+	// THE FIRST TWO MARBLES DROPPED, Click's and Steel's (above): two materials in the one meeting
+	const std::array<marble::ClackKind, 2> dealt { marble::ClackKind::Click, marble::ClackKind::Steel };
+	for (int slot = 0; slot < 2; ++slot) {
+		CAPTURE(slot);
+		REQUIRE(e.serialForTest(slot) == static_cast<uint64_t>(slot + 1));
+		const marble::ClackKind kind = dealt[static_cast<size_t>(slot)];
+		const float value = s.clackValues[static_cast<size_t>(kind)];
+		const double octaves = e.lastTickOctavesForTest(slot);
+		const marble::ClackRecipe r =
+		    marble::clackRecipe(kind, value, marble::clackHzOf(std::exp2(s.size)), octaves, 0.0, kSampleRate);
+		const double loud = std::min(1.0, peakOfSlice(e, slot) / 0.25);
+		for (int i = 0; i < marble::kClackPartials; ++i) {
+			CAPTURE(i);
+			const auto q = r[static_cast<size_t>(i)];
+			CHECK(e.clackStruckForTest(slot, i)
+			      == doctest::Approx(marble::kClackGain * loud * e.lastTickShareForTest(slot) * q.amp).epsilon(1e-9));
+			if (q.amp > 0.0) {
+				CHECK(e.clackHzForTest(slot, i) == doctest::Approx(q.hz).epsilon(1e-4));
+				CHECK(e.clackT60ForTest(slot, i) == doctest::Approx(q.t60).epsilon(1e-3));
+			}
+		}
+	}
+	// AND NOT VACUOUS: the two rang different partials
+	CHECK(e.clackHzForTest(0, 0) != doctest::Approx(e.clackHzForTest(1, 0)).epsilon(1e-3));
 }
 
 TEST_CASE("a landing ticks against its ramp at the landing's gain and its value's ramp share; Clack 0 ticks nothing") {
@@ -1165,11 +1260,37 @@ TEST_CASE("the obstacles' and the space's laws, restated: none of anything at Am
 	CHECK(marble::spreadOf(7, 0.3f, 0.0f) == 0.0);
 	CHECK(std::fabs(marble::spreadOf(7, 0.3f, 0.6f)) <= 0.6 + 1e-12);
 	CHECK(marble::spreadOf(7, 0.3f, 0.6f) != marble::spreadOf(8, 0.3f, 0.6f));
-	// DOPPLER: up nearing the listener, down leaving, by up to kDopplerOctaves at top speed; none at Amount 0
-	CHECK(marble::listenerOf(0.0f) == doctest::Approx(0.5));
-	CHECK(marble::dopplerOf(0.2, 0.01, 0.01, 0.0f, 1.0f) == doctest::Approx(std::exp2(marble::kDopplerOctaves)));
-	CHECK(marble::dopplerOf(0.8, 0.01, 0.01, 0.0f, 1.0f) == doctest::Approx(std::exp2(-marble::kDopplerOctaves)));
-	CHECK(marble::dopplerOf(0.2, 0.01, 0.01, 0.0f, 0.0f) == 1.0);
+	// BINAURAL: none in the middle or at Amount 0; at the side, at value 0, the far ear ¾ of the widest head (0.7 ms)
+	// late and 3 octaves under 20 kHz, both with how far to the side x Amount
+	CHECK(marble::binauralOf(0.0, 0.0f, 1.0f).delaySeconds == 0.0);
+	CHECK(marble::binauralOf(0.0, 0.0f, 1.0f).shadowHz == doctest::Approx(20000.0));
+	CHECK(marble::binauralOf(-1.0, 0.0f, 1.0f).delaySeconds == doctest::Approx(0.75 * 0.0007));
+	CHECK(marble::binauralOf(1.0, 0.0f, 1.0f).shadowHz == doctest::Approx(20000.0 / 8.0));
+	CHECK(marble::binauralOf(0.5, 0.0f, 0.5f).delaySeconds == doctest::Approx(0.25 * 0.75 * 0.0007));
+	CHECK(marble::binauralOf(0.5, 0.0f, 0.5f).shadowHz == doctest::Approx(20000.0 * std::exp2(-0.25 * 3.0)));
+	CHECK(marble::binauralOf(1.0, 0.7f, 0.0f).delaySeconds == 0.0);
+	CHECK(marble::binauralOf(1.0, 0.7f, 1.0f).delaySeconds != doctest::Approx(marble::binauralOf(1.0, 0.0f, 1.0f).delaySeconds));
+	// THE SIDEWAYS BOUNCE: away exactly where the golden gate (n x φ^-1 + serial x φ^-2) is under ½, so on half the
+	// landings; within Amount x 0.6; none at Amount 0
+	{
+		const double phi = (1.0 + std::sqrt(5.0)) / 2.0;
+		int away = 0;
+		for (int n = 0; n < 1000; ++n) {
+			CAPTURE(n);
+			const double h = marble::binauralHopOf(3, n, 0.4f, 0.8f);
+			const double gate = n / phi + 3.0 / (phi * phi);
+			CHECK((h != 0.0) == (gate - std::floor(gate) < 0.5));
+			CHECK(std::fabs(h) <= 0.8 * 0.6 + 1e-12);
+			away += h != 0.0 ? 1 : 0;
+		}
+		CHECK(std::abs(away - 500) <= 10);
+		CHECK(marble::binauralHopOf(3, 0, 0.4f, 0.0f) == 0.0);
+	}
+	// AND IT GLIDES THERE over the landing's decay, easing out, held after
+	CHECK(marble::binauralGlideOf(0.2, 0.6, 0.0) == doctest::Approx(0.2));
+	CHECK(marble::binauralGlideOf(0.2, 0.6, 0.5) == doctest::Approx(0.2 + 0.4 * 0.75));
+	CHECK(marble::binauralGlideOf(0.2, 0.6, 1.0) == doctest::Approx(0.6));
+	CHECK(marble::binauralGlideOf(0.2, 0.6, 3.0) == doctest::Approx(0.6));
 	// ECHO: every comb within its span, the feedback within its own
 	const marble::Echo e = marble::echoOf(0.8f);
 	for (const double sec : e.seconds) {
@@ -1191,7 +1312,7 @@ TEST_CASE("every obstacle and space at Amount 0 renders the device without them,
 	Engine plain;
 	prepared(plain, base);
 	const Run want = render(plain, in);
-	for (int k = 0; k < 4; ++k) {
+	for (int k = 0; k < static_cast<int>(marble::kObstacleKinds); ++k) { // Twist among them
 		CAPTURE(k);
 		marble::Settings s = base;
 		s.obstacleKind = k;
@@ -1295,7 +1416,7 @@ TEST_CASE("Ramp Var gives each ramp its own roll; Gravity stretches every fall, 
 	      == static_cast<uint64_t>(std::llround(std::exp2(marble::kHeightLog2Default) * time * kSampleRate)));
 }
 
-TEST_CASE("Depth makes the lower ramps quieter; Spread deals each marble its own line; Doppler bends a marble's replays") {
+TEST_CASE("Depth makes the lower ramps quieter; Spread deals each marble its own line; Binaural lags and shadows the far ear") {
 	// DEPTH: the second ramp's replays against the first's, with and without it
 	const auto ratio = [](float amount) {
 		marble::Settings s = allWet();
@@ -1330,36 +1451,185 @@ TEST_CASE("Depth makes the lower ramps quieter; Spread deals each marble its own
 	(void)render(e, hitAt(static_cast<size_t>(0.1 * kSampleRate), 1000));
 	CHECK(e.panForTest(0)
 	      == doctest::Approx(std::clamp(marble::panOf(0, e.alongForTest(0), 0.5f) + marble::spreadOf(1, 0.2f, 0.7f), -1.0, 1.0)));
-	// DOPPLER: the listener in the middle; rolling the top ramp left to right, the rumble bends up then down
-	marble::Settings d = allWet();
-	d.levels = 1;
-	d.bounce = 0.0f;
-	d.rumble = 1.0f;
-	d.spaceKind = static_cast<int>(marble::SpaceKind::Doppler);
-	d.spaceAmount = 1.0f;
-	Engine f;
-	prepared(f, d);
-	(void)render(f, hitAt(static_cast<size_t>(2.0 * kSampleRate), 1000));
-	bool up = false;
-	bool down = false;
-	for (const auto& x : eventsOf(f)) {
-		if (x.cause == Engine::Cause::Rumble) {
-			up = up || x.rate > 1.0;
-			down = down || x.rate < 1.0;
+	// BINAURAL: one marble, the tick's far-ear lag and shadow its pan's (the track's and its sideways bounce), the law's
+	marble::Settings b = allWet();
+	b.width = 1.0f;
+	b.levels = 1;
+	b.size = static_cast<float>(marble::kSizeLog2Min); // a short replay, so its glide is over before the next landing
+	b.spaceKind = static_cast<int>(marble::SpaceKind::Binaural);
+	b.spaceAmount = 1.0f;
+	Engine g;
+	prepared(g, b);
+	const double fall = std::exp2(marble::kHeightLog2Default);
+	const size_t first = 1000 + static_cast<size_t>((fall + 0.02) * kSampleRate); // the hit at 1000, then the fall
+	const std::vector<float> in = hitAt(static_cast<size_t>((3.0 * fall + 0.1) * kSampleRate), 1000, 0.8f, 0.01);
+	Run out { std::vector<float>(in.begin(), in.begin() + static_cast<std::ptrdiff_t>(first)),
+		      std::vector<float>(in.begin(), in.begin() + static_cast<std::ptrdiff_t>(first)) };
+	for (size_t i = 0; i < first; i += 256) {
+		const int n = static_cast<int>(std::min<size_t>(256, first - i));
+		g.processStereo(out.left.data() + i, out.right.data() + i, n);
+	}
+	const std::vector<Engine::Event> landed = eventsOf(g);
+	REQUIRE(landed.size() == 1);
+	REQUIRE(landed[0].cause == Engine::Cause::Landing);
+	// RENDERED ON past the first landing's replay (its glide) and not to the second landing
+	const uint64_t glided = landed[0].at + static_cast<uint64_t>(landed[0].length) + 64;
+	const double flight = 2.0 * fall * marble::restitutionOf(b.bounce);
+	REQUIRE(static_cast<double>(glided - landed[0].at) < 0.9 * flight * kSampleRate);
+	const size_t more = static_cast<size_t>(glided) > first ? static_cast<size_t>(glided) - first : 0;
+	std::vector<float> l2(more, 0.0f);
+	std::vector<float> r2(more, 0.0f);
+	if (more > 0) {
+		g.processStereo(l2.data(), r2.data(), static_cast<int>(more));
+	}
+	REQUIRE(eventsOf(g).size() == 1);
+	// THE FIRST LANDING (landing 0 of drop 1: 0.382 under ½) SENT IT AWAY, and it has glided all the way
+	const double hop = marble::binauralHopOf(1, 0, 0.0f, 1.0f);
+	REQUIRE(hop != 0.0);
+	CHECK(g.hopForTest(0) == doctest::Approx(hop));
+	const double pan = std::clamp(marble::panOf(0, g.alongForTest(0), 1.0f) + hop, -1.0, 1.0);
+	CHECK(g.panForTest(0) == doctest::Approx(pan).epsilon(1e-3));
+	const marble::Binaural want = marble::binauralOf(g.panForTest(0), 0.0f, 1.0f);
+	CHECK(g.binauralDelayForTest(0) == doctest::Approx(want.delaySeconds * kSampleRate));
+	CHECK(g.shadowCoefForTest(0) == doctest::Approx(1.0 - std::exp(-2.0 * kPi * want.shadowHz / kSampleRate)));
+	CHECK(g.farLeftForTest(0) == (g.panForTest(0) > 0.0));
+	// AND HEARD: across the first landing's replay the far ear's copy of it comes late — the lag that best lines the two
+	// ears up is on the far side, within the widest head
+	const auto at = static_cast<size_t>(landed[0].at);
+	const auto span = static_cast<size_t>(landed[0].length);
+	REQUIRE(at + span < out.left.size());
+	const int widest = static_cast<int>(std::ceil(0.0007 * kSampleRate)) + 3;
+	int best = 0;
+	double bestScore = -1.0;
+	for (int lag = -widest; lag <= widest; ++lag) {
+		double score = 0.0;
+		for (size_t i = at + static_cast<size_t>(widest); i + static_cast<size_t>(widest) < at + span; ++i) {
+			score += static_cast<double>(out.left[i]) * out.right[static_cast<size_t>(static_cast<long>(i) + lag)];
+		}
+		if (score > bestScore) {
+			bestScore = score;
+			best = lag;
 		}
 	}
-	CHECK(up);
-	CHECK(down);
-	double first = 0.0;
-	double last = 0.0;
-	for (const auto& x : eventsOf(f)) {
-		if (x.cause == Engine::Cause::Rumble) {
-			first = first == 0.0 ? x.rate : first;
-			last = x.rate;
+	const bool rightLate = marble::panOf(0, marble::kLandAt, 1.0f) < 0.0; // on the left at its landing: the right ear far
+	CAPTURE(best);
+	CHECK((rightLate ? best > 0 : best < 0));
+	CHECK(std::abs(best) >= 3);
+}
+
+TEST_CASE("Binaural's far ear is the near ear's sound, late by the head's time and through its shadow, to the sample") {
+	// WIDTH 0, so a marble's pan is its sideways bounce alone, which holds still from its last landing's glide on: its
+	// roll's rumble is then heard by the near ear as it is and by the far ear late and shadowed, by the tick's numbers.
+	// Half the landings send a marble home, so the case takes the first Bounce whose last landing sent it away.
+	const std::vector<float> in = hitAt(static_cast<size_t>(3.0 * kSampleRate), 1000, 0.8f, 0.01);
+	Engine e;
+	Run r;
+	size_t from = 0;
+	size_t to = 0;
+	double pan = 0.0;
+	for (int step = 0; step <= 20 && std::fabs(pan) <= 0.1; ++step) {
+		marble::Settings s = allWet();
+		s.width = 0.0f;
+		s.levels = 1;
+		s.bounce = 0.025f * static_cast<float>(step);
+		s.rumble = 1.0f;
+		s.size = static_cast<float>(marble::kSizeLog2Min);
+		s.spaceKind = static_cast<int>(marble::SpaceKind::Binaural);
+		s.spaceAmount = 1.0f;
+		s.spaceValues[static_cast<size_t>(marble::SpaceKind::Binaural)] = 0.318f; // a dark shadow: 4 octaves at the side
+		prepared(e, s);
+		r = Run { in, in };
+		// RENDERED UNTIL IT ROLLS, then a window of the roll, its last landing's glide long over
+		size_t done = 0;
+		while (done < in.size() && e.phaseForTest(0) != Engine::Phase::Rolling) {
+			const int n = static_cast<int>(std::min<size_t>(256, in.size() - done));
+			e.processStereo(r.left.data() + done, r.right.data() + done, n);
+			done += static_cast<size_t>(n);
+		}
+		REQUIRE(e.phaseForTest(0) == Engine::Phase::Rolling);
+		uint64_t lastLanding = 0;
+		double glide = 0.0;
+		for (const auto& x : eventsOf(e)) {
+			if (x.cause == Engine::Cause::Landing) {
+				lastLanding = x.at;
+				glide = x.length;
+			}
+		}
+		from = std::max(done, static_cast<size_t>(lastLanding + static_cast<uint64_t>(glide))) + 2000;
+		to = from + static_cast<size_t>(0.25 * kSampleRate);
+		REQUIRE(to < in.size());
+		e.processStereo(r.left.data() + done, r.right.data() + done, static_cast<int>(to - done));
+		REQUIRE(e.phaseForTest(0) == Engine::Phase::Rolling);
+		pan = e.panForTest(0);
+	}
+	REQUIRE(std::fabs(pan) > 0.1);
+	REQUIRE(e.binauralDelayForTest(0) > 1.0);
+	// THE NEAR EAR's SOUND, back through its gain; the far ear's restated: a line read the lag back, between two samples,
+	// then the one-pole shadow
+	const bool farLeft = e.farLeftForTest(0);
+	CHECK(farLeft == (pan > 0.0));
+	const marble::PanGains g = marble::panGains(pan);
+	const double nearGain = std::sqrt(2.0) * (farLeft ? g.right : g.left);
+	const double farGain = std::sqrt(2.0) * (farLeft ? g.left : g.right);
+	const std::vector<float>& nearOut = farLeft ? r.right : r.left;
+	const std::vector<float>& farOut = farLeft ? r.left : r.right;
+	const double lag = e.binauralDelayForTest(0);
+	const double coef = e.shadowCoefForTest(0);
+	const auto whole = static_cast<size_t>(lag);
+	const double fr = lag - static_cast<double>(whole);
+	double state = 0.0;
+	double peak = 0.0;
+	double worst = 0.0;
+	double plain = 0.0; // the far ear against the near one without the shadow: not vacuous
+	const size_t warm = from - 1500; // the shadow's state from here is the window's, to well under the tolerance
+	for (size_t i = warm; i < to; ++i) {
+		const double near0 = nearOut[i - whole] / nearGain;
+		const double near1 = nearOut[i - whole - 1] / nearGain;
+		const double late = near0 * (1.0 - fr) + near1 * fr;
+		state += (late - state) * coef;
+		if (i >= from) {
+			peak = std::max(peak, std::fabs(static_cast<double>(farOut[i])));
+			worst = std::max(worst, std::fabs(farOut[i] - farGain * state));
+			plain = std::max(plain, std::fabs(farOut[i] - farGain * late));
 		}
 	}
-	CHECK(first > 1.0); // nearing the middle from the left
-	CHECK(last < 1.0);  // leaving it to the right
+	REQUIRE(peak > 1.0e-3);
+	CAPTURE(peak);
+	CHECK(worst <= 1.0e-4 * peak + 1.0e-6);
+	CHECK(plain > 0.05 * peak);
+}
+
+TEST_CASE("Binaural switched off at any moment of a marble's run leaves no far ear ringing: the tail still reaches exact silence") {
+	marble::Settings s = allWet();
+	s.width = 1.0f;
+	s.levels = 1;
+	s.bounce = 0.6f;
+	s.rumble = 0.5f;
+	s.spaceKind = static_cast<int>(marble::SpaceKind::Binaural);
+	s.spaceAmount = 1.0f;
+	s.spaceValues[static_cast<size_t>(marble::SpaceKind::Binaural)] = 0.318f;
+	const std::vector<float> hit = hitAt(static_cast<size_t>(2.0 * kSampleRate), 1000, 0.8f, 0.01);
+	const std::vector<float> quiet(static_cast<size_t>(6.0 * kSampleRate), 0.0f);
+	for (size_t off = 2000; off < hit.size(); off += 2111) {
+		CAPTURE(off);
+		Engine e;
+		prepared(e, s);
+		Run a { std::vector<float>(hit.begin(), hit.begin() + static_cast<std::ptrdiff_t>(off)),
+			    std::vector<float>(hit.begin(), hit.begin() + static_cast<std::ptrdiff_t>(off)) };
+		e.processStereo(a.left.data(), a.right.data(), static_cast<int>(off));
+		marble::Settings o = s;
+		o.spaceAmount = 0.0f;
+		e.setTarget(o);
+		std::vector<float> rest(hit.begin() + static_cast<std::ptrdiff_t>(off), hit.end());
+		rest.insert(rest.end(), quiet.begin(), quiet.end());
+		const Run tail = render(e, rest);
+		CHECK_FALSE(e.holdsTail());
+		bool silent = true;
+		for (size_t i = tail.left.size() - 4800; i < tail.left.size(); ++i) {
+			silent = silent && tail.left[i] == 0.0f && tail.right[i] == 0.0f;
+		}
+		CHECK(silent);
+	}
 }
 
 TEST_CASE("Echo rings the marbles in a short room of combs the value sizes, and the room's tail reaches exact silence") {
@@ -1390,6 +1660,101 @@ TEST_CASE("Echo rings the marbles in a short room of combs the value sizes, and 
 		REQUIRE(tail.left[i] == 0.0f);
 		REQUIRE(tail.right[i] == 0.0f);
 	}
+}
+
+TEST_CASE("Obstacle and Space Twist: every kind at once, each at Amount x its weight and shaped by its own value") {
+	using O = marble::ObstacleKind;
+	using S = marble::SpaceKind;
+	constexpr float kTwist = 0.7f;
+	const auto weight = [&](auto k) { return twistWeight(static_cast<size_t>(k), kTwist); };
+	// NEITHER NONE NOR ALL, so a Twist that ignored its weights, or any kind, would be seen
+	for (size_t k = 0; k < 4; ++k) {
+		CAPTURE(k);
+		REQUIRE(twistWeight(k, kTwist) > 0.05);
+		REQUIRE(twistWeight(k, kTwist) < 0.95);
+	}
+	// RAMP VAR AND GRAVITY TOGETHER: every ramp's roll its own slope's, stretched by gravity's time
+	marble::Settings s = allWet();
+	s.levels = 6;
+	s.obstacleKind = static_cast<int>(O::Twist);
+	s.obstacleAmount = 0.8f;
+	s.obstacleValues[static_cast<size_t>(O::RampVar)] = 0.4f;
+	s.obstacleValues[static_cast<size_t>(O::Gravity)] = 0.3f;
+	s.obstacleValues[static_cast<size_t>(O::Twist)] = kTwist;
+	Engine e;
+	prepared(e, s);
+	(void)render(e, std::vector<float>(64, 0.0f));
+	const double time = marble::gravityTimeOf(0.3f, static_cast<float>(0.8 * weight(O::Gravity)));
+	for (int level = 0; level < marble::kMaxLevels; ++level) {
+		CAPTURE(level);
+		const float slope = marble::rampSlopeOf(level, s.slope, 0.4f, static_cast<float>(0.8 * weight(O::RampVar)));
+		CHECK(e.rollSamplesForTest(level) == doctest::Approx(marble::rollSecondsOf(slope) * kSampleRate * time).epsilon(1e-6));
+	}
+	// GAPS AMONG THEM: a marble dropped through one of the holes Twist's share of Amount makes
+	marble::Settings g = allWet();
+	g.levels = 2;
+	g.bounce = 0.0f;
+	g.obstacleKind = static_cast<int>(O::Twist);
+	g.obstacleAmount = 1.0f;
+	g.obstacleValues[static_cast<size_t>(O::Twist)] = kTwist;
+	Engine h;
+	prepared(h, g);
+	(void)render(h, hitAt(static_cast<size_t>(4.0 * kSampleRate), 1000));
+	REQUIRE(h.fallThroughsForTest() >= 1);
+	CHECK(marble::inGap(marble::gapsOf(0, 0.0f, static_cast<float>(weight(O::Gaps))), h.lastFallFromForTest()));
+	for (int level = 0; level < 2; ++level) {
+		CAPTURE(level);
+		const marble::Gaps want = marble::gapsOf(level, 0.0f, static_cast<float>(weight(O::Gaps)));
+		const marble::Gaps& got = h.gapsForTest(level);
+		REQUIRE(got.count == want.count);
+		for (int j = 0; j < want.count; ++j) {
+			CHECK(got.gap[static_cast<size_t>(j)].from == doctest::Approx(want.gap[static_cast<size_t>(j)].from).epsilon(1e-9));
+			CHECK(got.gap[static_cast<size_t>(j)].to == doctest::Approx(want.gap[static_cast<size_t>(j)].to).epsilon(1e-9));
+		}
+	}
+
+	// THE SPACES: Depth's gains, Spread's line and Echo's room each at its share, each its own value
+	marble::Settings p = allWet();
+	p.width = 0.5f;
+	p.spaceKind = static_cast<int>(S::Twist);
+	p.spaceAmount = 0.9f;
+	p.spaceValues[static_cast<size_t>(S::Depth)] = 0.2f;
+	p.spaceValues[static_cast<size_t>(S::Spread)] = -0.4f;
+	p.spaceValues[static_cast<size_t>(S::Echo)] = 1.1f;
+	p.spaceValues[static_cast<size_t>(S::Twist)] = kTwist;
+	Engine q;
+	prepared(q, p);
+	(void)render(q, hitAt(static_cast<size_t>(0.1 * kSampleRate), 1000));
+	for (int level = 0; level < marble::kMaxLevels; ++level) {
+		CAPTURE(level);
+		CHECK(q.depthGainForTest(level)
+		      == doctest::Approx(marble::depthOf(level, 0.2f, static_cast<float>(0.9 * weight(S::Depth))).gain).epsilon(1e-6));
+	}
+	CHECK(q.depthGainForTest(2) < 1.0);
+	CHECK(q.panForTest(0)
+	      == doctest::Approx(std::clamp(marble::panOf(0, q.alongForTest(0), 0.5f)
+	                                        + marble::spreadOf(1, -0.4f, static_cast<float>(0.9 * weight(S::Spread))),
+	                                    -1.0, 1.0))
+	             .epsilon(1e-6));
+	const marble::Echo room = marble::echoOf(1.1f);
+	for (size_t i = 0; i < room.seconds.size(); ++i) {
+		CAPTURE(i);
+		CHECK(q.echoLengthsForTest()[i] == static_cast<int>(std::lround(room.seconds[i] * kSampleRate)));
+	}
+	// BINAURAL AMONG THEM: the far ear's lag at its share, from the marble's pan
+	marble::Settings d = allWet();
+	d.width = 1.0f;
+	d.spaceKind = static_cast<int>(S::Twist);
+	d.spaceAmount = 1.0f;
+	d.spaceValues[static_cast<size_t>(S::Twist)] = kTwist;
+	Engine f;
+	prepared(f, d);
+	(void)render(f, hitAt(static_cast<size_t>(0.1 * kSampleRate), 1000)); // still falling: no landing, no sideways bounce
+	REQUIRE(std::fabs(f.panForTest(0)) > 0.3);
+	CHECK(f.binauralDelayForTest(0)
+	      == doctest::Approx(marble::binauralOf(f.panForTest(0), 0.0f, static_cast<float>(weight(S::Binaural))).delaySeconds
+	                         * kSampleRate));
+	CHECK(f.binauralDelayForTest(0) > 1.0);
 }
 
 TEST_CASE("Mix 0 is the dry signal to the bit, whatever the marbles do") {

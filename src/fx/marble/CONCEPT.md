@@ -30,16 +30,19 @@ engine has them, so what you see rolling is what you hear.
 - **Clack** (how loud marbles are when they hit each other, a tick of their own; and each pushes the other on).
   At 0 they pass through each other in silence, and every landing ticks against its ramp too. Clack Material (what
   the marbles are made of: Glass, Steel, Wood, Bell, Click, Chime, Stone or Tin, each keeping its own value, which
-  walks that material's parameter, its colour and how hard its landings tick on the ramp) and Clack Var (how
+  walks that material's parameter, its colour and how hard its landings tick on the ramp — or Twist, every marble
+  its own material, Twist's value saying which are dealt and how often) and Clack Var (how
   different each marble's tick is, higher or lower and ringing longer or shorter, so a pile-up is a scatter of
   tones).
-- **Obstacles** (what is on the track: one at a time, a kind with its own value, and Amount): Gaps (holes in the
+- **Obstacles** (what is on the track: a kind with its own value, and Amount): Gaps (holes in the
   ramps a marble drops straight through), Bumpers (posts at the ramps' ends that throw a marble back up for another
-  pass), Ramp Var (each ramp its own slope) and Gravity (every fall, bounce and roll stretched or squeezed). The
+  pass), Ramp Var (each ramp its own slope), Gravity (every fall, bounce and roll stretched or squeezed), or Twist
+  (all four at once, each shaped by its own value, Twist's value walking through combinations of them). The
   picture draws them: the holes as breaks, the bumpers as posts, each ramp at its own tilt.
 - **Space** (where the run is: the same shape): Depth (lower ramps further away, quieter and darker), Spread (each
-  marble its own line across the field), Doppler (a moving marble bends up as it nears the listening point and
-  down as it leaves) and Echo (a short room of combs).
+  marble its own line across the field), Binaural (a head between the speakers: a marble off to one side reaches
+  the far ear a little later and duller, as on headphones, and on half its bounces knocked a bit sideways,
+  its sound gliding about the head over the bounce's decay), Echo (a short room of combs), or Twist (all four at once, as the obstacles' Twist).
 - **What only shapes the result**: HP Wet and Sub Thru (the house's highpass on the marbles, after them and inside
   the mix), Mix, Seed.
 
@@ -107,7 +110,15 @@ engine has them, so what you see rolling is what you hear.
 - **The clock drops only while the input sounds**, so a Clock run over silence carries no marbles of silence (whose
   clacks would tick on nothing) and the tail still ends.
 - **Obstacles and Space are pure laws of their value and Amount** (`gapsOf`, `bumperOf`, `rampSlopeOf`,
-  `gravityTimeOf`, `depthOf`, `spreadOf`, `dopplerOf`, `echoOf`), each value's phi triangles placing and shaping its
+  `gravityTimeOf`, `depthOf`, `spreadOf`, `binauralOf`, `echoOf`), each value's phi triangles placing and shaping its
   kind, shared by the engine and the picture. The Echo's combs are sized at activate and snap to exact zero. At
   Amount 0 none of either is computed into the render (a test asserts it to the bit).
+- **Twist is every kind at once, each by its weight** (`twistWeightOf`, `kindAmountsOf`): kind k's weight is a phi
+  triangle of Twist's own value at rate ½ φ^(k/2 - 1), 1 at 0 (every kind fully in) and each fading out and back at
+  its own rate, so turning it walks through combinations. Under Obstacle or Space Twist each kind runs at Amount x
+  its weight, shaped by its own stored value; every kind is a stage of its own already, so the cost is the stages
+  that are on, nothing more. Under Clack Twist each marble is dealt a material at its drop (`twistMaterialOf`: its
+  serial's golden place, n x φ^-1, against the eight weights end to end, so at 0 the eight come round evenly) and
+  rings it at that material's own value; a tick is built when it is struck, so a mixed pile-up costs what one
+  material's does.
 - The onset detector is Murmuration's predator. Every addition (Rumble, Clack, Spin, Wobble, both Vars) is inert at 0.

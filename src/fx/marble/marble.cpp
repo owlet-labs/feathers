@@ -74,6 +74,9 @@ void MarbleRun::prepare(double sampleRate) {
 	attackSamples_ = std::max(1, static_cast<int>(std::lround(kAttackSeconds * sampleRate_)));
 	releaseSamples_ = std::max(1, static_cast<int>(std::lround(kReleaseSeconds * sampleRate_)));
 	poisson_.setSampleRate(sampleRate_);
+	// EACH SLOT's FAR-EAR LINE, for the widest head at this rate.
+	binauralMax_ = std::max(2, static_cast<int>(std::ceil(kBinauralMaxSeconds * sampleRate_)) + 2);
+	binauralBuffer_.assign(static_cast<size_t>(kSlots) * static_cast<size_t>(binauralMax_), 0.0f);
 	echoMax_ = std::max(2, static_cast<int>(std::ceil(kEchoMaxComb * sampleRate_)) + 1);
 	echoBuffer_.assign(static_cast<size_t>(2 * kEchoCombs) * static_cast<size_t>(echoMax_), 0.0f);
 	clackHoldTicks_ = std::max(1, static_cast<int>(std::lround(kClackCooldownSeconds * sampleRate_ / kTickSamples)));
@@ -118,6 +121,7 @@ void MarbleRun::reset() noexcept {
 	sounding_ = 0;
 	rollSamples_.fill(rollSecondsOf(target_.slope) * sampleRate_);
 	std::fill(echoBuffer_.begin(), echoBuffer_.end(), 0.0f);
+	std::fill(binauralBuffer_.begin(), binauralBuffer_.end(), 0.0f);
 	echoAt_ = {};
 	echoQuiet_ = echoMax_;
 	fallThroughs_ = 0;
@@ -227,6 +231,8 @@ void MarbleRun::drop() noexcept {
 	}
 	Slot& s = slots_[static_cast<size_t>(at)];
 	s = Slot {};
+	// ITS FAR-EAR LINE FROM SILENCE: what the slot's last marble left there is not this one's.
+	std::fill_n(binauralBuffer_.begin() + static_cast<std::ptrdiff_t>(binauralAt(at)), binauralMax_, 0.0f);
 	s.serial = ++serial_;
 	const double size = std::exp2(static_cast<double>(target_.size));
 	s.sliceLen = std::clamp(static_cast<int>(std::lround(size * sampleRate_)), 1, maxSlice_);
@@ -258,14 +264,6 @@ void MarbleRun::trigger(int index, Cause cause, double gain, double rate) noexce
 	if (s.cur.on) {
 		s.old = s.cur;
 		s.old.length = std::min(s.old.length, s.old.t + releaseSamples_);
-	}
-	// DOPPLER: a marble moving across bends its replays as it nears the listening point or leaves it.
-	if (dopplerOn_ && (s.phase == Phase::Bouncing || s.phase == Phase::Rolling)) {
-		const double cross = (1.0 - kLandAt) * rollOf(s);
-		const double top = speedOf(1.0, cross, rollOf(s));
-		const double acrossSpeed = (s.level % 2 == 0 ? 1.0 : -1.0) * rollPerSample(s);
-		rate *= dopplerOf(acrossOf(s.level, s.x), acrossSpeed, top, target_.spaceValues[static_cast<size_t>(SpaceKind::Doppler)],
-		                  target_.spaceAmount);
 	}
 	Playhead& p = s.cur;
 	p.on = true;
@@ -309,12 +307,19 @@ void MarbleRun::land(int index) noexcept {
 	s.k = s.phase == Phase::Falling ? 0 : s.k + 1;
 	const double gain = rampGain(s.level) * landingGain(s.e, s.k) * wobbled(kWobbleGain);
 	trigger(index, Cause::Landing, gain, spinRate(target_.spin, s.landings));
+	// BINAURAL's SIDEWAYS BOUNCE: away on half the landings, home on the rest (`binauralHopOf`), and it gets there over
+	// this landing's replay, easing out, from wherever it was — as if it bounced a bit sideways and its sound went with it.
+	if (binauralOn_) {
+		const auto binaural = static_cast<size_t>(SpaceKind::Binaural);
+		s.hopFrom = s.hop;
+		s.hopTo = binauralHopOf(s.serial, s.landings, target_.spaceValues[binaural], spaceAmounts_[binaural]);
+		s.hopAge = 0.0;
+		s.hopLength = std::max(1.0, s.cur.length);
+	}
 	// THE RAMP TICKS UNDER IT (Clack at 0 rings nothing): the landing's own gain, the value's ramp share, half an octave
 	// down — the ramp is the bigger thing.
 	if (target_.clack > 0.0f) {
-		const int material = std::clamp(target_.clackMaterial, 0, static_cast<int>(kClackKinds) - 1);
-		const double share = clackColour(target_.clackValues[static_cast<size_t>(material)]).ramp;
-		ringClack(s, kRampClackGain * landingGain(s.e, s.k) * share, kRampClackOctaves);
+		ringClack(s, kRampClackGain * landingGain(s.e, s.k) * rampShareOf(s), kRampClackOctaves);
 		++rampTicks_;
 	}
 	++s.landings;
@@ -334,9 +339,9 @@ void MarbleRun::ringClack(Slot& s, double share, double octaves) noexcept {
 	const double amp = kClackGain * static_cast<double>(target_.clack) * rampGain(s.level) * loud * share;
 	// THE MATERIAL AND ITS VALUE AS THEY ARE NOW (both may be modulated), with this marble's own Var: each partial's
 	// rotation is set, and struck into its real part. A partial still ringing from the last tick rings on at the new one's.
-	const int material = std::clamp(target_.clackMaterial, 0, static_cast<int>(kClackKinds) - 1);
-	const ClackKind kind = static_cast<ClackKind>(material);
-	const float value = target_.clackValues[static_cast<size_t>(material)];
+	// UNDER TWIST each marble rings its own material, at that material's own value.
+	const ClackKind kind = materialOf(s);
+	const float value = target_.clackValues[static_cast<size_t>(kind)];
 	const double var = static_cast<double>(std::clamp(target_.clackVar, 0.0f, 1.0f));
 	s.lastShare = share;
 	s.lastOctaves = octaves;
@@ -446,6 +451,13 @@ void MarbleRun::tick() noexcept {
 		else {
 			ringing = true;
 		}
+		if (std::fabs(s.shadowState) < static_cast<double>(kSnap)) {
+			s.shadowState = 0.0;
+		}
+		else {
+			ringing = true;
+		}
+		ringing = ringing || s.binauralHeld > 0; // a far ear still to hear what the near one has
 		for (float& c : s.clack) {
 			if (std::fabs(c) < kSnap) {
 				c = 0.0f;
@@ -464,50 +476,73 @@ void MarbleRun::tick() noexcept {
 		sounding += (s.cur.on || s.old.on) ? 1 : 0;
 		s.pan = panOf(s.level, s.x, target_.width);
 		if (spreadOn_) {
-			const auto space = static_cast<size_t>(SpaceKind::Spread);
-			s.pan = std::clamp(s.pan + spreadOf(s.serial, target_.spaceValues[space], target_.spaceAmount), -1.0, 1.0);
+			const auto spread = static_cast<size_t>(SpaceKind::Spread);
+			s.pan = std::clamp(s.pan + spreadOf(s.serial, target_.spaceValues[spread], spaceAmounts_[spread]), -1.0, 1.0);
+		}
+		if (binauralOn_) {
+			s.hop = binauralGlideOf(s.hopFrom, s.hopTo, s.hopAge / s.hopLength);
+			s.hopAge += static_cast<double>(kTickSamples);
+			s.pan = std::clamp(s.pan + s.hop, -1.0, 1.0);
 		}
 		const PanGains g = panGains(s.pan);
 		s.gains = { g.left * kSqrt2, g.right * kSqrt2 };
+		// BINAURAL: the far ear (the side away from its pan) late by the head's time and through its shadow.
+		const auto binaural = static_cast<size_t>(SpaceKind::Binaural);
+		const Binaural b = binauralOf(s.pan, target_.spaceValues[binaural], binauralOn_ ? spaceAmounts_[binaural] : 0.0f);
+		s.farLeft = s.pan > 0.0;
+		s.binauralDelay = std::min(b.delaySeconds * sampleRate_, static_cast<double>(binauralMax_ - 2));
+		s.shadowCoef = 1.0 - std::exp(-kTwoPi * std::min(b.shadowHz, 0.45 * sampleRate_) / sampleRate_);
 	}
 	alive_ = any || echoQuiet_ < echoMax_;
 	sounding_ = sounding;
 }
 
+ClackKind MarbleRun::materialOf(const Slot& s) const noexcept {
+	return marble::materialOf(target_.clackMaterial, s.serial, target_.clackValues[static_cast<size_t>(ClackKind::Twist)]);
+}
+
+double MarbleRun::rampShareOf(const Slot& s) const noexcept {
+	return clackColour(target_.clackValues[static_cast<size_t>(materialOf(s))]).ramp;
+}
+
 void MarbleRun::latchSpace() noexcept {
-	// THE OBSTACLE, AND THE SPACE, as they are this tick: only the chosen kind of each, and only above Amount 0.
-	const auto obstacle = static_cast<ObstacleKind>(std::clamp(target_.obstacleKind, 0, static_cast<int>(kObstacleKinds) - 1));
-	const float obstacleValue = target_.obstacleValues[static_cast<size_t>(obstacle)];
-	const float obstacleAmount = std::clamp(target_.obstacleAmount, 0.0f, 1.0f);
-	const bool obstacleOn = obstacleAmount > 0.0f;
-	gravityTime_ = obstacleOn && obstacle == ObstacleKind::Gravity ? gravityTimeOf(obstacleValue, obstacleAmount) : 1.0;
-	const bool rampVar = obstacleOn && obstacle == ObstacleKind::RampVar;
+	// THE OBSTACLES, AND THE SPACES, as they are this tick: how much of each kind (`kindAmountsOf`) — the chosen one at
+	// Amount, or under Twist every one at Amount x its weight — and nothing of a kind at 0.
+	const auto twist = [](const auto& values) { return values[values.size() - 1]; };
+	obstacleAmounts_ = obstacleAmountsOf(target_.obstacleKind, target_.obstacleAmount, twist(target_.obstacleValues));
+	spaceAmounts_ = spaceAmountsOf(target_.spaceKind, target_.spaceAmount, twist(target_.spaceValues));
+	const auto amountOf = [&](ObstacleKind k) { return obstacleAmounts_[static_cast<size_t>(k)]; };
+	const auto valueOf = [&](ObstacleKind k) { return target_.obstacleValues[static_cast<size_t>(k)]; };
+	const float gravity = amountOf(ObstacleKind::Gravity);
+	gravityTime_ = gravity > 0.0f ? gravityTimeOf(valueOf(ObstacleKind::Gravity), gravity) : 1.0;
+	const float rampVar = amountOf(ObstacleKind::RampVar);
 	for (int level = 0; level < kMaxLevels; ++level) {
-		const float slope = rampVar ? rampSlopeOf(level, target_.slope, obstacleValue, obstacleAmount) : target_.slope;
+		const float slope = rampVar > 0.0f ? rampSlopeOf(level, target_.slope, valueOf(ObstacleKind::RampVar), rampVar)
+		                                   : target_.slope;
 		rollSamples_[static_cast<size_t>(level)] = rollSecondsOf(slope) * sampleRate_ * gravityTime_;
 	}
-	gapsOn_ = obstacleOn && obstacle == ObstacleKind::Gaps;
+	const float gaps = amountOf(ObstacleKind::Gaps);
+	gapsOn_ = gaps > 0.0f;
 	for (int level = 0; level < kMaxLevels; ++level) {
-		gaps_[static_cast<size_t>(level)] = gapsOn_ ? gapsOf(level, obstacleValue, obstacleAmount) : Gaps {};
+		gaps_[static_cast<size_t>(level)] = gapsOn_ ? gapsOf(level, valueOf(ObstacleKind::Gaps), gaps) : Gaps {};
 	}
-	bumpersOn_ = obstacleOn && obstacle == ObstacleKind::Bumpers;
-	bumper_ = bumpersOn_ ? bumperOf(obstacleValue, obstacleAmount) : Bumper {};
+	const float bumpers = amountOf(ObstacleKind::Bumpers);
+	bumpersOn_ = bumpers > 0.0f;
+	bumper_ = bumpersOn_ ? bumperOf(valueOf(ObstacleKind::Bumpers), bumpers) : Bumper {};
 
-	const auto space = static_cast<SpaceKind>(std::clamp(target_.spaceKind, 0, static_cast<int>(kSpaceKinds) - 1));
-	const float spaceValue = target_.spaceValues[static_cast<size_t>(space)];
-	const float spaceAmount = std::clamp(target_.spaceAmount, 0.0f, 1.0f);
-	const bool spaceOn = spaceAmount > 0.0f;
-	depthOn_ = spaceOn && space == SpaceKind::Depth;
+	const auto spaceOf = [&](SpaceKind k) { return target_.spaceValues[static_cast<size_t>(k)]; };
+	const float depth = spaceAmounts_[static_cast<size_t>(SpaceKind::Depth)];
+	depthOn_ = depth > 0.0f;
 	for (int level = 0; level < kMaxLevels; ++level) {
-		const Depth d = depthOf(level, spaceValue, depthOn_ ? spaceAmount : 0.0f);
+		const Depth d = depthOf(level, spaceOf(SpaceKind::Depth), depthOn_ ? depth : 0.0f);
 		depthGain_[static_cast<size_t>(level)] = d.gain;
 		depthCoef_[static_cast<size_t>(level)] = 1.0 - std::exp(-kTwoPi * std::min(d.hz, 0.45 * sampleRate_) / sampleRate_);
 	}
-	spreadOn_ = spaceOn && space == SpaceKind::Spread;
-	dopplerOn_ = spaceOn && space == SpaceKind::Doppler;
-	echoAmount_ = spaceOn && space == SpaceKind::Echo ? static_cast<double>(spaceAmount) : 0.0;
+	spreadOn_ = spaceAmounts_[static_cast<size_t>(SpaceKind::Spread)] > 0.0f;
+	binauralOn_ = spaceAmounts_[static_cast<size_t>(SpaceKind::Binaural)] > 0.0f;
+	echoAmount_ = static_cast<double>(spaceAmounts_[static_cast<size_t>(SpaceKind::Echo)]);
 	if (echoAmount_ > 0.0 || echoQuiet_ < echoMax_) {
-		const Echo e = echoOf(space == SpaceKind::Echo ? spaceValue : target_.spaceValues[static_cast<size_t>(SpaceKind::Echo)]);
+		const Echo e = echoOf(spaceOf(SpaceKind::Echo));
 		for (size_t i = 0; i < e.seconds.size(); ++i) {
 			echoLength_[i] = std::clamp(static_cast<int>(std::lround(e.seconds[i] * sampleRate_)), 1, echoMax_);
 		}
@@ -678,9 +713,7 @@ void MarbleRun::processFrames(float* left, float* right, int frames, bool mono) 
 						++bumpsTotal_;
 						trigger(i, Cause::Bump, rampGain(s.level) * share, spinRate(target_.spin, s.landings));
 						if (target_.clack > 0.0f) {
-							const int material = std::clamp(target_.clackMaterial, 0, static_cast<int>(kClackKinds) - 1);
-							ringClack(s, kRampClackGain * share * clackColour(target_.clackValues[static_cast<size_t>(material)]).ramp,
-							          kRampClackOctaves);
+							ringClack(s, kRampClackGain * share * rampShareOf(s), kRampClackOctaves);
 						}
 					}
 					else {
@@ -735,8 +768,28 @@ void MarbleRun::processFrames(float* left, float* right, int frames, bool mono) 
 				s.depthState += (v * depthGain_[level] - s.depthState) * depthCoef_[level];
 				v = s.depthState;
 			}
-			wetL += v * s.gains.left;
-			wetR += v * s.gains.right;
+			double far = v;
+			if (binauralOn_ || s.binauralHeld > 0) {
+				// THE FAR EAR: the marble's sound through its line, read the head's time back (between two samples, by a
+				// line), and through the head's shadow.
+				float* line = binauralBuffer_.data() + binauralAt(i);
+				const int n = binauralMax_;
+				line[s.binauralWrite] = static_cast<float>(v);
+				const double back = s.binauralDelay;
+				const int whole = static_cast<int>(back);
+				const double fr = back - whole;
+				const int i0 = (s.binauralWrite - whole + n) % n;
+				const int i1 = (i0 - 1 + n) % n;
+				const double late = static_cast<double>(line[i0]) * (1.0 - fr) + static_cast<double>(line[i1]) * fr;
+				s.binauralWrite = (s.binauralWrite + 1) % n;
+				s.shadowState += (late - s.shadowState) * s.shadowCoef;
+				far = s.shadowState;
+				// HELD while anything is in the line or the shadow, so switching Binaural off never strands a ringing far ear
+				s.binauralHeld = (v != 0.0 || std::fabs(s.shadowState) >= static_cast<double>(kSnap)) ? n
+				                                                                                       : std::max(0, s.binauralHeld - 1);
+			}
+			wetL += (s.farLeft ? far : v) * s.gains.left;
+			wetR += (s.farLeft ? v : far) * s.gains.right;
 			sum += v;
 			sumSq += v * v;
 		}

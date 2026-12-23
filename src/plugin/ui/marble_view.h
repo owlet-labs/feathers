@@ -97,6 +97,8 @@ public:
 	[[nodiscard]] float tiltOf(double slope) const;
 	/// RAMP `level`'s OWN SLOPE: the knob's, or under Ramp Var its own (`marble::rampSlopeOf`, the engine's law).
 	[[nodiscard]] double slopeAt(int level) const;
+	/// HOW MUCH OF EACH OBSTACLE IS ON THE TRACK, the engine's law: the chosen kind's Amount, or under Twist each one's share.
+	[[nodiscard]] std::array<float, fx::marble::kObstacles> obstacleAmounts() const;
 	/// WHAT OF RAMP `level` IS DRAWN, as spans across the picture (0..1): the whole ramp, or the pieces between its gaps.
 	struct Span {
 		double from = 0.0;

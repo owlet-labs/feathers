@@ -30,6 +30,7 @@
 #include "fx/fmsource/fm_source_slot.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdint>
 #include <vector>
@@ -348,6 +349,34 @@ TEST_CASE("sample play style: every part of a stack starts at the play point, in
 			const double at = v.samplePartHeadForTest(0, p).frame - 1000.0;
 			CHECK(at > 0.0);
 			CHECK(at < 64.0 * 3.0);
+		}
+	}
+}
+
+TEST_CASE("sample play style: turning the loop off under a sounding note with a stack of 4 rebases every part's travel, so no part's head jumps") {
+	for (const int style : { kKeyed, kFixed }) {
+		CAPTURE(style);
+		const Row r = stackedRow(style, 4, 40.0f);
+		fmx::Controls looped = controlsOf(r);
+		looped.slot[0].sampleLoopMode = fmx::SampleLoop::Forward;
+		looped.slot[0].sampleLoopEnd = 0.005; // a loop about 950 frames long from Start: each part has wrapped a different number of times
+		fmx::Voice v = makeVoice(looped, kA4);
+		render(v, 2000);
+		REQUIRE(v.partsForTest(0) == 4);
+		std::array<double, 4> before {};
+		for (int p = 0; p < 4; ++p) {
+			before[static_cast<size_t>(p)] = v.samplePartHeadForTest(0, p).frame;
+			CHECK(v.samplePartHeadForTest(0, p).frame < 1000.0 + 960.0); // inside the loop
+		}
+		fmx::Controls free = looped;
+		free.slot[0].sampleLoopMode = fmx::SampleLoop::Off; // the geometry changes: the head must stay where it is
+		v.setControls(free);
+		render(v, 4);
+		for (int p = 0; p < 4; ++p) {
+			CAPTURE(p);
+			const double moved = v.samplePartHeadForTest(0, p).frame - before[static_cast<size_t>(p)];
+			CHECK(moved > 0.0);
+			CHECK(moved < 4.0 * 3.5 * 1.1); // four host samples at the part's speed (about 2.5 frames, 2.7 for the top of the fan), not a jump of a loop's worth
 		}
 	}
 }

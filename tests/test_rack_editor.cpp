@@ -85,6 +85,9 @@
 #include "plugin/ui/pond_card.h"
 #include "plugin/ui/pond_expanded.h"
 #include "fx/pond/pond_types.h"
+#include "plugin/ui/marble_card.h"
+#include "plugin/ui/marble_expanded.h"
+#include "fx/marble/marble_types.h"
 #include "rack/rack_bridge.h"
 #include "rack/rack_engine.h"
 
@@ -8624,4 +8627,214 @@ TEST_CASE("Pond's window: the picture is on the modulation state's watchers and 
 	(void)f.mod.arm(true);
 	CHECK(view->modPlanOf(ui::PondView::Left).halo);
 	CHECK(view->modPlanOf(ui::PondView::Stone).halo);
+//--------------------------------------------------------------------------------------------------//
+// MARBLE RUN — the card and window geometry the UI guide asks for, in every state that changes what is drawn, and the //
+// track's handles from their values to the picture and back.                                                         //
+//--------------------------------------------------------------------------------------------------//
+
+TEST_CASE("Marble Run's card: inside itself, nothing overlapping, under every Feed, Sync off or on, folded or open") {
+	namespace mbl = fx::marble;
+	for (const int feed : { 0, 1, 2, 3 }) {
+		for (const bool sync : { false, true }) {
+			for (const bool fold : { false, true }) {
+				CAPTURE(feed);
+				CAPTURE(sync);
+				CAPTURE(fold);
+				Fixture f;
+				const DeviceInstanceId id = f.add(mbl::kTraits.tag);
+				REQUIRE(id != kNoInstance);
+				f.bridge.setField(id, static_cast<size_t>(mbl::Param::Feed), static_cast<float>(feed));
+				f.bridge.setField(id, static_cast<size_t>(mbl::Param::Sync), sync ? 1.0f : 0.0f);
+				f.bridge.drain();
+				f.editor.syncCards();
+				f.editor.setBounds(0, 0, rack::RackEditor::kWidth, kEditorHeight);
+				f.editor.resized();
+				auto* card = dynamic_cast<ui::MarbleCard*>(f.editor.cardOfDeviceForTest(id));
+				REQUIRE(card != nullptr);
+				if (fold) {
+					card->setFolded(true);
+				}
+				card->updateContent();
+				card->resized();
+				CHECK(geometryFindings(*card, card->width(), card->height()) == 0);
+				if (fold) {
+					continue;
+				}
+				// THE HERO IS THE BIGGEST THING ON THE CARD, and Bounce's fader stands as tall as it, beside it.
+				const ui::MarbleView* view = card->viewForTest();
+				REQUIRE(view != nullptr);
+				for (const visage::Frame* child : card->children()) {
+					if (child != view && child->isVisible()) {
+						CHECK(child->width() * child->height() < view->width() * view->height());
+					}
+				}
+				CHECK(view->height() >= 110.0f);
+				const visage::Frame* bounce = card->widgetForTest(mbl::Param::Bounce);
+				CHECK(bounce->height() == doctest::Approx(view->height()));
+				CHECK(bounce->x() >= view->x() + view->width());
+				for (const mbl::Param p : { mbl::Param::Feed, mbl::Param::Trig, mbl::Param::Levels, mbl::Param::Spin,
+				                            mbl::Param::Wobble, mbl::Param::Rumble, mbl::Param::Clack, mbl::Param::Width,
+				                            mbl::Param::Mix }) {
+					CAPTURE(static_cast<int>(p));
+					CHECK(card->widgetForTest(p)->isVisible());
+				}
+				// THE FALL'S HANDLE only while the fall is a time: a division is not a drag (the honesty rule)
+				CHECK(view->handleShown(ui::MarbleView::Height) == !sync);
+				CHECK(view->handleShown(ui::MarbleView::Slope));
+				CHECK(card->widgetForTest(mbl::Param::Rate) == nullptr); // the window's
+			}
+		}
+	}
+}
+
+TEST_CASE("Marble Run's window: every control, inside it, nothing overlapping, Rate by Feed and Height by Sync") {
+	namespace mbl = fx::marble;
+	for (const int feed : { 0, 1, 2, 3 }) {
+		for (const bool sync : { false, true }) {
+			CAPTURE(feed);
+			CAPTURE(sync);
+			Fixture f;
+			const DeviceInstanceId id = f.add(mbl::kTraits.tag);
+			REQUIRE(id != kNoInstance);
+			f.bridge.setField(id, static_cast<size_t>(mbl::Param::Feed), static_cast<float>(feed));
+			f.bridge.setField(id, static_cast<size_t>(mbl::Param::Sync), sync ? 1.0f : 0.0f);
+			f.bridge.drain();
+			ui::WidgetRegistry registry;
+			ui::MarbleExpanded window(f.bridge, registry, id);
+			const visage::Point size = window.minimumSize();
+			window.setBounds(0, 0, size.x, size.y);
+			window.resized();
+			CHECK(geometryFindings(window, size.x, size.y) == 0);
+			for (size_t p = 0; p < static_cast<size_t>(mbl::Param::kCount); ++p) {
+				const auto param = static_cast<mbl::Param>(p);
+				if (param == mbl::Param::Enabled) {
+					continue; // the window header's chip, not the body (the guide)
+				}
+				CAPTURE(p);
+				visage::Frame* w = window.widgetForTest(param);
+				REQUIRE(w != nullptr);
+				bool shown = true;
+				if (param == mbl::Param::Rate) {
+					shown = feed == 1 || feed == 2; // Clock, Both
+				}
+				else if (param == mbl::Param::Height) {
+					shown = !sync;
+				}
+				else if (param == mbl::Param::HeightBeats) {
+					shown = sync;
+				}
+				CHECK(w->isVisible() == shown);
+			}
+			// MIX IS THE LAST SLOT of the master strip.
+			const visage::Frame* mix = window.widgetForTest(mbl::Param::Mix);
+			for (const visage::Frame* child : window.children()) {
+				if (child == mix || !child->isVisible()) {
+					continue;
+				}
+				CHECK(child->y() < mix->y() + mix->height());
+				const bool sameRow = child->y() < mix->y() + mix->height() && child->y() + child->height() > mix->y();
+				if (sameRow) {
+					CHECK(child->x() + child->width() <= mix->x() + 0.01f);
+				}
+			}
+		}
+	}
+}
+
+TEST_CASE("Marble Run's picture: the handles' maps go to the view and back, drags land where dropped, marbles sit on their ramps") {
+	namespace mbl = fx::marble;
+	for (const int levels : { 1, 3, 6 }) {
+		CAPTURE(levels);
+		Fixture f;
+		const DeviceInstanceId id = f.add(mbl::kTraits.tag);
+		REQUIRE(id != kNoInstance);
+		f.bridge.setField(id, static_cast<size_t>(mbl::Param::Levels), static_cast<float>(levels));
+		f.bridge.drain();
+		ui::WidgetRegistry registry;
+		ui::MarbleExpanded window(f.bridge, registry, id);
+		window.setBounds(0, 0, window.minimumSize().x, window.minimumSize().y);
+		window.resized();
+		ui::MarbleView* view = window.viewForTest();
+		REQUIRE(view != nullptr);
+		CHECK(view->levels() == levels);
+		// THE MAPS, both ways, over each handle's whole travel; higher is a longer fall, lower a steeper ramp
+		for (const double t : { 0.0, 0.3, 0.71, 1.0 }) {
+			const double h = mbl::kHeightLog2Min + t * (mbl::kHeightLog2Max - mbl::kHeightLog2Min);
+			CHECK(view->heightOf(view->heightY(h)) == doctest::Approx(h).epsilon(1e-4));
+			CHECK(view->slopeOf(view->slopeY(t)) == doctest::Approx(t).epsilon(1e-4));
+		}
+		CHECK(view->heightY(mbl::kHeightLog2Max) < view->heightY(mbl::kHeightLog2Min));
+		CHECK(view->slopeY(1.0) > view->slopeY(0.0));
+		// THE FALL'S WHOLE TRAVEL IS ABOVE THE TOP RAMP, inside the plot
+		CHECK(view->heightY(mbl::kHeightLog2Min) < view->rampTop(0));
+		CHECK(view->heightY(mbl::kHeightLog2Max) - ui::MarbleView::kHandleRadius >= view->plotBounds().y());
+		// EVERY RAMP IN THE PLOT, each one's low end above the next one's top end, and the last above the cup
+		for (int level = 0; level < levels; ++level) {
+			for (const double a : { 0.0, 1.0 }) {
+				const visage::Point p = view->onRamp(level, a);
+				CHECK(p.y < view->plotBounds().bottom() - ui::MarbleView::kCupHeight + 0.5f);
+				CHECK(p.x >= view->plotBounds().x());
+				CHECK(p.x <= view->plotBounds().right());
+			}
+			if (level + 1 < levels) {
+				CHECK(view->rampTop(level) + view->tiltOf(1.0) < view->rampTop(level + 1));
+			}
+		}
+		// A MARBLE ON A RAMP SITS ON IT, where the engine's position puts it — and an odd ramp runs back
+		for (int level = 0; level < levels; ++level) {
+			for (const double along : { 0.06, 0.5, 0.94 }) {
+				const visage::Point m = view->marbleAt(level, along, 0.0);
+				const visage::Point on = view->onRamp(level, mbl::acrossOf(level, along));
+				CHECK(m.x == doctest::Approx(on.x));
+				CHECK(m.y == doctest::Approx(on.y - ui::MarbleView::kMarbleRadius));
+				CHECK(view->marbleAt(level, along, 1.0).y < m.y); // in the air, above it
+			}
+		}
+		if (levels >= 2) {
+			CHECK(view->marbleAt(1, 0.06, 0.0).x > view->marbleAt(0, 0.06, 0.0).x);
+		}
+		// A DRAG OF EACH HANDLE sets its control to where it is dropped
+		const double wantHeight = mbl::kHeightLog2Min + 0.6 * (mbl::kHeightLog2Max - mbl::kHeightLog2Min);
+		const visage::Point hFrom = view->handleCentre(ui::MarbleView::Height);
+		const visage::Point hTo { hFrom.x, view->heightY(wantHeight) };
+		dragOnRoot(window, view->positionInWindow() + hFrom, view->positionInWindow() + hTo);
+		f.bridge.drain();
+		CHECK(f.bridge.fieldAt(id, static_cast<size_t>(mbl::Param::Height)) == doctest::Approx(wantHeight).epsilon(2e-2));
+		const visage::Point sFrom = view->handleCentre(ui::MarbleView::Slope);
+		const visage::Point sTo { sFrom.x, view->slopeY(0.85) };
+		dragOnRoot(window, view->positionInWindow() + sFrom, view->positionInWindow() + sTo);
+		f.bridge.drain();
+		CHECK(f.bridge.fieldAt(id, static_cast<size_t>(mbl::Param::Slope)) == doctest::Approx(0.85).epsilon(3e-2));
+	}
+}
+
+TEST_CASE("Marble Run's card: dragging the fall on the picture moves it and says so; with Sync on the handle takes no press") {
+	namespace mbl = fx::marble;
+	Fixture f;
+	f.editor.setBounds(0, 0, rack::RackEditor::kWidth, kEditorHeight);
+	const DeviceInstanceId id = f.add(mbl::kTraits.tag);
+	REQUIRE(id != kNoInstance);
+	f.editor.syncCards();
+	f.editor.resized();
+	auto* card = dynamic_cast<ui::MarbleCard*>(f.editor.cardOfDeviceForTest(id));
+	REQUIRE(card != nullptr);
+	ui::MarbleView* view = card->viewForTest();
+	REQUIRE(view != nullptr);
+	const visage::Point from = view->positionInWindow() + view->handleCentre(ui::MarbleView::Height);
+	const visage::Point to = view->positionInWindow() + visage::Point { view->handleCentre(ui::MarbleView::Height).x,
+		                                                                view->heightY(mbl::kHeightLog2Max) };
+	REQUIRE(f.editor.frameAtPoint(from) == view);
+	auto& tray = static_cast<ui::NotifyTray&>(f.editor.notifier());
+	tray.say("");
+	dragOnRoot(f.editor, from, to);
+	f.bridge.drain();
+	CHECK(f.bridge.fieldAt(id, static_cast<size_t>(mbl::Param::Height)) == doctest::Approx(mbl::kHeightLog2Max).epsilon(2e-2));
+	CHECK(tray.text().rfind("Marble Run Height", 0) == 0);
+
+	f.bridge.setField(id, static_cast<size_t>(mbl::Param::Sync), 1.0f);
+	f.bridge.drain();
+	CHECK(view->handleAt(view->handleCentre(ui::MarbleView::Height)) == -1);
+	std::vector<ui::TooltipSource::Offered> offered;
+	view->offeredControls(offered);
+	CHECK(offered.size() == 1); // Slope's alone
 }

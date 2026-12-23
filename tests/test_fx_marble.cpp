@@ -432,6 +432,70 @@ TEST_CASE("the clock drops a marble on every grid line of the song while the inp
 	CHECK(both.dropsForTest() == 4 + both.hitsForTest());
 }
 
+TEST_CASE("the Trig drops a marble on the block where it rises, whatever Feed says, once per rise") {
+	// FEED ON CLOCK, the input a held tone that no grid line falls on within the run: only the Trig drops anything
+	marble::Settings s = allWet();
+	s.feed = static_cast<int>(marble::Feed::Clock);
+	s.rate = 24; // 4 bars
+	Engine e;
+	prepared(e, s);
+	const std::vector<float> tone = noise(256, 0.2f);
+	auto block = [&](float trig) {
+		s.trig = trig;
+		e.setTarget(s);
+		std::vector<float> l = tone;
+		std::vector<float> r = tone;
+		e.processStereo(l.data(), r.data(), 256);
+	};
+	block(0.0f);
+	REQUIRE(e.dropsForTest() == 1); // the clock's line at the song's start
+	const uint64_t clockDrops = e.dropsForTest();
+	block(0.0f);
+	block(0.6f); // rises past the fire level: a drop, on this block's first sample
+	CHECK(e.dropsForTest() == clockDrops + 1);
+	CHECK(e.lastDropAtForTest() == 2 * 256);
+	CHECK(e.trigFiresForTest() == 1);
+	block(1.0f); // held high: nothing more
+	block(0.3f); // fallen, but not below the re-arm level
+	block(0.7f);
+	CHECK(e.dropsForTest() == clockDrops + 1);
+	block(0.1f); // below the re-arm level
+	block(0.5f); // and up to the fire level, inclusive
+	CHECK(e.dropsForTest() == clockDrops + 2);
+	CHECK(e.lastDropAtForTest() == 7 * 256);
+	CHECK(e.trigFiresForTest() == 2);
+	// AND ON SILENCE TOO: a trigger asks for a marble, so it gets one (it carries silence, and clacks on nothing)
+	marble::Settings q = allWet();
+	Engine quiet;
+	prepared(quiet, q);
+	std::vector<float> l(256, 0.0f);
+	std::vector<float> r(256, 0.0f);
+	q.trig = 1.0f;
+	quiet.setTarget(q);
+	quiet.processStereo(l.data(), r.data(), 256);
+	CHECK(quiet.dropsForTest() == 1);
+	CHECK(quiet.hitsForTest() == 0);
+
+	// FEED ON TRIG: the hits and the clock drop nothing, the Trig drops what it always does
+	marble::Settings only = allWet();
+	only.feed = static_cast<int>(marble::Feed::Trig);
+	only.rate = 0; // 1/64: a line every 31 ms, which Clock or Both would drop on
+	Engine t;
+	prepared(t, only);
+	std::vector<float> in = noise(static_cast<size_t>(0.5 * kSampleRate), 0.05f);
+	const std::vector<float> h = hitAt(in.size(), 6000);
+	for (size_t i = 0; i < in.size(); ++i) {
+		in[i] += h[i];
+	}
+	(void)render(t, in);
+	CHECK(t.hitsForTest() >= 1);
+	CHECK(t.dropsForTest() == 0);
+	only.trig = 1.0f;
+	t.setTarget(only);
+	(void)render(t, std::vector<float>(512, 0.1f));
+	CHECK(t.dropsForTest() == 1);
+}
+
 TEST_CASE("the track holds sixteen marbles: a drop with it full takes the oldest's place") {
 	marble::Settings s = allWet();
 	s.feed = static_cast<int>(marble::Feed::Clock);
@@ -745,7 +809,13 @@ TEST_CASE("reset forgets the marbles and the clock, as if just switched on") {
 	prepared(e, s);
 	(void)render(e, noise(24000, 0.3f));
 	REQUIRE(e.dropsForTest() > 0);
+	// a Trig held high across the reset: a fresh device has risen from nothing, so it fires — and so must this one
+	s.trig = 1.0f;
+	e.setTarget(s);
+	(void)render(e, std::vector<float>(256, 0.0f));
+	REQUIRE(e.trigFiresForTest() == 1);
 	e.reset();
+	CHECK(e.trigFiresForTest() == 0);
 	CHECK(e.dropsForTest() == 0);
 	CHECK(e.onTrackForTest() == 0);
 	CHECK(!e.holdsTail());
@@ -753,6 +823,8 @@ TEST_CASE("reset forgets the marbles and the clock, as if just switched on") {
 	Engine fresh;
 	prepared(fresh, s);
 	CHECK(render(e, in).left == render(fresh, in).left);
+	CHECK(e.trigFiresForTest() == 1);
+	CHECK(fresh.trigFiresForTest() == 1);
 }
 
 TEST_CASE("the mono road renders the stereo road's mid") {

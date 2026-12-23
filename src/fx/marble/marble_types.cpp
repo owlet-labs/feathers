@@ -52,6 +52,7 @@ Row rowOf(const State& state) {
 	const auto put = [&](Param p, float v) { row[static_cast<size_t>(p)] = v; };
 	put(Param::Enabled, s.enabled ? 1.0f : 0.0f);
 	put(Param::Feed, static_cast<float>(s.feed));
+	put(Param::Trig, s.trig);
 	put(Param::Rate, static_cast<float>(s.rate));
 	put(Param::Size, s.size);
 	put(Param::Sync, s.sync ? 1.0f : 0.0f);
@@ -86,6 +87,7 @@ State stateOf(const Row& row, size_t fieldsPresent) {
 	Settings& s = out.settings;
 	s.enabled = read(Param::Enabled) >= 0.5f;
 	s.feed = std::clamp(readInt(Param::Feed), 0, static_cast<int>(Feed::kCount) - 1);
+	s.trig = read(Param::Trig);
 	s.rate = std::clamp(readInt(Param::Rate), 0, static_cast<int>(device::kDivisionCount) - 1);
 	s.size = read(Param::Size);
 	s.sync = read(Param::Sync) >= 0.5f;

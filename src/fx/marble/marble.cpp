@@ -101,6 +101,9 @@ void MarbleRun::reset() noexcept {
 	lastStep_ = 0;
 	clockRate_ = -1;
 	resyncPending_ = true;
+	trigEdge_.reset();
+	trigPending_ = false;
+	trigFires_ = 0;
 	drops_ = 0;
 	lastDropAt_ = 0;
 	clacks_ = 0;
@@ -377,6 +380,12 @@ void MarbleRun::tick() noexcept {
 }
 
 void MarbleRun::beginBlock() noexcept {
+	// THE TRIG, ONE COMPARE A BLOCK (the house convention: the row is resolved once a block, so that is where its edge is):
+	// a rise drops a marble on the block's first sample, whatever Feed says and whatever the input is — a trigger asks.
+	if (trigEdge_.step(target_.trig)) {
+		trigPending_ = true;
+		++trigFires_;
+	}
 	// THE CLOCK TAKES THE SONG'S BEAT while the host says one, so its drops sit on the song's grid; else it counts its own.
 	const int rate = std::clamp(target_.rate, 0, static_cast<int>(device::kDivisionCount) - 1);
 	const double div = device::kDivisionBeats[static_cast<size_t>(rate)];
@@ -397,8 +406,8 @@ void MarbleRun::processFrames(float* left, float* right, int frames, bool mono) 
 	const double beatsPerSample = 1.0 / (spb * sampleRate_);
 	const double div = device::kDivisionBeats[static_cast<size_t>(clockRate_)];
 	const Feed feed = static_cast<Feed>(std::clamp(target_.feed, 0, static_cast<int>(Feed::kCount) - 1));
-	const bool hitsFeed = feed != Feed::Clock;
-	const bool clockFeed = feed != Feed::Hits;
+	const bool hitsFeed = feed == Feed::Hits || feed == Feed::Both;
+	const bool clockFeed = feed == Feed::Clock || feed == Feed::Both;
 	const float rumble = std::clamp(target_.rumble, 0.0f, 1.0f);
 	const int levels = std::clamp(target_.levels, 1, kMaxLevels);
 
@@ -452,6 +461,10 @@ void MarbleRun::processFrames(float* left, float* right, int frames, bool mono) 
 			}
 		}
 		beats_ += beatsPerSample;
+		if (trigPending_) {
+			trigPending_ = false;
+			dropNow = true;
+		}
 		if (dropNow) {
 			drop();
 		}
@@ -601,6 +614,7 @@ void MarbleRun::publish() noexcept {
 	std::array<float, static_cast<size_t>(Reading::kCount)> v {};
 	v[static_cast<size_t>(Reading::DropSeq)] = static_cast<float>(drops_ % 65536u);
 	v[static_cast<size_t>(Reading::ClackSeq)] = static_cast<float>(clacks_ % 65536u);
+	v[static_cast<size_t>(Reading::TrigSeq)] = static_cast<float>(trigFires_ % 65536u);
 	for (size_t i = 0; i < static_cast<size_t>(kSlots); ++i) {
 		const Slot& s = slots_[i];
 		const size_t at = static_cast<size_t>(Reading::Slots) + 3 * i;

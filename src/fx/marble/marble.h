@@ -80,6 +80,7 @@ public:
 	[[nodiscard]] uint64_t lastDropAtForTest() const noexcept { return lastDropAt_; }
 	[[nodiscard]] uint64_t hitsForTest() const noexcept { return hits_; }
 	[[nodiscard]] uint64_t clacksForTest() const noexcept { return clacks_; }
+	[[nodiscard]] uint32_t trigFiresForTest() const noexcept { return trigFires_; }
 	[[nodiscard]] Phase phaseForTest(int slot) const noexcept { return slots_[static_cast<size_t>(slot)].phase; }
 	[[nodiscard]] int levelForTest(int slot) const noexcept { return slots_[static_cast<size_t>(slot)].level; }
 	[[nodiscard]] double alongForTest(int slot) const noexcept { return slots_[static_cast<size_t>(slot)].x; }
@@ -180,6 +181,12 @@ private:
 	int64_t lastStep_ = 0;
 	int clockRate_ = -1;
 	bool resyncPending_ = true;
+
+	// THE TRIG: its edge, read once a block where the row is resolved (`mod/trig.h`), and a rise's drop waiting for the
+	// block's first sample.
+	mod::TrigEdge trigEdge_ {};
+	bool trigPending_ = false;
+	uint32_t trigFires_ = 0;
 
 	uint64_t drops_ = 0;
 	uint64_t lastDropAt_ = 0;

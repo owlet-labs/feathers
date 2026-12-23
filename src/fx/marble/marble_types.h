@@ -24,6 +24,7 @@
 #include "device/registry.h"
 #include "fx/fx_tenant.h"
 #include "fx/wet_highpass.h"
+#include "mod/trig.h"
 
 #include <algorithm>
 #include <array>
@@ -58,7 +59,8 @@ namespace feathers::fx::marble {
 
 enum class Param : int {
 	Enabled,
-	Feed,        ///< what drops a marble: Hits, Clock, Both (`Feed`)
+	Feed,        ///< what drops a marble: Hits, Clock, Both, or the Trig alone (`Feed`)
+	Trig,        ///< the house Trig (`mod/trig.h`): a rise drops a marble, whatever Feed says
 	Rate,        ///< the clock's step, a musical division (Clock and Both only)
 	Size,        ///< log2(seconds): how long a slice each marble carries
 	Sync,        ///< Off/On: Height is a musical division instead of a time
@@ -81,8 +83,10 @@ enum class Param : int {
 
 inline constexpr const char* kOffOnNames[] = { "Off", "On" };
 
-enum class Feed : int { Hits, Clock, Both, kCount };
-inline constexpr const char* kFeedNames[] = { "Hits", "Clock", "Both" };
+/// THE TRIG DROPS A MARBLE UNDER EVERY FEED (Sample & Hold's rule for its clock), so the pad drops one by hand on any of
+/// them; `Trig` as the Feed means the Trig and nothing else — a sequencer's or a modulator's drops alone.
+enum class Feed : int { Hits, Clock, Both, Trig, kCount };
+inline constexpr const char* kFeedNames[] = { "Hits", "Clock", "Both", "Trig" };
 inline constexpr int16_t kFeedControl = static_cast<int16_t>(Param::Feed);
 inline constexpr uint32_t kClockFeeds = (1u << static_cast<unsigned>(Feed::Clock)) | (1u << static_cast<unsigned>(Feed::Both));
 inline constexpr int16_t kSyncControl = static_cast<int16_t>(Param::Sync);
@@ -307,8 +311,9 @@ inline constexpr const char* kTags[] = { "delay", "stutter", "stereo", "fx" };
 inline constexpr device::Traits kTraits {
 	.tag = "marble",
 	.name = "Marble Run",
-	.hasCard = false,
-	.hasExpanded = false,
+	.hasCard = true,
+	// The card is what the main usage story reaches for; the window (`marble_expanded.h`) offers every control.
+	.hasExpanded = true,
 	.perVoiceControl = -1,
 	.enableControl = static_cast<int>(Param::Enabled),
 	.amountControl = -1,
@@ -327,8 +332,11 @@ inline constexpr fx::ParamDesc kParamDescs[] = {
 	 .min = 0.0, .max = static_cast<double>(static_cast<int>(Feed::kCount) - 1), .def = 0.0, .stepped = true,
 	 .unit = fx::ParamUnit::Choice, .names = kFeedNames,
 	 .modulatable = false, .offsetsMayLeaveRange = false,
-	 .tooltip = "What drops a marble: Hits drops one on every hit you play, Clock one every Rate, Both does both",
+	 .tooltip = "What drops a marble: Hits drops one on every hit you play, Clock one every Rate, Both does both, Trig only "
+	            "the Trig. The Trig drops one under every Feed",
 	 .shortName = "Feed"},
+	mod::trigParamDesc("marble_trig", "Marble Run Trig",
+	                   mod::trigTooltip<"Drops a marble when it rises — from a route, or a press on the pad — whatever Feed says.">()),
 	{.key = "marble_rate", .name = "Marble Run Rate",
 	 .min = 0.0, .max = static_cast<double>(device::kDivisionCount) - 1.0, .def = static_cast<double>(kDefaultRate),
 	 .stepped = true, .unit = fx::ParamUnit::Choice, .names = device::kDivisionNames,
@@ -422,6 +430,7 @@ static_assert(std::size(kParamDescs) == static_cast<size_t>(Param::kCount));
 struct Settings {
 	bool enabled = true;
 	int feed = static_cast<int>(Feed::Hits);
+	float trig = 0.0f;
 	int rate = static_cast<int>(kDefaultRate);
 	float size = static_cast<float>(kSizeLog2Default);
 	bool sync = false;
@@ -460,10 +469,10 @@ void setValueOf(State* state, Param param, float value);
 // WHAT THE ENGINE PUBLISHES — the track, for the card's picture.                                     //
 //--------------------------------------------------------------------------------------------------//
 
-/// THE READINGS, published once a block: the drops so far (mod 65536), the clacks so far (mod 65536), then for every
-/// slot its ramp (-1: empty, kMaxLevels: in the cup), how far along it the marble is (0..1), and how high above it
-/// (0 on the ramp .. 1 the fall's top).
-enum class Reading : size_t { DropSeq, ClackSeq, Slots, kCount = Slots + 3 * kSlots };
+/// THE READINGS, published once a block: the drops so far, the clacks so far and the Trig's fires so far (each mod
+/// 65536), then for every slot its ramp (-1: empty, kMaxLevels: in the cup), how far along it the marble is (0..1), and
+/// how high above it (0 on the ramp .. 1 the fall's top).
+enum class Reading : size_t { DropSeq, ClackSeq, TrigSeq, Slots, kCount = Slots + 3 * kSlots };
 inline constexpr size_t kSlotLevel = 0;
 inline constexpr size_t kSlotAlong = 1;
 inline constexpr size_t kSlotHeight = 2;

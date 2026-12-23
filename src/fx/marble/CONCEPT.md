@@ -12,7 +12,8 @@ The picture is the run seen from the side: the ramps zigzag down, and the marble
 engine has them, so what you see rolling is what you hear.
 
 - **The drop** (how a marble is made and how hard it lands): Feed (what drops a marble: Hits, every onset in the
-  input; Clock, one every step of a synced rate; or Both), Size (how long a slice each marble carries, from a
+  input; Clock, one every step of a synced rate; Both; or Trig, the Trig alone), Trig (the house trigger: a rise
+  drops a marble under every Feed, from a route such as a sequencer's or a press on the pad), Size (how long a slice each marble carries, from a
   click to a phrase fragment), and Height (how far the marble falls onto the first ramp, which sets how long its
   first bounce is; with Sync on, in beats). Height is a handle on the picture, the drop point at the top.
 - **The bounce** (what each landing sounds like): Bounce (how springy the marbles are: low and a marble thuds
@@ -42,6 +43,8 @@ engine has them, so what you see rolling is what you hear.
    of glassy ticks.
 7. For pads and drones, set **Feed** to Clock, so marbles drop on the grid rather than on hits, and take a longer
    **Size**.
+   Or route a sequencer or a modulator's trigger into **Trig** and set Feed to Trig, so marbles drop where the
+   pattern says.
 8. On a drum bus, raise **HP Wet** to keep the bouncing out of the kick, and turn on **Sub Thru**.
 
 ## Design notes (engine)

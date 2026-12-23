@@ -14,6 +14,8 @@ feathers_register_device(
 	DESCRIPTOR fx::marble::kDescriptor
 	CODEC_INCLUDE device_codecs/marble.h
 	CODEC_REG feathers::codecs::kMarbleCodec
+	CARD_INCLUDE plugin/ui/cards/marble.h
+	CARD_REG feathers::ui::cards::kMarbleCard
 	INCLUDES fx/marble/marble_types.h
 	TARGET feathers-fx
 	SOURCES src/fx/marble/marble_types.cpp
@@ -22,4 +24,6 @@ feathers_register_device(
 # --- MARBLE RUN — every hit drops a marble made of itself down a zigzag of ramps. ---
 # ORDER 640, APPENDED AT THE END (test_device_browser pins the prefix). A Time & Space device: a bouncing-ball stutter,
 # each landing a replay of the slice the marble carries, its echoes timed by a closed-form bounce train and panned by
-# where the marble is on the track.
+# where the marble is on the track. The card is hand-written (`marble_card.h`): the track with the fall and the tilt as
+# handles, Bounce a fader beside it, and the main story's controls. The window (`marble_expanded.h`, registered in
+# `expanded_views.cpp`) offers every control.

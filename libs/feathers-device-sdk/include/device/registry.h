@@ -288,12 +288,15 @@ struct OuterSources {
 	const float* (*perVoice)(const void* host, Source s) = nullptr;
 	/// How many voices the outer host runs — the run's length.
 	size_t voices = 0;
+	/// NOT IN USE in this release; expect removal: do not build against it.
 	/// **WHERE THE HOST'S PER-SOUND WEIGHTS ARE**: the index of the first of `sceneWeightCount` consecutive core sources (spelled the host's
 	/// way, read through `cell`), or `kNoSceneWeights`. A reader takes at most as many as it has room for and treats a weight whose cell is
 	/// null as 0, never reading it. A host that itself reads the weights from a further host leaves this unset UNLESS it relays them.
 	static constexpr size_t kNoSceneWeights = static_cast<size_t>(-1);
 	size_t sceneWeights = kNoSceneWeights;
+	/// NOT IN USE in this release; expect removal: do not build against it.
 	size_t sceneWeightCount = 0;
+	/// NOT IN USE in this release; expect removal: do not build against it.
 	/// **WHERE THE HOST'S ONE STEPPED WINNER IS**: the index of the core cell (read through `cell`, spelled the host's way) that holds the sound a
 	/// stepped per-sound control follows. The cell holds the winning sound's slot as a float, 0 to `sceneWeightCount` - 1 (any value outside that range means no
 	/// sound is live). THE HOST DECIDES IT ONCE (the strongest weight, ties to the lower slot, with a dead band so a sound is not swapped for a
@@ -344,6 +347,7 @@ struct AssignState {
 /// pointer with a context pointer, like every other entry here.
 using AssignWriter = std::function<void(float amount)>;
 
+/// NOT IN USE in this release; expect removal: do not build against it.
 /// **THE SOUND AN EDIT GOES TO, when the host edits per sound** (`OuterGate::soundEdit`): `sound` is its slot and `liveCount` how many sounds
 /// are live. Plain data, copied out: never a pointer to something the host mutates.
 struct SoundEdit {
@@ -395,10 +399,12 @@ struct OuterGate {
 	/// **WHERE THE UNDO STEP OF A ROUTE MADE FOR A LEAF HELD HERE IS KEPT, or null**: a container's host takes the step of a route its inner host made, into the one history
 	/// the editor has. Returns whether a history took it. Message thread.
 	bool (*assignRecord)(void* assignHost, AssignWriter write, float before, float after) = nullptr;
+	/// NOT IN USE in this release; expect removal: do not build against it.
 	/// **THE SOUND AN EDIT OF A DEVICE HELD HERE GOES TO, or null**: asked on the message thread only. Null, or returning false, means "no per-sound
 	/// editing here": an edit writes the base. A reader that gets a sound still asks the one reach predicate before it writes an offset; the context
 	/// being present is not permission. `soundHost` is the host that answers. A gate hands both on to every container it provisions, as it does
 	/// `perVoiceUnavailable`.
+	/// NOT IN USE in this release; expect removal: do not build against it.
 	const void* soundHost = nullptr;
 	bool (*soundEdit)(const void* soundHost, SoundEdit* out) = nullptr;
 };

@@ -125,9 +125,11 @@ public:
 	/// its own rather than a multiple of the knob cells.
 	static constexpr float kGraphRowHeight = 84.0f;
 	/// **THE FOUR COLUMNS' SHARES OF THE BODY — UNEQUAL, BECAUSE THE CAPTIONS ARE.** Four equal columns of the card's
-	/// 196 px are 49 each, and AMOUNT and SUSTAIN each need a little over that at the caption's size and tracking
-	/// (five across, the first layout, cut six of the eight captions). So each column takes what its widest caption
-	/// needs and Pump, the short word, gives up the difference: 52.5, 48, 43 and 52.5 px on the card.
+	/// 196 px are 49 each. By the font's own advances AMOUNT needs 50.6 px of column and SUSTAIN 49.5 at the caption's
+	/// size and tracking: at 1x they fit a 49 px column only by the rounding of the hinted advances, which a larger
+	/// display scale does not promise. (Five across, the first layout, cut six of the eight captions outright.) So
+	/// each column takes what its widest caption needs and Pump, the short word, gives up the difference: 52.5, 48,
+	/// 43 and 52.5 px on the card.
 	static constexpr float kColumnShare[4] = { 0.268f, 0.245f, 0.220f, 0.267f };
 	static constexpr float kChipWidth = 44.0f;
 

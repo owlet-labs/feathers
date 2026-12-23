@@ -1542,7 +1542,7 @@ TEST_CASE("fm add: Harm added to a lane arrives with Poly on; an EQ arrives as i
 	CHECK(polyOf(f.head.lane(3), outside) == 0.0f);
 }
 
-TEST_CASE("footer: on FM's page only Voice Level and Level are drawn, where they were; Perform and every other engine keep the whole row, and a switch re-decides") {
+TEST_CASE("footer: on FM's page Path, Pos X, Pos Y and the two that stay are drawn, where they were; the Sampler's page keeps only the two, Perform and every other engine keep the whole row, and a switch re-decides") {
 	using Surface = feathers::ui::StageMode::Surface;
 	FooterRig rig;
 	// THE ROW IN ITS ORDER: Path, Pos X, Pos Y, Relief, Gamma, Weather, Width, then the two that stay.
@@ -1562,6 +1562,8 @@ TEST_CASE("footer: on FM's page only Voice Level and Level are drawn, where they
 	};
 	const std::vector<bool> whole(9, true);
 	const std::vector<bool> cut { false, false, false, false, false, false, false, true, true };
+	// FM'S PAGE KEEPS THE PUCK'S THREE (Path, Pos X, Pos Y) beside the two that stay: they drive the real parameters there, so they are on the page.
+	const std::vector<bool> fmCut { true, true, true, false, false, false, false, true, true };
 	rig.page(Surface::Explore);
 	CHECK(drawn() == whole);
 	rig.page(Surface::Perform);
@@ -1570,24 +1572,24 @@ TEST_CASE("footer: on FM's page only Voice Level and Level are drawn, where they
 	CHECK(drawn() == whole);
 	const float voiceX = cells[7]->x(), levelX = cells[8]->x(); // FM's whole row, as Perform has it
 	rig.page(Surface::Explore);
-	CHECK(drawn() == cut);
+	CHECK(drawn() == fmCut);
 	CHECK(cells[7]->x() == voiceX);
 	CHECK(cells[8]->x() == levelX);
-	rig.check(false, false);
+	rig.check(false, true); // knobs stand at the row's left, so the readout takes the canvas head strip
 	rig.page(Surface::Perform);
 	CHECK(drawn() == whole);
 	rig.check(false, true);
 	rig.page(Surface::Explore);
-	CHECK(drawn() == cut);
-	rig.check(false, false);
+	CHECK(drawn() == fmCut);
+	rig.check(false, true);
 	for (const auto& [engine, scope] : kScopeShown) {
 		CAPTURE(static_cast<int>(engine));
 		rig.pick(engine);
 		(void)rig.gui.tickForTest();
 		// THE SAMPLER'S PAGE IS CUT AS FM'S IS: a root device makes its sound, and the terrain's character builds nothing for it.
 		const bool rootEngine = engine == OscType::Fm || engine == OscType::Sampler;
-		CHECK(drawn() == (rootEngine ? cut : whole));
-		rig.check(scope, !rootEngine);
+		CHECK(drawn() == (engine == OscType::Fm ? fmCut : rootEngine ? cut : whole)); // hidden, not greyed, wherever the engine is not FM
+		rig.check(scope, engine == OscType::Fm || !rootEngine);
 	}
 	// WITH THE STAGE CLOSED the page is still Explore's and no stage frame moves with the engine; from Additive the scope does not move either. The row has to notice for itself.
 	rig.pick(OscType::Additive);
@@ -1597,7 +1599,51 @@ TEST_CASE("footer: on FM's page only Voice Level and Level are drawn, where they
 	CHECK(drawn() == whole);
 	rig.pick(OscType::Fm);
 	(void)rig.gui.tickForTest();
-	CHECK(drawn() == cut);
+	CHECK(drawn() == fmCut);
+}
+
+TEST_CASE("footer: on FM's page Path, Pos X and Pos Y each move their parameter when driven, and they are gone (not greyed) under the Sampler's page") {
+	using Surface = feathers::ui::StageMode::Surface;
+	FooterRig rig;
+	rig.pick(OscType::Fm);
+	(void)rig.gui.tickForTest();
+	rig.page(Surface::Explore);
+	const auto cells = rig.tray->children();
+	REQUIRE(cells.size() == 9);
+	struct Row {
+		size_t cell;
+		ParamId id;
+		const char* label;
+	};
+	const Row rows[] = { { 0, ParamId::Path, "Path" }, { 1, ParamId::PosX, "Pos X" }, { 2, ParamId::PosY, "Pos Y" } };
+	for (const Row& row : rows) {
+		CAPTURE(row.label);
+		auto* knob = dynamic_cast<feathers::ui::Knob*>(cells[row.cell]);
+		REQUIRE(knob != nullptr);
+		CHECK(std::string(knob->label()) == row.label);
+		REQUIRE(cells[row.cell]->isVisible());
+		CHECK(knob->enabled()); // live, not greyed
+		const double before = rig.bridge.value(static_cast<clap_id>(row.id));
+		const visage::Bounds b = knob->bounds();
+		const float cx = b.width() * 0.5f;
+		const float cy = feathers::ui::Knob::kDiameter * 0.5f;
+		// DRIVEN AS A HAND DRIVES IT, a drag a fifth of the travel: the parameter moves (by value, restated from the travel and the range).
+		knob->processMouseDown(at(cx, cy));
+		knob->processMouseDrag(at(cx, cy - feathers::ui::Knob::kDragRange * 0.2f));
+		knob->processMouseUp(at(cx, cy - feathers::ui::Knob::kDragRange * 0.2f));
+		(void)rig.gui.tickForTest();
+		const ParamDesc* desc = feathers::findParam(static_cast<clap_id>(row.id));
+		REQUIRE(desc != nullptr);
+		const double want = std::clamp(before + 0.2 * (desc->max - desc->min), desc->min, desc->max);
+		CHECK(rig.bridge.value(static_cast<clap_id>(row.id)) == doctest::Approx(want).epsilon(1e-3));
+		CHECK(rig.bridge.value(static_cast<clap_id>(row.id)) != doctest::Approx(before).epsilon(1e-9));
+	}
+	// HIDDEN, NOT GREYED, WHEREVER THE ENGINE IS NOT FM: the Sampler's page takes the three off.
+	rig.pick(OscType::Sampler);
+	(void)rig.gui.tickForTest();
+	for (size_t i = 0; i < 3; ++i) {
+		CHECK_FALSE(cells[i]->isVisible());
+	}
 }
 
 // ---- WHICH LANES CAN BE A SOURCE ---------------------------------------------------------------------------------------------------------------------

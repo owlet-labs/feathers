@@ -8,7 +8,10 @@ pitch, distance in depth is delay. A gathered flock is the dry sound; a scattere
 - **The source** is the input, written to a short buffer the birds read. Roost freezes it.
 - **What moves the flock** (the hero's behaviour): Cohesion (how tightly the birds keep together, and how loose a
   cloud they make when left alone), Reaction (how far a hit throws them), Regroup (how long they take to come home).
-  The predator — an onset detector on the input — is what throws them; it has no control of its own.
+  The predator — an onset detector on the input — is what throws them; it has no control of its own. Two more
+  roads throw them as a hit does, both Marble Run's: the Trig (the house trigger — a rise from a route, or a press
+  on the window's pad) and Notes (off by default: every note played into the lane, on its own sample, so a
+  pattern's steps scatter the flock). Neither is heard by the predator, which stays armed.
 - **What the flock's position means**: Wingspan (how far across becomes pan), Altitude (how far up becomes
   pitch), Depth (how far back becomes delay), Distance (how much further back also sounds further away).
 - **How each bird plays**: Mode (Grains or Taps), and in Grains, Grain Size, Envelope, Steps (height's pitch
@@ -39,6 +42,8 @@ The flock itself, drawn live from the engine, is the card's hero: what the playe
 1. Put Murmuration on a drum bus or a lead, around half Mix.
 2. Play: each hit scatters the flock — the sound blooms out across stereo, pitch and time — and folds back into
    the dry sound as the birds regroup. The picture shows the scatter and the return.
+   To scatter it from a pattern instead, put the pattern before it in the lane and turn on **Notes** in the window,
+   or route a trigger into **Trig**.
 3. Set how big the explosion is with **Reaction**, how long it takes to come back with **Regroup**, and how long the
    cloud keeps sounding while the birds are in the air with **Linger**.
 4. Shape what the scatter sounds like with **Altitude**, **Wingspan** and **Depth** (pitch spray, stereo spread,

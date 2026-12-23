@@ -90,6 +90,8 @@ Row rowOf(const State& state) {
 	row[static_cast<size_t>(Param::TwinSpread)] = s.twinSpread;
 	row[static_cast<size_t>(Param::TwinVar)] = s.twinVar;
 	row[static_cast<size_t>(Param::Roost)] = s.roost ? 1.0f : 0.0f;
+	row[static_cast<size_t>(Param::Trig)] = s.trig;
+	row[static_cast<size_t>(Param::Notes)] = s.notes ? 1.0f : 0.0f;
 	row[static_cast<size_t>(Param::HpWet)] = s.hpWet;
 	row[static_cast<size_t>(Param::SubThru)] = s.subThru ? 1.0f : 0.0f;
 	row[static_cast<size_t>(Param::Mix)] = s.mix;
@@ -149,6 +151,8 @@ State stateOf(const Row& row, size_t fieldsPresent) {
 	s.twinSpread = read(Param::TwinSpread);
 	s.twinVar = read(Param::TwinVar);
 	s.roost = read(Param::Roost) >= 0.5f;
+	s.trig = read(Param::Trig);
+	s.notes = read(Param::Notes) >= 0.5f;
 	s.hpWet = read(Param::HpWet);
 	s.subThru = read(Param::SubThru) >= 0.5f;
 	s.mix = read(Param::Mix);

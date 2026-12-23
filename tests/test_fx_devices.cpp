@@ -3187,6 +3187,11 @@ std::vector<std::string> honestyExpected() {
 	// Mix 1 outputs the sidechain times Gain, to the bit" (Gain +6 dB read as `gainLinForTest` and as the output's value) and
 	// "Inject at Mix 50% is the two signals' average, and Gain scales only the sidechain's half".
 	expected.push_back("Sidechain Inject :: Inject Gain");
+	// **MURMURATION'S NOTES TOGGLE STARTLES THE FLOCK ON A PLAYED NOTE, AND THIS SWEEP PLAYS NONE**: it runs the device on the
+	// audio road alone, so no `processNotes` ever hands it an onset. A fixture limit, not a gate the code could drop. Asserted by
+	// value in `test_fx_murmuration.cpp`'s "Notes startles the flock on every note-on, on its own sample; with Notes off a note
+	// does nothing" and "Murmuration's note road: a listener that passes every note on, active only while Notes is on".
+	expected.push_back("Murmuration :: Murmuration Notes");
 	// **AN OSCILLATOR'S WARPS ARE ROUTES FROM ANOTHER FM LANE, AND THIS SWEEP RUNS THE DEVICE ALONE**: only the FM holder renders them, so type, amount and input are silent here by construction. Their claim is asserted by value in
 	// `test_fm_source` ("warp slots become the voice's routes"), `test_fm_rack` (a warp equals the voice's route to the bit) and `test_root_chain`'s zipper and per-voice cases. The VARIATION is stored for a warp type that will read it: none does yet,
 	// and no surface offers it.

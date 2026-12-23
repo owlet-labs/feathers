@@ -71,6 +71,15 @@ MurmurationExpanded::MurmurationExpanded(backplane::DeviceHost& host, WidgetRegi
 	twinKey_ = std::make_unique<SwitchChip>(control(mur::Param::TwinKey), "Key");
 	grainVar_ = knob(mur::Param::GrainVar, "Size Var");
 	roost_ = std::make_unique<SwitchChip>(control(mur::Param::Roost), "Roost");
+	trig_ = std::make_unique<TrigPad>(control(mur::Param::Trig), [&host, id](uint32_t& fires) {
+		if (host.readingCountAt(id) < static_cast<size_t>(mur::Reading::kCount)) {
+			return false;
+		}
+		const float v = host.readingAt(id, static_cast<size_t>(mur::Reading::TrigSeq));
+		fires = std::isfinite(v) && v >= 0.0f ? static_cast<uint32_t>(std::lround(v)) : 0u;
+		return true;
+	});
+	notes_ = std::make_unique<SwitchChip>(control(mur::Param::Notes), "Notes");
 	linger_ = knob(mur::Param::Linger, "Linger");
 	// ARP AND MOTION: A KIND, AND EACH KIND ITS OWN VALUE — mode cells (Shaper's Colour), the dropdown printing the short
 	// names on the face (the Eroder's Type menu) and the full ones in the menu and tooltip.
@@ -103,7 +112,7 @@ MurmurationExpanded::MurmurationExpanded(backplane::DeviceHost& host, WidgetRegi
 	                                           kKnobDiameter);
 	for (visage::Frame* f : std::initializer_list<visage::Frame*> { mode_.get(), view_.get(), flock_.get(), cohesion_.get(),
 	                                                                regroup_.get(), seed_.get(), depth_.get(), distance_.get(), grain_.get(),
-	                                                                envelope_.get(), steps_.get(), reverse_.get(), harmonics_.get(), swoop_.get(), ratchet_.get(), regen_.get(), tone_.get(), startle_.get(), motion_.get(), motionRate_.get(), motionDepth_.get(), twin_.get(), twinPitch_.get(), twinSpread_.get(), twinVar_.get(), twinSemis_.get(), twinKey_.get(), grainVar_.get(), roost_.get(), linger_.get(), arp_.get(), sync_.get(), rate_.get(),
+	                                                                envelope_.get(), steps_.get(), reverse_.get(), harmonics_.get(), swoop_.get(), ratchet_.get(), regen_.get(), tone_.get(), startle_.get(), motion_.get(), motionRate_.get(), motionDepth_.get(), twin_.get(), twinPitch_.get(), twinSpread_.get(), twinVar_.get(), twinSemis_.get(), twinKey_.get(), grainVar_.get(), roost_.get(), trig_.get(), notes_.get(), linger_.get(), arp_.get(), sync_.get(), rate_.get(),
 	                                                                mix_.get() }) {
 		addChild(f);
 	}
@@ -245,9 +254,14 @@ void MurmurationExpanded::layOut() {
 	}
 	y += kCellHeight + kRowGap;
 
-	// THE MASTER STRIP: Roost on the left; Mix — the one reached for most — last.
+	// THE MASTER STRIP: Roost on the left, then what else startles the flock — the Trig's pad and Notes; Mix — the one
+	// reached for most — last.
 	stripY_ = y - 0.5f * kRowGap;
 	roost_->setBounds(left, y + (kCellHeight - SwitchChip::kHeight) * 0.5f, kChipWidth, SwitchChip::kHeight);
+	const float trigX = left + kChipWidth + kRowGap;
+	trig_->setBounds(trigX, y + 0.5f * (kCellHeight - TrigPad::kDiameter), TrigPad::kDiameter, TrigPad::kDiameter);
+	notes_->setBounds(trigX + TrigPad::kDiameter + kRowGap, y + (kCellHeight - SwitchChip::kHeight) * 0.5f, kChipWidth,
+	                  SwitchChip::kHeight);
 	mix_->setBounds(left + width - kCell, y, kCell, kCellHeight);
 	// HP WET AND SUB THRU beside Mix: the filter is inside the mix, after the flock.
 	const float hpX = left + width - 3.0f * kCell - kChipWidth - kRowGap;
@@ -349,6 +363,8 @@ visage::Frame* MurmurationExpanded::widgetForTest(mur::Param p) const {
 	case mur::Param::TwinSemis: return twinSemis_.get();
 	case mur::Param::GrainVar: return grainVar_.get();
 	case mur::Param::Roost: return roost_.get();
+	case mur::Param::Trig: return trig_.get();
+	case mur::Param::Notes: return notes_.get();
 	case mur::Param::Linger: return linger_.get();
 	case mur::Param::ArpKind:
 	case mur::Param::Shimmer:

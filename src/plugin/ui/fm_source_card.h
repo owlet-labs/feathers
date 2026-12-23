@@ -83,7 +83,8 @@ public:
 	const char* tooltipAt(visage::Point) const override;
 	void offeredControls(std::vector<Offered>&) const override {}
 	void draw(visage::Canvas& canvas) override;
-	static constexpr float kWidth = 50.0f;
+	static constexpr float kWidth = 36.0f;
+	static constexpr float kHeight = 13.0f;
 
 private:
 	std::function<void()> press_;
@@ -125,6 +126,9 @@ public:
 	/// THE LINE AS DRAWN: whole if it fits, else cut from its START with an ellipsis ("...sample-1091581.wav") so the name's end, which carries
 	/// the extension and what tells two numbered files apart, stays readable. The tooltip carries the whole line.
 	[[nodiscard]] std::string shownForTest() const;
+	/// THE WIDTH THE WHOLE LINE WANTS (its text and the padding either side): the card sizes the frame to it, up to what the plot has room for.
+	[[nodiscard]] float wantedWidth() const;
+	static constexpr float kHeight = 13.0f;
 	void draw(visage::Canvas& canvas) override;
 	const char* tooltipAt(visage::Point) const override { return line_.c_str(); }
 	void offeredControls(std::vector<Offered>&) const override {}
@@ -263,6 +267,8 @@ private:
 	[[nodiscard]] DeviceControl& controlAt(size_t index) const;
 	[[nodiscard]] int kindNow() const;
 	void layOut();
+	/// THE FILE'S NAME AND LOAD, over the plot's top corners.
+	void placeSampleOverlay();
 	void layOutWarps(bool open, float rackY);
 	[[nodiscard]] uint32_t warpSignature() const;
 	/// The phase warps the picture draws its cycle through, slot 1 then slot 2.
@@ -326,7 +332,6 @@ private:
 	DrawnSample drawnSample_;
 	size_t samplePictureTold_ = 0;
 	size_t sampleStripTold_ = 0;
-	visage::Bounds sampleLineBox_ {};
 	std::unique_ptr<FmSampleLine> sampleLineFrame_;
 	std::unique_ptr<FmSamplePicture> samplePicture_;
 	/// THE OSCILLATOR'S DESCRIPTOR, and where its controls stand in its list.

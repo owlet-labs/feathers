@@ -1,8 +1,5 @@
 # FM source (the Oscillator): concept
 
-> DRAFT, written from the code as it stands. It is the device's intent, so it changes only on explicit
-> direction, and is to be confirmed or corrected before it is relied on.
-
 ## Control concept
 
 The FM source is one voice's sound-maker inside an FM lane. A lane holds one source, and the lane's
@@ -13,10 +10,11 @@ something that bends its neighbours.
   (a mix of sine, triangle, saw and square), Noise, Sub, Wavetable, or Sample (a file).
 - **What sets its pitch:** the note, shifted by the pitch cells (Octave, Semitones, the harmonic
   ratio, Coarse, Fine). A Sample adds its own play style: Keyed (the note sets the pitch, by as much
-  as Key Follow says), Fixed (the note is ignored, the pitch cells still apply), Raw (no pitch at all).
+  as Key Follow says), Fixed (the note is ignored, the pitch cells still apply), Raw (no pitch at all, and one part).
 - **What bends it:** the phase warps under the controls, the stack's detune and spread, and anything
-  routed in. The warps shape the cycle; the stack makes copies of it; routes move any modulatable
-  control.
+  routed in. The warps shape the cycle; the stack makes copies of it (a Sample's copies each read the
+  file from the play point, at their own detuned speeds, in Keyed and Fixed); routes move any
+  modulatable control.
 - **What only shapes the result:** Level (and its ears), the start phase, and, for a Sample, its
   region (Start, End, loop points, fades, speed, reverse).
 - **The hero:** the picture of what the kind plays: the wave mix, the table's surface, or the file's
@@ -36,5 +34,5 @@ something that bends its neighbours.
 ## What to ask before changing it
 
 - A control only appears for the kind that uses it; one a mode makes idle is greyed with its reason,
-  not hidden (Key Follow outside Keyed, the pitch cells in Raw).
+  not hidden (Key Follow outside Keyed; the pitch cells and the stack in Raw, which plays one part).
 - Every control on the card is also in the window.

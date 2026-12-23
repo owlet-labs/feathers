@@ -151,8 +151,6 @@ inline constexpr uint32_t kNoiseOnly = kBit(static_cast<int>(Kind::Noise));
 inline constexpr uint32_t kSubOnly = kBit(static_cast<int>(Kind::Sub));
 inline constexpr uint32_t kWavetableOnly = kBit(static_cast<int>(Kind::Wavetable));
 inline constexpr uint32_t kSampleOnly = kBit(static_cast<int>(Kind::Sample));
-/// EVERY KIND BUT SAMPLE: a Sample oscillator plays one part (the stack's controls are hidden for it).
-inline constexpr uint32_t kNotSample = kBit(static_cast<int>(Kind::Basic)) | kBit(static_cast<int>(Kind::Noise)) | kBit(static_cast<int>(Kind::Sub)) | kWavetableOnly;
 /// The pitch boxes read in the two kinds that have a pitch of their own.
 /// The warp types that read the Variation, as the gate mask of its choice (`kVariationTypes`).
 inline constexpr uint32_t kWarpVariationTypes = kVariationTypes;
@@ -334,16 +332,13 @@ inline constexpr device::ParamDesc kParamDescs[] = {
      .tooltip = "The oscillator's frequency is divided by this, after the numerator multiplies it: 1 over 2 is an octave below, 2 over 3 a fifth below."},
     {.key = "fmsrc_stack_count", .name = "Oscillator Stack", .min = 1.0, .max = static_cast<double>(kStackMax), .def = 1.0, .stepped = true,
      .unit = device::Unit::Number, .names = {}, .modulatable = false,
-     .tooltip = "How many detuned copies of the oscillator each note plays. The note limit follows the parts a note plays across all the lanes: 96 divided by their total (four lanes of one part allow 24 notes), so more parts, fewer notes. The Voice Count on the Engine rail shows the ceiling.",
-     .gateControl = kKindControl, .gateMask = kNotSample},
+     .tooltip = "How many detuned copies of the oscillator each note plays. The note limit follows the parts a note plays across all the lanes: 96 divided by their total (four lanes of one part allow 24 notes), so more parts, fewer notes. The Voice Count on the Engine rail shows the ceiling."},
     {.key = "fmsrc_stack_detune", .name = "Oscillator Stack Detune", .min = 0.0, .max = kStackDetuneMaxCents, .def = 10.0, .stepped = false,
      .unit = device::Unit::Number, .names = {}, .modulatable = true,
-     .tooltip = "How far apart in pitch the stacked copies are, from the lowest to the highest, in cents.",
-     .gateControl = kKindControl, .gateMask = kNotSample},
+     .tooltip = "How far apart in pitch the stacked copies are, from the lowest to the highest, in cents. On a Sample the copies read the file at those pitches, in Keyed and Fixed; Raw plays no pitch, so it has no detune."},
     {.key = "fmsrc_stack_spread", .name = "Oscillator Stack Spread", .min = 0.0, .max = 1.0, .def = 0.0, .stepped = false,
      .unit = device::Unit::Percent, .names = {}, .modulatable = true,
-     .tooltip = "How wide the stacked copies are spread across the stereo field.",
-     .gateControl = kKindControl, .gateMask = kNotSample},
+     .tooltip = "How wide the stacked copies are spread across the stereo field."},
     {.key = "fmsrc_table", .name = "Oscillator Table", .min = 0.0, .max = kImportedTable, .def = 0.0, .stepped = true,
      .unit = device::Unit::Choice, .names = kTableNames,
      .tooltip = "Which table the wavetable reads: sixteen built in, each of 64 frames, or the table imported from a WAV file (silent until one is imported). Changing it under a held note jumps to the new table.",

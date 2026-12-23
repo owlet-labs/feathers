@@ -229,9 +229,11 @@ public:
 	/// fixed point (`kSampleTravelUnit`), added to the travel the steps make: the read is `sampleRegionRead(travel + bias, ...)`, and an idle skip still adds whole steps only.
 	/// A sample swapped under the note keeps its travel, bias and latch (the region is clamped to the new file). AUDIO THREAD, no allocation.
 	/// TEST ONLY: a slot's head as the read stands (`sampleHeadAt` of the biased travel), its bias, and the travel the steps alone have made (units of `kSampleTravelUnit`).
-	[[nodiscard]] SampleHead sampleHeadForTest(int slot) const;
-	[[nodiscard]] int64_t sampleBiasForTest(int slot) const { return sampleBias_[static_cast<size_t>(slot)]; }
-	[[nodiscard]] uint64_t sampleStepsForTest(int slot) const { return sampleTravel_[static_cast<size_t>(slot)]; }
+	/// **EACH PART OF A STACKED SAMPLE SLOT HAS ITS OWN TRAVEL, BIAS AND RELEASE LATCH** (the slot's region, latched Start and release flag are shared): the `part` argument names it, and the call without one means part 0.
+	[[nodiscard]] SampleHead sampleHeadForTest(int slot) const { return samplePartHeadForTest(slot, 0); }
+	[[nodiscard]] SampleHead samplePartHeadForTest(int slot, int part) const;
+	[[nodiscard]] int64_t sampleBiasForTest(int slot, int part = 0) const { return sampleBias_[static_cast<size_t>(slot)][static_cast<size_t>(part)]; }
+	[[nodiscard]] uint64_t sampleStepsForTest(int slot, int part = 0) const { return sampleTravel_[static_cast<size_t>(slot)][static_cast<size_t>(part)]; }
 	/// **A ONE-SHOT SAMPLE STILL SOUNDS IN THIS VOICE**: some Sample slot in One-shot has not run off its region, or ran off it fewer than `kSilentTail` host samples ago (its tail is still in the
 	/// decimators), whatever its frames are (a leading silence holds as the rest does). False with no One-shot slot, and for an all-zero file (`SampleView::peak`, stamped at the file's build). A Sample slot that has run off is out of the mix, so with no other slot sounding the voice's output is then exactly zero. AUDIO THREAD.
 	[[nodiscard]] bool sampleHolding() const noexcept;
@@ -258,13 +260,13 @@ public:
 	[[nodiscard]] float ratioForTest(int slot) const { return to_.s[static_cast<size_t>(slot)].ratio; }
 	[[nodiscard]] bool renderedForTest(int slot) const { return lastLive_[static_cast<size_t>(slot)]; }
 	/// A SAMPLE SLOT'S READ, in file frames since its start (the phase in periods at the root, unwrapped).
-	[[nodiscard]] double samplePosForTest(int slot) const { return static_cast<double>(sampleTravelOf(static_cast<size_t>(slot))) * kSampleTravelUnit; }
+	[[nodiscard]] double samplePosForTest(int slot, int part = 0) const { return static_cast<double>(sampleTravelOf(static_cast<size_t>(slot), static_cast<size_t>(part))) * kSampleTravelUnit; }
 	/// TEST ONLY: the Start a Sample slot's note latched (file frames), and whether its read has run off its region.
 	[[nodiscard]] double sampleStartForTest(int slot) const { return sampleStartAt_[static_cast<size_t>(slot)]; }
 	[[nodiscard]] bool sampleDoneForTest(int slot) const { return sampleDoneHost_[static_cast<size_t>(slot)] >= 0; }
 	/// TEST ONLY: whether a Sample slot's key has been released this note, and the travel it latched at the release (file frames).
 	[[nodiscard]] bool sampleReleasedForTest(int slot) const { return sampleReleased_[static_cast<size_t>(slot)]; }
-	[[nodiscard]] double sampleReleasedAtForTest(int slot) const { return static_cast<double>(sampleReleasedAt_[static_cast<size_t>(slot)]) * kSampleTravelUnit; }
+	[[nodiscard]] double sampleReleasedAtForTest(int slot, int part = 0) const { return static_cast<double>(sampleReleasedAt_[static_cast<size_t>(slot)][static_cast<size_t>(part)]) * kSampleTravelUnit; }
 
 	/// **SLOTS DECIMATED APART**: those in `mask` (bit i = slot i) are kept out of the mix and come out as signals of their own (level and master applied), so a chain of devices can process one slot before it is summed.
 	/// Their buffers are given per call (`n` host samples each; a slot not rendered, or silent, is written as zeros); the rest of the slots are the mix, as `renderMono`/`renderStereo` give it.
@@ -456,23 +458,23 @@ private:
 	std::array<uint64_t, kSlots> noiseCount_ {};
 	/// A SAMPLE SLOT'S TRAVEL, in file frames since its start (the slot's phase in periods at the root, unwrapped), FIXED POINT (`kSampleTravelUnit` a unit): set to 0 at a note's start, moved by the same
 	/// steps as the phase, the idle ones included. Adding is exact and associative, so an idle skip of any length lands where a rendered run lands, however the calls were cut.
-	/// ONE PART ONLY: a later parts mode must restart each part at the start at a note-on, as part 0 is here.
-	std::array<uint64_t, kSlots> sampleTravel_ {};
+	/// ONE TRAVEL PER PART (a stacked slot's parts read the file at their own detuned speeds, each from the play point at a note-on).
+	std::array<std::array<uint64_t, kMaxParts>, kSlots> sampleTravel_ {};
 	/// THE NOTE'S LATCHED START (file frames): the slot's Start as it stood at the note's first rendered sample (`sampleLatchPending_`); a Start moved mid-note moves the next note.
 	std::array<double, kSlots> sampleStartAt_ {};
 	bool sampleLatchPending_ = true;
 	/// THE BIAS THE REBASES HAVE ADDED to each Sample slot's travel (units of `kSampleTravelUnit`, signed): the read is at `sampleTravel_ + sampleBias_`.
-	std::array<int64_t, kSlots> sampleBias_ {};
+	std::array<std::array<int64_t, kMaxParts>, kSlots> sampleBias_ {};
 	/// THE KEY AS EACH SAMPLE SLOT LATCHED IT (`release`), its `releasedAt` in the travel's fixed point (rebased with the bias).
 	std::array<bool, kSlots> sampleReleased_ {};
-	std::array<uint64_t, kSlots> sampleReleasedAt_ {};
+	std::array<std::array<uint64_t, kMaxParts>, kSlots> sampleReleasedAt_ {};
 	/// THE REGION EACH SAMPLE SLOT LAST READ UNDER: a change of its geometry is rebased against it.
 	std::array<SampleRegion, kSlots> sampleRegion_ {};
 	std::array<bool, kSlots> sampleRegionValid_ {};
 	std::array<uint64_t, kSlots> sampleRegionSerial_ {}; ///< the sample's serial the region was last read under: a swap is no geometry change
 	/// A SAMPLE SLOT'S READ POSITION, the steps plus the bias (units of `kSampleTravelUnit`), and its key as `sampleRegionRead` takes it.
-	[[nodiscard]] uint64_t sampleTravelOf(size_t slot) const noexcept { return sampleTravel_[slot] + static_cast<uint64_t>(sampleBias_[slot]); }
-	[[nodiscard]] SampleGate sampleGateOf(size_t slot) const noexcept;
+	[[nodiscard]] uint64_t sampleTravelOf(size_t slot, size_t part = 0) const noexcept { return sampleTravel_[slot][part] + static_cast<uint64_t>(sampleBias_[slot][part]); }
+	[[nodiscard]] SampleGate sampleGateOf(size_t slot, size_t part = 0) const noexcept;
 	/// THE SLOT'S REGION FOR THIS CALL from the controls and its latched Start; a geometry change under the sounding note is rebased (`sampleRebase`) into the bias and the key.
 	void refreshSampleRegion(size_t slot);
 	/// HOST SAMPLES SINCE A SAMPLE SLOT RAN OFF ITS REGION (-1: it has not; Gated or One-shot). IT STAYS RUN OFF UNTIL THE NEXT `noteOn`: a swap, the loop turned on, End moved past the head

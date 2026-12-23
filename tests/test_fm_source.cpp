@@ -889,7 +889,7 @@ TEST_CASE("fm source: a sample loaded into an Oscillator is saved as a pointer a
 	CHECK_FALSE(fs::kBodyOps.loadState(d.storage, body.data(), 10));
 }
 
-TEST_CASE("fm source: a Sample row reaches the voice as a Sample slot of one part with no phase warp, its pitch a Basic slot's, its file and span from the Oscillator's own storage") {
+TEST_CASE("fm source: a Sample row reaches the voice as a Sample slot with the row's stack in Keyed and Fixed and one part in Raw, with no phase warp, its pitch a Basic slot's, its file and span from the Oscillator's own storage") {
 	Instance a;
 	REQUIRE(fs::loadSample(a.storage, feathers::test::fixtureSamplePath()).ok);
 	fs::adoptSample(a.storage);
@@ -898,6 +898,7 @@ TEST_CASE("fm source: a Sample row reaches the voice as a Sample slot of one par
 	s.coarse = 5.0f;
 	s.stackCount = 4;
 	s.stackDetune = 20.0f;
+	s.stackSpread = 0.6f;
 	s.warp[0].type = 4; // Bend: a phase warp, which a Sample does not take
 	s.warp[0].amount = 0.7f;
 	s.sampleRoot = 57;
@@ -906,8 +907,22 @@ TEST_CASE("fm source: a Sample row reaches the voice as a Sample slot of one par
 	s.sampleLoopMode = 1; // Forward
 	const feathers::fmx::SlotControls c = fs::slotControlsOfOscillator(s, a.storage);
 	CHECK(c.kind == feathers::fmx::Kind::Sample);
-	CHECK(c.parts == 1);
-	CHECK(c.detuneCents == 0.0f);
+	// THE STACK: Keyed (the style the row holds) and Fixed carry the row's count, detune and spread; Raw plays one part with none, at the same stored stack.
+	CHECK(c.parts == 4);
+	CHECK(c.detuneCents == 20.0f);
+	CHECK(c.spread == doctest::Approx(0.6f));
+	fs::Settings fixed = s;
+	fixed.samplePlayStyle = 1;
+	const feathers::fmx::SlotControls cf = fs::slotControlsOfOscillator(fixed, a.storage);
+	CHECK(cf.parts == 4);
+	CHECK(cf.detuneCents == 20.0f);
+	CHECK(cf.spread == doctest::Approx(0.6f));
+	fs::Settings raw = s;
+	raw.samplePlayStyle = 2;
+	const feathers::fmx::SlotControls cr = fs::slotControlsOfOscillator(raw, a.storage);
+	CHECK(cr.parts == 1);
+	CHECK(cr.detuneCents == 0.0f);
+	CHECK(cr.spread == 0.0f);
 	CHECK(c.warp[0].type == feathers::fmwarp::PhaseWarp::None);
 	CHECK(c.coarseSemitones == doctest::Approx(5.0f)); // the pitch as a Basic slot's
 	fs::Settings basic = s;

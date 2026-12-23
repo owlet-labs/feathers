@@ -243,6 +243,11 @@ public:
 	[[nodiscard]] const std::string& sampleLineForTest() const noexcept { return sampleLine_; }
 	[[nodiscard]] FmSampleLine* sampleLineFrameForTest() const { return sampleLineFrame_.get(); }
 	[[nodiscard]] FmSamplePicture* samplePictureForTest() const { return samplePicture_.get(); }
+	/// WHAT THE SAMPLE PICTURES LAST DREW, and how many times the card told each to repaint (the repaint rule: the code that delivers a repaint reports it). The serial is
+	/// the sample in use's (0 with none); the pictures are redrawn when the serial, the line or a control they draw moves.
+	[[nodiscard]] uint64_t drawnSampleSerialForTest() const noexcept { return drawnSample_.serial; }
+	[[nodiscard]] size_t samplePictureToldForTest() const noexcept { return samplePictureTold_; }
+	[[nodiscard]] size_t sampleStripToldForTest() const noexcept { return sampleStripTold_; }
 	/// WHAT THE FILE DIALOG'S ANSWER DOES (`chooseSample`'s callback), for a case that cannot open a dialog.
 	void sampleDialogAnsweredForTest(const FileDialogResult& r);
 	/// THE FRAME THAT DRIVES THE DEVICE'S CONTROL `index`, on either card, or null.
@@ -304,6 +309,19 @@ private:
 	std::unique_ptr<ValueBox> sampleLoop_; ///< Off / Forward / Ping-pong: every choice shown before one is taken (its menu)
 	size_t smpRootAt_ = static_cast<size_t>(-1), smpStartAt_ = static_cast<size_t>(-1), smpEndAt_ = static_cast<size_t>(-1), smpLoopAt_ = static_cast<size_t>(-1);
 	std::string sampleLine_;
+	/// **WHAT THE TWO SAMPLE PICTURES (the mini wave and the strip) LAST DREW**: compared, never assumed. A swap to another file of the same name leaves the line
+	/// as it was, so the line alone cannot say the picture is stale; the sample in use's serial moves with every swap, and the controls the pictures draw
+	/// (Loop, Start, End, the loop's points and the crossfade) are part of it too.
+	struct DrawnSample {
+		uint64_t serial = 0;
+		std::string line;
+		double loop = -1.0, start = -1.0, end = -1.0, loopStart = -1.0, loopEnd = -1.0, crossfade = -1.0;
+		friend bool operator==(const DrawnSample&, const DrawnSample&) = default;
+	};
+	[[nodiscard]] DrawnSample drawnSampleNow() const;
+	DrawnSample drawnSample_;
+	size_t samplePictureTold_ = 0;
+	size_t sampleStripTold_ = 0;
 	visage::Bounds sampleLineBox_ {};
 	std::unique_ptr<FmSampleLine> sampleLineFrame_;
 	std::unique_ptr<FmSamplePicture> samplePicture_;

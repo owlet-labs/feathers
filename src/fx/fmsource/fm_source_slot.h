@@ -80,16 +80,13 @@ namespace feathers::fx::fmsource {
 		a.frameNormalize = s.frameNorm;
 	}
 	if (s.kind == static_cast<int>(Kind::Sample)) {
-		// THE KIND'S OWN CONTROLS ONLY, as for a table: and ONE PART (the stack's controls are hidden for it), and NO PHASE WARP (a warp bends a cycle, and a sample's read is not one; a routed warp still
+		// THE KIND'S OWN CONTROLS ONLY, as for a table: the stack as every kind has it (each part reads the file from the play point at its own detuned speed), and NO PHASE WARP (a warp bends a cycle, and a sample's read is not one; a routed warp still
 		// reaches it, as the route `addWarpRoutes` makes). The audio is the holder's (`slotControlsOfOscillator`); here it is none, which is silence, the phase going on.
 		const fmx::SlotControls own;
 		a.shapes = own.shapes;
 		a.phaseTurns = own.phaseTurns;
 		a.color = own.color;
 		a.octave = own.octave;
-		a.parts = 1;
-		a.detuneCents = 0.0f;
-		a.spread = 0.0f;
 		a.warp = own.warp;
 		a.sampleRootKey = static_cast<float>(s.sampleRoot);
 		a.sampleLoopMode = static_cast<fmx::SampleLoop>(std::clamp(s.sampleLoopMode, 0, 2));
@@ -107,6 +104,7 @@ namespace feathers::fx::fmsource {
 		if (style == 2) {
 			a.coarseSemitones = 0.0f;
 			a.fineCents = 0.0f;
+			a.detuneCents = 0.0f; // the stack's detune is a pitch too: its parts then play the file at the same speed, and Parts and Spread still thicken and widen them
 		}
 	}
 	return a;

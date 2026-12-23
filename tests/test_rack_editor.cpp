@@ -8226,6 +8226,10 @@ TEST_CASE("Murmuration's card: the flock's handles are modulation targets - an a
 		CHECK(quiet.axes[0].offered);
 		CHECK_FALSE(quiet.halo);
 		CHECK_FALSE(quiet.axes[0].hasStroke);
+		// EACH HANDLE'S OWN MAP PUTS ITS BASE WHERE THE HANDLE IS DRAWN — the mirrored left and bottom ones too, so a
+		// stroke starts at the handle it belongs to and not at its partner across home.
+		const visage::Point c = view->handleCentre(h);
+		CHECK(quiet.axes[0].base == doctest::Approx(h == H::AltitudeTop || h == H::AltitudeBottom ? c.y : c.x));
 	}
 	// ARMED: every handle lights.
 	const backplane::Source macro = backplane::Source::core(0);
@@ -8269,6 +8273,33 @@ TEST_CASE("Murmuration's card: the flock's handles are modulation targets - an a
 		CHECK(field(mur::Param::Altitude) == before);
 		CHECK(f.bridge.routeAmount(macro, dest(mur::Param::Wingspan)) == 0.0f);
 		CHECK(view->modPlanOf(H::AltitudeTop).axes[0].hasStroke);
+	}
+	SUBCASE("Wingspan's left handle: more Wingspan sits further left, so a drag LEFT is more") {
+		const visage::Point c = view->handleCentre(H::WingspanLeft);
+		view->onMouseDown().callback(at(c));
+		view->onMouseDrag().callback(at({ c.x - 20.0f, c.y }));
+		view->onMouseUp().callback(at({ c.x - 20.0f, c.y }));
+		f.bridge.drain();
+		CHECK(f.bridge.routeAmount(macro, dest(mur::Param::Wingspan))
+		      == doctest::Approx(ui::Knob::kRouteSeedAmount + 20.0f / ui::Knob::kRouteDragRange));
+		const ui::ModHandlePlan plan = view->modPlanOf(H::WingspanLeft);
+		REQUIRE(plan.axes[0].hasStroke);
+		// THE STROKE RUNS OUTWARD FROM THE LEFT HANDLE: from its base to the left of it.
+		CHECK(plan.axes[0].strokeHi == doctest::Approx(c.x));
+		CHECK(plan.axes[0].strokeLo < c.x);
+	}
+	SUBCASE("Altitude's bottom handle: more Altitude sits lower, so a drag DOWN is more") {
+		const visage::Point c = view->handleCentre(H::AltitudeBottom);
+		view->onMouseDown().callback(at(c));
+		view->onMouseDrag().callback(at({ c.x, c.y + 20.0f }));
+		view->onMouseUp().callback(at({ c.x, c.y + 20.0f }));
+		f.bridge.drain();
+		CHECK(f.bridge.routeAmount(macro, dest(mur::Param::Altitude))
+		      == doctest::Approx(ui::Knob::kRouteSeedAmount + 20.0f / ui::Knob::kRouteDragRange));
+		const ui::ModHandlePlan plan = view->modPlanOf(H::AltitudeBottom);
+		REQUIRE(plan.axes[0].hasStroke);
+		CHECK(plan.axes[0].strokeLo == doctest::Approx(c.y));
+		CHECK(plan.axes[0].strokeHi > c.y);
 	}
 	SUBCASE("Reaction's handle: a press and release routes it at the seeded amount") {
 		const visage::Point c = view->handleCentre(H::ReactionRim);

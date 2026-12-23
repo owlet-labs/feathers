@@ -107,12 +107,12 @@ public:
 	/// WHETHER A HANDLE IS THE ACTIVE ONE — under the pointer or in the hand, either of a mirrored pair counting.
 	[[nodiscard]] bool isActive(int handle) const;
 	[[nodiscard]] bool labelsShownForTest() const noexcept { return hovering_ || dragging_ >= 0; }
-	/// WHAT A HANDLE'S MODULATION WILL PAINT (`ModHandle::plan`) — a mirrored pair shares one.
-	[[nodiscard]] ModHandlePlan modPlanOf(int handle) const { return mods_[modOf(handle)].plan(); }
+	/// WHAT A HANDLE'S MODULATION WILL PAINT (`ModHandle::plan`) — each handle its own, a mirrored pair's maps mirrored.
+	[[nodiscard]] ModHandlePlan modPlanOf(int handle) const { return mods_[static_cast<size_t>(handle)].plan(); }
 
 private:
 	[[nodiscard]] device::Modulatable& controlOf(int handle) const;
-	[[nodiscard]] size_t modOf(int handle) const; ///< which of the three ModHandles a handle draws and routes through
+	[[nodiscard]] size_t modOf(int handle) const; ///< which control a handle sets: 0 Wingspan, 1 Altitude, 2 Reaction
 	[[nodiscard]] double valueAt(int handle, visage::Point p) const;
 	[[nodiscard]] float halfWidth() const;
 	[[nodiscard]] float halfHeight() const;
@@ -123,7 +123,7 @@ private:
 	device::Modulatable& wingspan_;
 	device::Modulatable& altitude_;
 	device::Modulatable& reaction_;
-	std::array<ModHandle, 3> mods_ {}; ///< wingspan, altitude, reaction
+	std::array<ModHandle, kHandles> mods_ {}; ///< one per handle, by `Handle`
 	Watch watch_;
 	const ModState* watched_ = nullptr;
 	bool altitudeLive_ = true;

@@ -33,7 +33,7 @@
 #include "plugin/ui/value_box.h"
 #include "plugin/ui/wet_highpass_control.h"
 #include "plugin/ui/widget_registry.h"
-#include "plugin/ui/zone_coord_cell.h"
+#include "plugin/ui/mode_value_cell.h"
 
 #include <memory>
 #include <string>
@@ -125,7 +125,7 @@ private:
 	std::unique_ptr<Knob> rumble_;
 	std::unique_ptr<Knob> width_;
 	std::unique_ptr<Knob> clack_;
-	std::unique_ptr<ZoneCoordCell> clackZone_;
+	std::unique_ptr<ModeValueCell> clackMaterial_; ///< the material, and each material's own value as a follower box
 	std::unique_ptr<Knob> clackVar_;
 	std::unique_ptr<ValueBox> seed_;
 	std::unique_ptr<WetHighpassControl> hp_; ///< HP Wet and Sub Thru, the house element

@@ -68,7 +68,10 @@ Row rowOf(const State& state) {
 	put(Param::Rumble, s.rumble);
 	put(Param::Width, s.width);
 	put(Param::Clack, s.clack);
-	put(Param::ClackZone, s.clackZone);
+	put(Param::ClackMaterial, static_cast<float>(s.clackMaterial));
+	for (size_t k = 0; k < kClackKindCount; ++k) {
+		row[static_cast<size_t>(Param::ClackGlass) + k] = s.clackValues[k];
+	}
 	put(Param::ClackVar, s.clackVar);
 	put(Param::HpWet, s.hpWet);
 	put(Param::SubThru, s.subThru ? 1.0f : 0.0f);
@@ -107,7 +110,10 @@ State stateOf(const Row& row, size_t fieldsPresent) {
 	s.rumble = read(Param::Rumble);
 	s.width = read(Param::Width);
 	s.clack = read(Param::Clack);
-	s.clackZone = read(Param::ClackZone);
+	s.clackMaterial = std::clamp(readInt(Param::ClackMaterial), 0, static_cast<int>(kClackKinds) - 1);
+	for (size_t k = 0; k < kClackKindCount; ++k) {
+		s.clackValues[k] = read(static_cast<Param>(static_cast<int>(Param::ClackGlass) + static_cast<int>(k)));
+	}
 	s.clackVar = read(Param::ClackVar);
 	s.hpWet = read(Param::HpWet);
 	s.subThru = read(Param::SubThru) >= 0.5f;

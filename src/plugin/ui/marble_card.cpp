@@ -41,6 +41,27 @@ bool marbleTrigFires(const backplane::DeviceHost& host, DeviceInstanceId id, uin
 	return true;
 }
 
+std::unique_ptr<ModeValueCell> marbleMaterialCell(device::Modulatable& material,
+                                                  const std::function<DeviceControl&(mbl::Param)>& controlOf,
+                                                  std::function<bool(size_t)> relevant, float faceDiameter) {
+	std::vector<ZoneSelect::ZoneName> names;
+	for (const char* n : mbl::kClackKindNames) {
+		names.push_back({ n, {}, n });
+	}
+	auto cell = std::make_unique<ModeValueCell>(material, "Material", std::move(names), std::move(relevant));
+	for (size_t k = 0; k < mbl::kClackKindCount; ++k) {
+		const auto p = static_cast<mbl::Param>(static_cast<int>(mbl::Param::ClackGlass) + static_cast<int>(k));
+		auto box = std::make_unique<ValueBox>(controlOf(p), "");
+		box->setCompact(true);
+		box->setAccelerated(true);
+		box->setNearestDigitPress(true);
+		cell->addFollower(static_cast<size_t>(p), std::move(box));
+	}
+	cell->setFaceDiameter(faceDiameter);
+	(void)cell->refresh();
+	return cell;
+}
+
 std::string marblePercent(double value) {
 	char text[16];
 	std::snprintf(text, sizeof(text), "%.0f", 100.0 * value);
@@ -67,15 +88,18 @@ MarbleCard::MarbleCard(backplane::DeviceHost& host, WidgetRegistry& registry, De
 	bounceVar_ = knob(mbl::Param::BounceVar, "B. Var");
 	rumble_ = knob(mbl::Param::Rumble, "Rumble");
 	clack_ = knob(mbl::Param::Clack, "Clack");
-	clackZone_ = std::make_unique<ZoneCoordCell>(control(mbl::Param::ClackZone), "Zone",
-	                                             GenericCard::zoneNamesFor(mbl::kParamDescs[static_cast<size_t>(mbl::Param::ClackZone)]),
-	                                             ZoneSelect::kCoordinatePerLap);
-	clackZone_->setFaceDiameter(kKnobDiameter);
+	clackMaterial_ = marbleMaterialCell(
+	    control(mbl::Param::ClackMaterial), [this](mbl::Param p) -> DeviceControl& { return control(p); },
+	    [this](size_t param) {
+		    const device::ParamDesc& d = mbl::kParamDescs[param];
+		    return d.gateControl < 0 || device::relevantFor(d, host_.fieldAt(device_, static_cast<size_t>(d.gateControl)));
+	    },
+	    kKnobDiameter);
 	clackVar_ = knob(mbl::Param::ClackVar, "C. Var");
 	mix_ = knob(mbl::Param::Mix, "Mix");
 	for (visage::Frame* f : std::initializer_list<visage::Frame*> {
 	         trig_.get(), feed_.get(), levels_.get(), view_.get(), bounce_.get(), spin_.get(), wobble_.get(), bounceVar_.get(),
-	         rumble_.get(), clack_.get(), clackZone_.get(), clackVar_.get(), mix_.get() }) {
+	         rumble_.get(), clack_.get(), clackMaterial_.get(), clackVar_.get(), mix_.get() }) {
 		addChild(f);
 	}
 
@@ -159,7 +183,7 @@ void MarbleCard::layOut() {
 	bounce_->setBounds(left + width - kFaderWidth, y, kFaderWidth, pictureHeight);
 	const float cell = width / static_cast<float>(kCells);
 	visage::Frame* rows[2][kCells] = { { spin_.get(), wobble_.get(), bounceVar_.get(), rumble_.get() },
-		                               { clack_.get(), clackZone_.get(), clackVar_.get(), mix_.get() } };
+		                               { clack_.get(), clackMaterial_.get(), clackVar_.get(), mix_.get() } };
 	for (size_t r = 0; r < 2; ++r) {
 		for (size_t i = 0; i < kCells; ++i) {
 			rows[r][i]->setBounds(left + cell * static_cast<float>(i), r == 0 ? row1 : row2, cell, kCellHeight);
@@ -173,7 +197,7 @@ void MarbleCard::layOut() {
 }
 
 bool MarbleCard::updateContent() {
-	bool changed = false;
+	bool changed = clackMaterial_->refresh(); // the chosen material's value box shown, the others hidden
 	if (trig_->poll()) {
 		changed = true;
 	}
@@ -207,7 +231,15 @@ visage::Frame* MarbleCard::widgetForTest(mbl::Param p) const {
 	case mbl::Param::BounceVar: return bounceVar_.get();
 	case mbl::Param::Rumble: return rumble_.get();
 	case mbl::Param::Clack: return clack_.get();
-	case mbl::Param::ClackZone: return clackZone_.get();
+	case mbl::Param::ClackMaterial:
+	case mbl::Param::ClackGlass:
+	case mbl::Param::ClackSteel:
+	case mbl::Param::ClackWood:
+	case mbl::Param::ClackBell:
+	case mbl::Param::ClackClick:
+	case mbl::Param::ClackChime:
+	case mbl::Param::ClackStone:
+	case mbl::Param::ClackTin: return clackMaterial_.get();
 	case mbl::Param::ClackVar: return clackVar_.get();
 	case mbl::Param::Mix: return mix_.get();
 	default: return nullptr;

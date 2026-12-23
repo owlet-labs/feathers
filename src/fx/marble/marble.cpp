@@ -109,6 +109,7 @@ void MarbleRun::reset() noexcept {
 	drops_ = 0;
 	lastDropAt_ = 0;
 	clacks_ = 0;
+	rampTicks_ = 0;
 	seedFrom(target_.seed);
 	norm_ = 1.0;
 	powerOfSum_ = sumOfPowers_ = 0.0;
@@ -147,7 +148,13 @@ double MarbleRun::fallSeconds() const noexcept {
 }
 
 double MarbleRun::rollPerSample(const Slot& s) const noexcept {
-	return s.share / std::max(1.0, rollSamples_);
+	return speedOf(s.share, s.rampT, rollSamples_);
+}
+
+void MarbleRun::setSpeed(Slot& s, double speed) noexcept {
+	// A SPEED SET (a meeting, a knock): the scale that gives it at this moment of the ramp, never under kMinRollShare.
+	const double unit = speedOf(1.0, s.rampT, rollSamples_);
+	s.share = std::max(kMinRollShare, speed / std::max(1.0e-12, unit));
 }
 
 int MarbleRun::onTrackForTest() const noexcept {
@@ -170,7 +177,8 @@ void MarbleRun::startFall(Slot& s) noexcept {
 
 void MarbleRun::startRoll(Slot& s) noexcept {
 	s.phase = Phase::Rolling;
-	const double period = std::clamp(rollSamples_ / std::max(kMinRollShare, s.share) / kRumblePerRamp,
+	// THE RUMBLE FOLLOWS ITS SPEED NOW: kRumblePerRamp restarts a ramp's length at this speed, so it quickens downhill.
+	const double period = std::clamp(1.0 / (kRumblePerRamp * std::max(1.0e-12, rollPerSample(s))),
 	                                 kMinRumbleSeconds * sampleRate_, kMaxRumbleSeconds * sampleRate_);
 	s.flight = std::max<int64_t>(1, std::llround(period));
 	s.countdown = s.flight;
@@ -258,9 +266,20 @@ void MarbleRun::trigger(int index, Cause cause, double gain, double rate) noexce
 
 void MarbleRun::land(int index) noexcept {
 	Slot& s = slots_[static_cast<size_t>(index)];
+	if (s.phase == Phase::Falling) {
+		s.rampT = 0.0; // it starts moving along this ramp now, from kStartShare of its speed
+	}
 	s.k = s.phase == Phase::Falling ? 0 : s.k + 1;
 	const double gain = rampGain(s.level) * landingGain(s.e, s.k) * wobbled(kWobbleGain);
 	trigger(index, Cause::Landing, gain, spinRate(target_.spin, s.landings));
+	// THE RAMP TICKS UNDER IT (Clack at 0 rings nothing): the landing's own gain, the value's ramp share, half an octave
+	// down — the ramp is the bigger thing.
+	if (target_.clack > 0.0f) {
+		const int material = std::clamp(target_.clackMaterial, 0, static_cast<int>(kClackKinds) - 1);
+		const double share = clackColour(target_.clackValues[static_cast<size_t>(material)]).ramp;
+		ringClack(s, kRampClackGain * landingGain(s.e, s.k) * share, kRampClackOctaves);
+		++rampTicks_;
+	}
 	++s.landings;
 	if (s.k + 1 < s.train) {
 		s.phase = Phase::Bouncing;
@@ -273,13 +292,18 @@ void MarbleRun::land(int index) noexcept {
 	}
 }
 
-void MarbleRun::ringClack(Slot& s) noexcept {
+void MarbleRun::ringClack(Slot& s, double share, double octaves) noexcept {
 	const double loud = std::min(1.0, static_cast<double>(s.peak) / kClackPeakReference);
-	const double amp = kClackGain * static_cast<double>(target_.clack) * rampGain(s.level) * loud;
-	// THE MATERIAL AS IT IS NOW (Clack Zone may be modulated), with this marble's own Var: each partial's rotation is set,
-	// and struck into its real part. A partial still ringing from the last clack rings on at the new one's rotation.
+	const double amp = kClackGain * static_cast<double>(target_.clack) * rampGain(s.level) * loud * share;
+	// THE MATERIAL AND ITS VALUE AS THEY ARE NOW (both may be modulated), with this marble's own Var: each partial's
+	// rotation is set, and struck into its real part. A partial still ringing from the last tick rings on at the new one's.
+	const int material = std::clamp(target_.clackMaterial, 0, static_cast<int>(kClackKinds) - 1);
+	const ClackKind kind = static_cast<ClackKind>(material);
+	const float value = target_.clackValues[static_cast<size_t>(material)];
 	const double var = static_cast<double>(std::clamp(target_.clackVar, 0.0f, 1.0f));
-	const ClackRecipe r = clackRecipe(target_.clackZone, s.clackBase, var * kClackVarOctaves * s.pitchU,
+	s.lastShare = share;
+	s.lastOctaves = octaves;
+	const ClackRecipe r = clackRecipe(kind, value, s.clackBase, var * kClackVarOctaves * s.pitchU + octaves,
 	                                  var * kClackVarRing * s.ringU, sampleRate_);
 	for (size_t i = 0; i < static_cast<size_t>(kClackPartials); ++i) {
 		const ClackPartial& q = r[i];
@@ -313,34 +337,35 @@ void MarbleRun::collide() noexcept {
 			}
 			const bool aRolls = sa.phase == Phase::Rolling;
 			const bool bRolls = sb.phase == Phase::Rolling;
-			const Meeting met { sa.share, sb.share, sa.x, sb.x, !aRolls, !bRolls };
+			const double va = rollPerSample(sa);
+			const double vb = rollPerSample(sb);
+			const Meeting met { va, vb, sa.x, sb.x, !aRolls, !bRolls };
 			if (!aRolls && !bRolls) {
-				// ONE LANDED ON THE OTHER: the one that was there first is knocked off along the ramp.
+				// ONE LANDED ON THE OTHER: the one that was there first is knocked off along the ramp, at kKnockShare of the
+				// ramp's mean speed.
 				Slot& resident = sa.serial < sb.serial ? sa : sb;
-				resident.share = kKnockShare;
+				setSpeed(resident, kKnockShare / std::max(1.0, rollSamples_));
 				startRoll(resident);
 			}
 			else {
 				// EVERY MARBLE ON A RAMP MOVES, bouncing or not: they meet when the one behind is the faster.
-				const double va = sa.share;
-				const double vb = sb.share;
 				const bool closing = (dx > 0.0 && va > vb) || (dx < 0.0 && vb > va);
 				if (!closing) {
 					continue;
 				}
 				// THEY EXCHANGE SPEEDS (equal masses), and a bouncing one hit is knocked out of its train; none left slower
-				// than kMinRollShare, so every run still ends.
+				// than kMinRollShare of its ramp's own, so every run still ends.
+				setSpeed(sa, vb);
+				setSpeed(sb, va);
 				if (!aRolls) {
 					startRoll(sa);
 				}
 				if (!bRolls) {
 					startRoll(sb);
 				}
-				sa.share = std::max(kMinRollShare, vb);
-				sb.share = std::max(kMinRollShare, va);
 			}
-			ringClack(sa);
-			ringClack(sb);
+			ringClack(sa, 1.0, 0.0);
+			ringClack(sb, 1.0, 0.0);
 			sa.clackHold = clackHoldTicks_;
 			sb.clackHold = clackHoldTicks_;
 			meetings_[clacks_ % kMeetingLog] = met;
@@ -546,6 +571,7 @@ void MarbleRun::processFrames(float* left, float* right, int frames, bool mono) 
 			}
 			if (moves) {
 				s.x += rollPerSample(s);
+				s.rampT += 1.0;
 				if (s.x >= 1.0) {
 					if (s.level + 1 < levels) {
 						// OFF THE END AND ONTO THE RAMP BELOW, which runs the other way.

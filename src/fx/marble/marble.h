@@ -81,10 +81,11 @@ public:
 	[[nodiscard]] uint64_t lastDropAtForTest() const noexcept { return lastDropAt_; }
 	[[nodiscard]] uint64_t hitsForTest() const noexcept { return hits_; }
 	[[nodiscard]] uint64_t clacksForTest() const noexcept { return clacks_; }
-	/// ONE MEETING: the two marbles' speeds (shares of the ramp's) and places just before it, and whether each was bouncing.
+	[[nodiscard]] uint64_t rampTicksForTest() const noexcept { return rampTicks_; }
+	/// ONE MEETING: the two marbles' speeds (ramp per sample) and places just before it, and whether each was bouncing.
 	struct Meeting {
-		double shareA = 0.0;
-		double shareB = 0.0;
+		double speedA = 0.0;
+		double speedB = 0.0;
 		double xA = 0.0;
 		double xB = 0.0;
 		bool bouncingA = false;
@@ -111,7 +112,12 @@ public:
 		const double r = std::hypot(static_cast<double>(s.clackCoef[i]), static_cast<double>(s.clackCoef[i + 1]));
 		return r > 0.0 && r < 1.0 ? -6.907755278982137 / (std::log(r) * sampleRate_) : 0.0;
 	}
-	/// THE AMPLITUDE THE LAST CLACK STRUCK EACH PARTIAL WITH.
+	/// THE LAST TICK's SHARE AND PITCH OFFSET: 1 and 0 for a meeting, kRampClackGain x ... and kRampClackOctaves for a landing.
+	[[nodiscard]] double lastTickShareForTest(int slot) const noexcept { return slots_[static_cast<size_t>(slot)].lastShare; }
+	[[nodiscard]] double lastTickOctavesForTest(int slot) const noexcept {
+		return slots_[static_cast<size_t>(slot)].lastOctaves;
+	}
+	/// THE AMPLITUDE THE LAST TICK STRUCK EACH PARTIAL WITH.
 	[[nodiscard]] double clackStruckForTest(int slot, int partial) const noexcept {
 		return slots_[static_cast<size_t>(slot)].struck[static_cast<size_t>(partial)];
 	}
@@ -141,7 +147,8 @@ private:
 		float peak = 0.0f;      ///< the slice's loudest sample so far, which scales its clacks
 		int level = 0;
 		double x = kLandAt;     ///< along the ramp, 0..1
-		double share = 1.0;     ///< its speed as a share of the ramp's
+		double share = 1.0;     ///< its speed scale (`speedOf`): 1 the ramp's own, Wobble and meetings move it
+		double rampT = 0.0;     ///< samples it has moved on this ramp since its first landing (`speedOf`)
 		double fall = 0.1;      ///< this ramp's fall, seconds, latched when it left the ramp above
 		double e = 0.5;         ///< this ramp's restitution, latched with it
 		int train = 1;          ///< landings in this ramp's train
@@ -160,7 +167,9 @@ private:
 		double bounceU = 0.0;
 		double pitchU = 0.0;
 		double ringU = 0.0;
-		std::array<double, kClackPartials> struck {}; ///< the last clack's amplitudes, for the test
+		std::array<double, kClackPartials> struck {}; ///< the last tick's amplitudes, for the test
+		double lastShare = 0.0;   ///< the last tick's share of a meeting's loudness (1: a meeting; less: a ramp tick)
+		double lastOctaves = 0.0; ///< and its pitch off the material's
 		Playhead cur {};
 		Playhead old {};
 	};
@@ -174,12 +183,14 @@ private:
 	void startRoll(Slot& s) noexcept;
 	void trigger(int index, Cause cause, double gain, double rate) noexcept;
 	void collide() noexcept;
-	void ringClack(Slot& s) noexcept;
+	/// A TICK: `share` of a meeting's loudness, `octaves` off the material's pitch (a ramp tick is lower).
+	void ringClack(Slot& s, double share, double octaves) noexcept;
 	void publish() noexcept;
 	[[nodiscard]] double nextUnit() noexcept; ///< 0..1
 	[[nodiscard]] double wobbled(double scale) noexcept; ///< 1 +- Wobble x scale
 	[[nodiscard]] double fallSeconds() const noexcept;
 	[[nodiscard]] double rollPerSample(const Slot& s) const noexcept;
+	void setSpeed(Slot& s, double speed) noexcept;
 	[[nodiscard]] size_t bufferAt(int slot) const noexcept {
 		return static_cast<size_t>(slot) * static_cast<size_t>(maxSlice_);
 	}
@@ -230,6 +241,7 @@ private:
 	uint64_t drops_ = 0;
 	uint64_t lastDropAt_ = 0;
 	uint64_t clacks_ = 0;
+	uint64_t rampTicks_ = 0;
 	uint32_t rng_ = 1;
 	int seedLatched_ = -1;
 

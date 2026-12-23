@@ -28,10 +28,11 @@ engine has them, so what you see rolling is what you hear.
   loud a marble is while it rolls: at 0 only the bounces sound, raised it chatters along the ramp as a fast
   stutter whose rate follows its speed), and Width (how far the ramps reach across the stereo field).
 - **Clack** (how loud marbles are when they hit each other, a tick of their own; and each pushes the other on).
-  At 0 they pass through each other in silence. Clack Zone (what the marbles are made of: its zone is the material,
-  one of eight — Glass, Steel, Wood, Bell, Click, Chime, Stone, Tin — and its place in the zone that material's own
-  parameter; every lap of it colours the eight differently) and Clack Var (how different each marble's tick is,
-  higher or lower and ringing longer or shorter, so a pile-up is a scatter of tones).
+  At 0 they pass through each other in silence, and every landing ticks against its ramp too. Clack Material (what
+  the marbles are made of: Glass, Steel, Wood, Bell, Click, Chime, Stone or Tin, each keeping its own value, which
+  walks that material's parameter, its colour and how hard its landings tick on the ramp) and Clack Var (how
+  different each marble's tick is, higher or lower and ringing longer or shorter, so a pile-up is a scatter of
+  tones).
 - **What only shapes the result**: HP Wet and Sub Thru (the house's highpass on the marbles, after them and inside
   the mix), Mix, Seed.
 
@@ -46,8 +47,8 @@ engine has them, so what you see rolling is what you hear.
 5. Bend the trains with **Spin**: up for a rising ping-pong whoop, down for a falling one. Add **Wobble** so it
    stops sounding mechanical.
 6. Raise **Rumble** so marbles rattle along the ramps between drops, and **Clack** so a busy part builds a pile-up
-   of ticks. Pick what they are made of with **Clack Zone**, and raise **Clack Var** and **Bounce Var** so no two
-   marbles sound or bounce alike.
+   of ticks. Pick what they are made of with **Clack Material** and turn its value, and raise **Clack Var** and
+   **Bounce Var** so no two marbles sound or bounce alike.
 7. For pads and drones, set **Feed** to Clock, so marbles drop on the grid rather than on hits, and take a longer
    **Size**.
    Turn on **Poisson** for a scattered rain of marbles instead of a grid. Or route a sequencer or a modulator's
@@ -63,8 +64,9 @@ engine has them, so what you see rolling is what you hear.
 - **The physics is closed form, the sound sample-accurate.** Height is the fall: the first landing comes that long
   after the drop, and the flight before landing k + 1 is 2 x Height x e^(k + 1), with e the restitution (Bounce,
   0.30 to 0.85) and landing k's gain e^k. The train ends when the next flight would be under 15 ms or the next
-  landing under -60 dB. From its first landing the marble moves along the ramp at a speed set by Slope,
-  bouncing or not, so a ramp lasts the same time whatever the train: a train longer than the ramp is cut where
+  landing under -60 dB. From its first landing the marble moves along the ramp, bouncing or not, and accelerates
+  down it: from a quarter of the ramp's mean speed to 1.75 of it, evenly, so it crosses in Slope's time (8 s a
+  ramp at the shallowest, a fifth of one at the steepest) and a ramp lasts the same time whatever the train: a train longer than the ramp is cut where
   the marble crosses its end. It falls off onto the ramp below (the same Height again) and starts a new train
   there. Each ramp down is quieter, by 0.6 a ramp. Wobble
   scales each flight, landing gain and marble's speed by a seeded factor. Event times are counted in samples, so
@@ -72,15 +74,17 @@ engine has them, so what you see rolling is what you hear.
 - **A bounce replays the slice from its start**, crossfading out of the one still sounding over a few
   milliseconds, so a fast train is a stutter and never clicks. Spin moves the playback rate by up to 100 cents per
   landing, counted from the drop and held within two octaves. Rumble replays the slice as a stutter, sixteen
-  times a ramp, so its rate rises with rolling speed.
+  times a ramp's length at the marble's speed, so it quickens as the marble speeds up.
 - **Where a marble is is where it sounds.** Its pan follows its position along the ramp, alternate ramps running
   opposite ways, scaled by Width. Its position is published to the picture.
 - **Clack** is a short resonant tick of up to three decaying partials over a base pitch set by the marble's Size,
-  as loud as the marble's slice. Clack Zone is the house's zoned coordinate: eight materials a lap, each its own
-  recipe of partials with its parameter across the zone, and behind the one number a bank of four phi triangles
-  (φ^-½, φ^½, φ, φ^1.5 of it) that bends every material's brightness, inharmonic stretch, ring and pitch, so the
-  coordinate never repeats. Every material and place is normalised to the same energy, so Clack sets the loudness
-  and the zone only the colour. Glass at its centre is the original tick.
+  as loud as the marble's slice. Clack Material is a kind with a value per kind (Murmuration's Motion, a mode
+  cell), so turning a value never rolls into the next material. Behind each value a bank of phi triangles: one
+  (rate ½) sweeps the material's own parameter, four (φ^-½, φ^½, φ, φ^1.5) bend its brightness, inharmonic stretch,
+  ring and pitch, and a fifth (φ^-1) sets how hard its landings tick, so the value never repeats. Every material,
+  place and colour is normalised to the same energy, so Clack sets the loudness and the material only the colour;
+  each value's 0 is its centre, uncoloured, and Glass at 0 is the original tick. A landing's ramp tick is the same
+  material half an octave down, at the landing's gain.
 - **The Vars are each marble's own physics**, drawn from the Seed when it drops (and only while that Var is up, so
   at 0 the Seed changes nothing): Bounce Var moves its Bounce by up to half Bounce's span, Clack Var its tick's
   pitch by up to an octave and its ring by up to 0.7 of one. Wobble, by contrast, varies every bounce.

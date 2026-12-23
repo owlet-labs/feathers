@@ -32,8 +32,9 @@
 #include "plugin/ui/value_box.h"
 #include "plugin/ui/vertical_fader.h"
 #include "plugin/ui/widget_registry.h"
-#include "plugin/ui/zone_coord_cell.h"
+#include "plugin/ui/mode_value_cell.h"
 
+#include <functional>
 #include <memory>
 #include <vector>
 
@@ -48,14 +49,15 @@
 //   │   ●╱═══════            │ ┃N           BOUNCE: how springy, standing beside the bouncing it sets
 //   └────────────────────────┘ ┃CE
 //   (◦)SPIN  (◦)WOBBLE [B.VAR] (◦)RUMBLE    how each train bends, how even it is, how alike the marbles are, the roll
-//   (◦)CLACK [ZONE·Glass] (◦)C.VAR (◦)MIX   the pile-ups: how loud, what they are made of, how alike, how much of it
+//   (◦)CLACK [Glass ▾ 0.00] (◦)C.VAR (◦)MIX the pile-ups: how loud, what they are made of, how alike, how much of it
 //
 // Rate, Poisson, Size, Sync, Height Beats, Width, HP Wet, Sub Thru and Seed are the window's (`MarbleExpanded`), which
-// offers every control here and those. Clack Zone is the house's zoned coordinate, so a `ZoneCoordCell`: a box for the
-// number and its zone's name as the dropdown.
+// offers every control here and those. Clack Material is a kind with a value per kind (Murmuration's Motion), so a
+// `ModeValueCell`: the material's dropdown, and under it the box for that material's own value.
 //
 // WHAT REACHES WHAT, because the reachability guard takes this card's word: Feed — a segmented control; Trig — the pad;
-// Levels — a value box; Height and Slope — gestures on the picture; Bounce — the fader; Clack Zone — a coordinate cell;
+// Levels — a value box; Height and Slope — gestures on the picture; Bounce — the fader; Clack Material and its eight
+// values — a mode cell;
 // the rest knobs; Enabled — the square in the head, drawn by `FxCard` and answered here.
 
 namespace feathers::ui {
@@ -116,7 +118,7 @@ private:
 	std::unique_ptr<Knob> bounceVar_;
 	std::unique_ptr<Knob> rumble_;
 	std::unique_ptr<Knob> clack_;
-	std::unique_ptr<ZoneCoordCell> clackZone_;
+	std::unique_ptr<ModeValueCell> clackMaterial_; ///< the material, and each material's own value as a follower box
 	std::unique_ptr<Knob> clackVar_;
 	std::unique_ptr<Knob> mix_;
 	ModState* mod_ = nullptr;
@@ -125,6 +127,12 @@ private:
 
 /// THE TRIG PAD's FIRE COUNT for a Marble Run: the engine publishes it among its readings (`marble::Reading::TrigSeq`).
 [[nodiscard]] bool marbleTrigFires(const backplane::DeviceHost& host, DeviceInstanceId id, uint32_t& fires);
+/// CLACK MATERIAL'S CELL, on the card and in the window alike: the material's dropdown and, under it, the box for that
+/// material's own value (Murmuration's `modeCell`). `controlOf` gives the device's control for a Param, `relevant` the
+/// panel's gate walk.
+[[nodiscard]] std::unique_ptr<ModeValueCell> marbleMaterialCell(device::Modulatable& material,
+                                                                const std::function<DeviceControl&(fx::marble::Param)>& controlOf,
+                                                                std::function<bool(size_t)> relevant, float faceDiameter);
 /// A PERCENT AS THE FADER PRINTS IT, signed off: "62".
 [[nodiscard]] std::string marblePercent(double value);
 

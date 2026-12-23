@@ -60,10 +60,13 @@ MarbleExpanded::MarbleExpanded(backplane::DeviceHost& host, WidgetRegistry& regi
 	rumble_ = knob(mbl::Param::Rumble, "Rumble");
 	width_ = knob(mbl::Param::Width, "Width");
 	clack_ = knob(mbl::Param::Clack, "Clack");
-	clackZone_ = std::make_unique<ZoneCoordCell>(control(mbl::Param::ClackZone), "Zone",
-	                                             GenericCard::zoneNamesFor(mbl::kParamDescs[static_cast<size_t>(mbl::Param::ClackZone)]),
-	                                             ZoneSelect::kCoordinatePerLap);
-	clackZone_->setFaceDiameter(kKnobDiameter);
+	clackMaterial_ = marbleMaterialCell(
+	    control(mbl::Param::ClackMaterial), [this](mbl::Param p) -> DeviceControl& { return control(p); },
+	    [this](size_t param) {
+		    const device::ParamDesc& d = mbl::kParamDescs[param];
+		    return d.gateControl < 0 || device::relevantFor(d, host_.fieldAt(device_, static_cast<size_t>(d.gateControl)));
+	    },
+	    kKnobDiameter);
 	clackVar_ = knob(mbl::Param::ClackVar, "C. Var");
 	seed_ = std::make_unique<ValueBox>(control(mbl::Param::Seed), "Seed");
 	mix_ = knob(mbl::Param::Mix, "Mix");
@@ -72,7 +75,7 @@ MarbleExpanded::MarbleExpanded(backplane::DeviceHost& host, WidgetRegistry& regi
 	for (visage::Frame* f : std::initializer_list<visage::Frame*> {
 	         view_.get(), trig_.get(), feed_.get(), rate_.get(), poisson_.get(), size_.get(), sync_.get(), height_.get(),
 	         heightBeats_.get(), bounce_.get(), bounceVar_.get(), spin_.get(), wobble_.get(), levels_.get(), slope_.get(),
-	         rumble_.get(), width_.get(), clack_.get(), clackZone_.get(), clackVar_.get(), seed_.get(), mix_.get() }) {
+	         rumble_.get(), width_.get(), clack_.get(), clackMaterial_.get(), clackVar_.get(), seed_.get(), mix_.get() }) {
 		addChild(f);
 	}
 	hp_->addTo(*this);
@@ -181,7 +184,7 @@ void MarbleExpanded::layOut() {
 	clackY_ = y;
 	y += kLabelHeight;
 	clack_->setBounds(left, y, kCell, kCellHeight);
-	clackZone_->setBounds(left + kCell, y, kCell, kCellHeight);
+	clackMaterial_->setBounds(left + kCell, y, kCell, kCellHeight);
 	clackVar_->setBounds(left + 2.0f * kCell, y, kCell, kCellHeight);
 	y += kCellHeight + kRowGap;
 
@@ -213,7 +216,7 @@ bool MarbleExpanded::updateContent() {
 		return false;
 	}
 	refreshHp(); // Sub Thru greyed while there is no filter or no dry
-	bool changed = relaid;
+	bool changed = clackMaterial_->refresh() || relaid; // the chosen material's value box shown
 	if (trig_->poll()) {
 		changed = true;
 	}
@@ -257,7 +260,15 @@ visage::Frame* MarbleExpanded::widgetForTest(mbl::Param p) const {
 	case mbl::Param::Rumble: return rumble_.get();
 	case mbl::Param::Width: return width_.get();
 	case mbl::Param::Clack: return clack_.get();
-	case mbl::Param::ClackZone: return clackZone_.get();
+	case mbl::Param::ClackMaterial:
+	case mbl::Param::ClackGlass:
+	case mbl::Param::ClackSteel:
+	case mbl::Param::ClackWood:
+	case mbl::Param::ClackBell:
+	case mbl::Param::ClackClick:
+	case mbl::Param::ClackChime:
+	case mbl::Param::ClackStone:
+	case mbl::Param::ClackTin: return clackMaterial_.get();
 	case mbl::Param::ClackVar: return clackVar_.get();
 	case mbl::Param::HpWet: return hp_->hertz();
 	case mbl::Param::SubThru: return hp_->subThru();

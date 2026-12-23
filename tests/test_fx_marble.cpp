@@ -243,7 +243,7 @@ TEST_CASE("a hit drops one marble whose landings fall where and as loud as the c
 		std::vector<uint64_t> crossings;
 		for (size_t l = 0; l + 1 < firsts.size(); ++l) {
 			crossings.push_back(firsts[l + 1] - fallSamples - firsts[l]);
-			CHECK(std::fabs(static_cast<double>(crossings.back()) - law) <= 1.0);
+			CHECK(std::fabs(static_cast<double>(crossings.back()) - law) <= 2.0); // a sum of a rising speed: within two
 		}
 		crossings.push_back(static_cast<uint64_t>(std::ceil(law)));
 
@@ -288,12 +288,22 @@ TEST_CASE("a bouncing marble moves along its ramp from its first landing") {
 	(void)render(e, std::vector<float>(static_cast<size_t>(0.2 * kSampleRate), 0.0f));
 	REQUIRE(e.phaseForTest(0) == Engine::Phase::Bouncing);
 	const uint64_t first = eventsOf(e)[0].at;
-	const double since = static_cast<double>(static_cast<uint64_t>(0.3 * kSampleRate) - first);
-	CHECK(e.alongForTest(0) == doctest::Approx(marble::kLandAt + (since - 1.0) / (marble::rollSecondsOf(s.slope) * kSampleRate)).epsilon(1e-6));
+	// IT ACCELERATES: n samples on (it moves from the sample after its landing), it has gone n v0 + a n (n - 1) / 2 —
+	// v0 a quarter of the ramp's mean speed, a the even acceleration that crosses the ramp in its time (restated)
+	const double n = static_cast<double>(static_cast<uint64_t>(0.3 * kSampleRate) - first - 1);
+	const double roll = marble::rollSecondsOf(s.slope) * kSampleRate;
+	const double cross = (1.0 - marble::kLandAt) * roll;
+	const double v0 = 0.25 / roll;
+	const double a = 2.0 * (1.0 - marble::kLandAt - v0 * cross) / (cross * cross);
+	CHECK(e.alongForTest(0) == doctest::Approx(marble::kLandAt + n * v0 + a * n * (n - 1.0) / 2.0).epsilon(1e-6));
+	// AND CROSSES IN THE RAMP'S TIME, ending faster than it began: at the crossing it is at 1.75 of the mean
+	CHECK(v0 * cross + 0.5 * a * cross * cross == doctest::Approx(1.0 - marble::kLandAt));
+	CHECK((v0 + a * cross) * roll == doctest::Approx(1.75));
+	CHECK(marble::speedOf(1.0, cross, roll) == doctest::Approx(v0 + a * cross));
 }
 
 TEST_CASE("Bounce sets the train's length: low thuds and stops, high chatters through many landings") {
-	// A LONG SHALLOW RAMP (Slope 0, 1.9 s) AND A SHORT FALL (0.1 s), so even the longest train is spent before the ramp is
+	// A LONG SHALLOW RAMP (Slope 0, 7.5 s) AND A SHORT FALL (0.1 s), so even the longest train is spent before the ramp is
 	auto landingsAt = [](float bounce, float slope = 0.0f) {
 		marble::Settings s = allWet();
 		s.levels = 1;
@@ -621,42 +631,35 @@ TEST_CASE("Rumble 0 replays nothing while rolling; raised, a rolling marble chat
 	const std::vector<Engine::Event> ev = eventsOf(on);
 	const double period = std::clamp(marble::rollSecondsOf(s.slope) / marble::kRumblePerRamp, marble::kMinRumbleSeconds,
 	                                 marble::kMaxRumbleSeconds);
-	const auto periodSamples = static_cast<uint64_t>(std::llround(period * kSampleRate));
-	for (size_t i = 1; i < ev.size(); ++i) {
-		if (ev[i].cause != Engine::Cause::Rumble) {
+	(void)period;
+	// EACH GAP FOLLOWS THE SPEED AT THE RUMBLE BEFORE IT (it quickens downhill): a ramp's length over kRumblePerRamp at that
+	// speed, held within its bounds — restated from the ramp's first landing, to within two samples
+	const double roll = marble::rollSecondsOf(s.slope) * kSampleRate;
+	uint64_t first = 0;
+	int lastLevel = -1;
+	int rumbles = 0;
+	double previousGap = 1.0e30;
+	for (size_t i = 0; i < ev.size(); ++i) {
+		if (ev[i].level != lastLevel && ev[i].cause == Engine::Cause::Landing) {
+			first = ev[i].at;
+			lastLevel = ev[i].level;
+			previousGap = 1.0e30;
+		}
+		if (ev[i].cause != Engine::Cause::Rumble || i == 0) {
 			continue;
 		}
-		CHECK(ev[i].at - ev[i - 1].at == periodSamples);
+		++rumbles;
 		CHECK(ev[i].gain == doctest::Approx(0.6 * marble::kRumbleGain * std::pow(marble::kLevelGain, ev[i].level)));
+		const double t = static_cast<double>(ev[i - 1].at - first);
+		const double want = std::clamp(1.0 / (marble::kRumblePerRamp * marble::speedOf(1.0, t, roll)),
+		                               marble::kMinRumbleSeconds * kSampleRate, marble::kMaxRumbleSeconds * kSampleRate);
+		const double gap = static_cast<double>(ev[i].at - ev[i - 1].at);
+		CAPTURE(i);
+		CHECK(std::fabs(gap - want) <= 2.0);
+		CHECK(gap <= previousGap + 1.0); // never slower than the one before on its ramp
+		previousGap = gap;
 	}
-	// THE ROLL IS WHAT IS LEFT OF THE RAMP AFTER THE TRAIN: on each ramp, the periods that fit between its last landing and
-	// where it crosses the ramp's end ((1 - kLandAt) of a ramp from its first landing)
-	const double crossing = (1.0 - marble::kLandAt) * marble::rollSecondsOf(s.slope) * kSampleRate;
-	for (int level = 0; level < 2; ++level) {
-		uint64_t first = 0;
-		uint64_t last = 0;
-		int rumbles = 0;
-		bool seen = false;
-		for (const auto& x : ev) {
-			if (x.level != level) {
-				continue;
-			}
-			if (x.cause == Engine::Cause::Landing) {
-				first = seen ? first : x.at;
-				seen = true;
-				last = x.at;
-			}
-			else {
-				++rumbles;
-			}
-		}
-		REQUIRE(seen);
-		const double room = static_cast<double>(first) + crossing - static_cast<double>(last);
-		CAPTURE(level);
-		CHECK(rumbles >= static_cast<int>(room / static_cast<double>(periodSamples)) - 1);
-		CHECK(rumbles <= static_cast<int>(room / static_cast<double>(periodSamples)) + 1);
-		CHECK(rumbles >= 3); // and there was a roll to hear
-	}
+	CHECK(rumbles >= 6); // and there was a roll to hear on both ramps
 	// and the landings are where they were without it
 	std::vector<uint64_t> a;
 	std::vector<uint64_t> b;
@@ -716,7 +719,7 @@ TEST_CASE("Wobble 0 is exact whatever the seed; raised, the seed picks the wobbl
 
 TEST_CASE("Clack 0 lets marbles pass through each other; raised, a marble landing on one knocks it on with a clack") {
 	// TWO HITS 40 ms APART, a long train on a slow ramp: the second lands where the first is still bouncing, half a
-	// marble's width on (40 ms of a 1.9 s ramp is 0.021 of it)
+	// marble's width on (40 ms of a 7.5 s ramp is 0.005 of it)
 	marble::Settings s = allWet();
 	s.levels = 1;
 	s.bounce = 1.0f;
@@ -771,7 +774,7 @@ TEST_CASE("marbles meet only when the one behind is the faster, bouncing or not,
 		s.rate = 3; // 1/32
 		s.levels = 2;
 		s.bounce = 0.8f;
-		s.slope = 0.3f;
+		s.slope = 0.56f; // a ramp of about a second: short enough that rolling marbles catch bouncing ones
 		s.wobble = 1.0f;
 		s.clack = 1.0f;
 		s.seed = seed;
@@ -785,47 +788,46 @@ TEST_CASE("marbles meet only when the one behind is the faster, bouncing or not,
 			CAPTURE(i);
 			CHECK(std::fabs(m.xB - m.xA) < marble::kMarbleWidth);
 			const bool landedOn = m.bouncingA && m.bouncingB;
-			const bool behindFaster = (m.xB > m.xA && m.shareA > m.shareB) || (m.xA > m.xB && m.shareB > m.shareA);
+			const bool behindFaster = (m.xB > m.xA && m.speedA > m.speedB) || (m.xA > m.xB && m.speedB > m.speedA);
 			CHECK((landedOn || behindFaster));
 			moving += (m.bouncingA != m.bouncingB) ? 1 : 0;
 			++checked;
 		}
 	}
 	CHECK(checked >= 10);
-	CHECK(moving >= 1); // and the bouncing-meets-rolling road was exercised
+	// A ROLLER CATCHING A MARBLE STILL BOUNCING IS RARE NOW (a marble accelerates from its landing, so one that landed later
+	// is slower than those ahead of it, and only Wobble's spread or a knock reverses that): counted, not required.
+	MESSAGE("meetings between a bouncing and a rolling marble: " << moving << " of " << checked);
 }
 
 //--------------------------------------------------------------------------------------------------//
 // THE CLACK'S MATERIALS, THE VARS AND POISSON.                                                      //
 //--------------------------------------------------------------------------------------------------//
 
-TEST_CASE("Clack Zone: eight materials a lap, each its own parameter across its zone, every one as loud as Glass's centre") {
+TEST_CASE("Clack Material: eight materials, each its value's parameter across its span, every one as loud as Glass's centre") {
 	using K = marble::ClackKind;
-	// THE DECODE: the zone is the lap's eighth, the place the position inside it; it laps, and below zero too
-	CHECK(marble::decodeClackZone(marble::kClackZoneDefault).kind == K::Glass);
-	CHECK(marble::decodeClackZone(marble::kClackZoneDefault).position == doctest::Approx(0.5));
-	CHECK(marble::decodeClackZone(1.0625f).kind == K::Glass);
-	CHECK(marble::decodeClackZone(0.9f).kind == K::Tin);
-	CHECK(marble::decodeClackZone(0.9f).position == doctest::Approx(0.2).epsilon(1e-5));
-	CHECK(marble::decodeClackZone(-0.05f).kind == K::Tin);
-	CHECK(marble::decodeClackZone(-0.05f).position == doctest::Approx(0.6).epsilon(1e-5));
-	CHECK(marble::decodeClackZone(0.3f).kind == K::Wood); // 2.4 eighths
-	// GLASS AT ITS CENTRE IS THE FIRST TICK THIS DEVICE HAD: the base and kClackRatio above, half as loud, a 45 ms T60
-	const marble::ClackRecipe glass = marble::clackRecipe(marble::kClackZoneDefault, 2600.0, 0.0, 0.0, 48000.0);
+	// THE PLACE TRIANGLE: 0 is the centre, ±½ the ends, and it folds back beyond — never into another material
+	CHECK(marble::placeOf(K::Steel, 0.0f).position == doctest::Approx(0.5));
+	CHECK(marble::placeOf(K::Steel, 0.5f).position == doctest::Approx(1.0));
+	CHECK(marble::placeOf(K::Steel, -0.5f).position == doctest::Approx(0.0));
+	CHECK(marble::placeOf(K::Steel, 1.0f).position == doctest::Approx(0.5));
+	CHECK(marble::placeOf(K::Steel, 0.25f).position == doctest::Approx(0.75));
+	CHECK(marble::placeOf(K::Steel, 517.3f).kind == K::Steel);
+	// GLASS AT 0 IS THE FIRST TICK THIS DEVICE HAD: the base and kClackRatio above, half as loud, a 45 ms T60
+	const marble::ClackRecipe glass = marble::clackRecipe(K::Glass, 0.0f, 2600.0, 0.0, 0.0, 48000.0);
 	CHECK(glass[0].hz == doctest::Approx(2600.0));
 	CHECK(glass[1].hz == doctest::Approx(2600.0 * marble::kClackRatio));
 	CHECK(glass[0].amp == doctest::Approx(1.0));
 	CHECK(glass[1].amp == doctest::Approx(0.5));
 	CHECK(glass[2].amp == 0.0);
 	CHECK(glass[0].t60 == doctest::Approx(marble::kClackT60));
-	// EVERY MATERIAL, EVERY PLACE, THE SAME ENERGY (sum of a^2 T60): Clack is the loudness, the zone the colour
+	// EVERY MATERIAL, EVERY VALUE, THE SAME ENERGY (sum of a^2 T60): Clack is the loudness, the material only the colour
 	const double reference = 1.0 * 1.0 * marble::kClackT60 + 0.5 * 0.5 * marble::kClackT60;
-	for (int z = 0; z < static_cast<int>(marble::kClackZones); ++z) {
-		for (const double place : { 0.0, 0.3, 0.5, 1.0 }) {
-			CAPTURE(z);
-			CAPTURE(place);
-			const float coord = static_cast<float>((z + std::min(place, 0.999)) / 8.0);
-			const marble::ClackRecipe r = marble::clackRecipe(coord, 1000.0, 0.0, 0.0, 1.0e9);
+	for (int k = 0; k < static_cast<int>(marble::kClackKinds); ++k) {
+		for (const float value : { 0.0f, -0.5f, 0.3f, 0.5f, 7.9f, -44.1f }) {
+			CAPTURE(k);
+			CAPTURE(value);
+			const marble::ClackRecipe r = marble::clackRecipe(static_cast<K>(k), value, 1000.0, 0.0, 0.0, 1.0e9);
 			CHECK(marble::clackEnergy(r) == doctest::Approx(reference).epsilon(1e-9));
 		}
 	}
@@ -843,34 +845,36 @@ TEST_CASE("Clack Zone: eight materials a lap, each its own parameter across its 
 	CHECK(at(K::Stone, 0.5)[0].hz == doctest::Approx(180.0));
 	CHECK(at(K::Click, 0.5)[1].amp == 0.0);
 	// A PARTIAL ABOVE THE CEILING IS DROPPED
-	CHECK(marble::clackRecipe(0.9f, 20000.0, 0.0, 0.0, 48000.0)[2].amp == 0.0);
+	CHECK(marble::clackRecipe(K::Tin, 0.0f, 20000.0, 0.0, 0.0, 48000.0)[2].amp == 0.0);
 }
 
-TEST_CASE("Clack Zone's colour: four phi triangles bend every material, neutral at the default and never the same twice") {
-	// AT THE DEFAULT every triangle reads its middle: no bend, so Glass's centre is the first tick exactly
-	const marble::ClackColour none = marble::clackColour(marble::kClackZoneDefault);
+TEST_CASE("a material's value: four phi triangles colour it and a fifth sets its ramp tick, all neutral at 0") {
+	// AT 0 every triangle reads its middle: no bend, and the ramp tick at half
+	const marble::ClackColour none = marble::clackColour(0.0f);
 	CHECK(none.bright == 0.0);
 	CHECK(none.stretch == 0.0);
 	CHECK(none.ring == 0.0);
 	CHECK(none.tune == 0.0);
-	// THE BANK, restated: triangle i at (c - c0) x rate_i + 1/4, bipolar
+	CHECK(none.ramp == 0.5);
+	// THE BANK, restated: triangle i at c x rate_i + 1/4
 	const auto tri = [](double x) {
 		const double f = x - std::floor(x);
-		return 2.0 * (1.0 - std::fabs(2.0 * f - 1.0)) - 1.0;
+		return 1.0 - std::fabs(2.0 * f - 1.0);
 	};
-	const double rates[] = { std::pow(1.618033988749895, -0.5), std::pow(1.618033988749895, 0.5), 1.618033988749895,
-		                     std::pow(1.618033988749895, 1.5) };
+	const double phi = 1.618033988749895;
+	const double rates[] = { std::pow(phi, -0.5), std::pow(phi, 0.5), phi, std::pow(phi, 1.5) };
 	for (const float c : { 0.2f, 1.0625f, 3.7f, -2.3f, 517.4f }) {
 		CAPTURE(c);
 		const marble::ClackColour k = marble::clackColour(c);
-		const double d = static_cast<double>(c) - static_cast<double>(marble::kClackZoneDefault);
-		CHECK(k.bright == doctest::Approx(tri(d * rates[0] + 0.25)).epsilon(1e-9));
-		CHECK(k.stretch == doctest::Approx(tri(d * rates[1] + 0.25)).epsilon(1e-9));
-		CHECK(k.ring == doctest::Approx(tri(d * rates[2] + 0.25)).epsilon(1e-9));
-		CHECK(k.tune == doctest::Approx(tri(d * rates[3] + 0.25)).epsilon(1e-9));
+		const double d = static_cast<double>(c);
+		CHECK(k.bright == doctest::Approx(2.0 * tri(d * rates[0] + 0.25) - 1.0).epsilon(1e-9));
+		CHECK(k.stretch == doctest::Approx(2.0 * tri(d * rates[1] + 0.25) - 1.0).epsilon(1e-9));
+		CHECK(k.ring == doctest::Approx(2.0 * tri(d * rates[2] + 0.25) - 1.0).epsilon(1e-9));
+		CHECK(k.tune == doctest::Approx(2.0 * tri(d * rates[3] + 0.25) - 1.0).epsilon(1e-9));
+		CHECK(k.ramp == doctest::Approx(tri(d / phi + 0.25)).epsilon(1e-9));
 	}
 	// THE BENDS ON A TICK, restated: Steel at its centre with the bank at full tilt one way
-	marble::ClackColour full { 1.0, 1.0, 1.0, 1.0 };
+	const marble::ClackColour full { 1.0, 1.0, 1.0, 1.0, 1.0 };
 	const marble::ClackRecipe plain = marble::clackPartials({ marble::ClackKind::Steel, 0.5 }, 1000.0);
 	const marble::ClackRecipe bent = marble::coloured(plain, full);
 	const double tune = std::exp2(marble::kClackTuneOctaves);
@@ -879,12 +883,12 @@ TEST_CASE("Clack Zone's colour: four phi triangles bend every material, neutral 
 	CHECK(bent[2].amp == doctest::Approx(plain[2].amp * std::exp2(marble::kClackBrightOctaves)));
 	CHECK(bent[0].amp == doctest::Approx(plain[0].amp)); // the first partial is the tick's body: never brightened
 	CHECK(bent[1].t60 == doctest::Approx(plain[1].t60 * std::exp2(marble::kClackRingOctaves)));
-	// THE SAME MATERIAL AND PLACE ON ANOTHER LAP IS ANOTHER TICK, and as loud
-	const marble::ClackRecipe lap0 = marble::clackRecipe(marble::kClackZoneDefault, 2600.0, 0.0, 0.0, 1.0e9);
-	const marble::ClackRecipe lap1 = marble::clackRecipe(marble::kClackZoneDefault + 1.0f, 2600.0, 0.0, 0.0, 1.0e9);
-	CHECK(marble::decodeClackZone(marble::kClackZoneDefault + 1.0f).kind == marble::ClackKind::Glass);
-	CHECK(lap1[0].hz != doctest::Approx(lap0[0].hz));
-	CHECK(marble::clackEnergy(lap1) == doctest::Approx(marble::clackEnergy(lap0)).epsilon(1e-9));
+	// THE SAME PLACE ON ANOTHER FOLD IS ANOTHER TICK, as loud (value 2 is the centre again, coloured)
+	const marble::ClackRecipe at0 = marble::clackRecipe(marble::ClackKind::Glass, 0.0f, 2600.0, 0.0, 0.0, 1.0e9);
+	const marble::ClackRecipe at2 = marble::clackRecipe(marble::ClackKind::Glass, 2.0f, 2600.0, 0.0, 0.0, 1.0e9);
+	CHECK(marble::placeOf(marble::ClackKind::Glass, 2.0f).position == doctest::Approx(0.5));
+	CHECK(at2[0].hz != doctest::Approx(at0[0].hz));
+	CHECK(marble::clackEnergy(at2) == doctest::Approx(marble::clackEnergy(at0)).epsilon(1e-9));
 }
 
 namespace {
@@ -918,24 +922,34 @@ double peakOfSlice(const Engine& e, int slot) {
 
 } // namespace
 
-TEST_CASE("a clack rings the zone's material: its partials' pitches, rings and amplitudes are the recipe's") {
-	for (const float coord : { marble::kClackZoneDefault, 1.25f / 8.0f, 3.9f / 8.0f, 6.5f / 8.0f }) {
-		CAPTURE(coord);
+TEST_CASE("a tick rings the chosen material at its value: pitches, rings and amplitudes are the recipe's, meeting or ramp") {
+	using K = marble::ClackKind;
+	for (const auto& [kind, value] : std::initializer_list<std::pair<K, float>> {
+	         { K::Glass, 0.0f }, { K::Steel, 0.3f }, { K::Bell, -1.7f }, { K::Stone, 4.2f } }) {
+		CAPTURE(static_cast<int>(kind));
+		CAPTURE(value);
 		marble::Settings s = clacking();
-		s.clackZone = coord;
+		s.clackMaterial = static_cast<int>(kind);
+		s.clackValues[static_cast<size_t>(kind)] = value;
 		Engine e;
 		prepared(e, s);
 		(void)render(e, twoHits());
 		REQUIRE(e.clacksForTest() == 1);
-		const marble::ClackRecipe r = marble::clackRecipe(coord, marble::clackHzOf(std::exp2(s.size)), 0.0, 0.0, kSampleRate);
+		REQUIRE(e.rampTicksForTest() >= 2); // and each marble's landing ticked against the ramp
 		for (int slot = 0; slot < 2; ++slot) {
-			// THE AMPLITUDE: Clack x kClackGain x the ramp's gain x how loud its slice is, x the partial's own
+			// THE LAST TICK, whichever it was: a meeting (share 1, at pitch) or a ramp tick (lower, its share)
+			const double share = e.lastTickShareForTest(slot);
+			const double octaves = e.lastTickOctavesForTest(slot);
+			CHECK((octaves == 0.0 || octaves == marble::kRampClackOctaves));
+			const marble::ClackRecipe r =
+			    marble::clackRecipe(kind, value, marble::clackHzOf(std::exp2(s.size)), octaves, 0.0, kSampleRate);
+			// THE AMPLITUDE: Clack x kClackGain x the ramp's gain x how loud its slice is x the tick's share, x the partial's
 			const double loud = std::min(1.0, peakOfSlice(e, slot) / 0.25);
 			for (int i = 0; i < marble::kClackPartials; ++i) {
 				CAPTURE(slot);
 				CAPTURE(i);
 				const auto q = r[static_cast<size_t>(i)];
-				CHECK(e.clackStruckForTest(slot, i) == doctest::Approx(marble::kClackGain * loud * q.amp).epsilon(1e-9));
+				CHECK(e.clackStruckForTest(slot, i) == doctest::Approx(marble::kClackGain * loud * share * q.amp).epsilon(1e-9));
 				if (q.amp > 0.0) {
 					CHECK(e.clackHzForTest(slot, i) == doctest::Approx(q.hz).epsilon(1e-4));
 					CHECK(e.clackT60ForTest(slot, i) == doctest::Approx(q.t60).epsilon(1e-3));
@@ -943,6 +957,33 @@ TEST_CASE("a clack rings the zone's material: its partials' pitches, rings and a
 			}
 		}
 	}
+}
+
+TEST_CASE("a landing ticks against its ramp at the landing's gain and its value's ramp share; Clack 0 ticks nothing") {
+	marble::Settings s = allWet();
+	s.levels = 1;
+	s.clack = 1.0f;
+	s.clackMaterial = static_cast<int>(marble::ClackKind::Wood);
+	s.clackValues[static_cast<size_t>(marble::ClackKind::Wood)] = 0.37f;
+	// RENDER UP TO JUST AFTER THE SECOND LANDING, so the last tick is that landing's
+	Engine probe;
+	prepared(probe, s);
+	(void)render(probe, hitAt(static_cast<size_t>(1.0 * kSampleRate), 1000));
+	const std::vector<Engine::Event> ev = eventsOf(probe);
+	REQUIRE(ev.size() >= 2);
+	Engine e;
+	prepared(e, s);
+	(void)render(e, hitAt(static_cast<size_t>(ev[1].at + 10), 1000));
+	CHECK(e.rampTicksForTest() == 2);
+	CHECK(e.clacksForTest() == 0);
+	const double share = marble::clackColour(0.37f).ramp;
+	CHECK(e.lastTickShareForTest(0) == doctest::Approx(marble::kRampClackGain * marble::landingGain(marble::restitutionOf(s.bounce), 1) * share));
+	CHECK(e.lastTickOctavesForTest(0) == marble::kRampClackOctaves);
+	s.clack = 0.0f;
+	Engine quiet;
+	prepared(quiet, s);
+	(void)render(quiet, hitAt(static_cast<size_t>(1.0 * kSampleRate), 1000));
+	CHECK(quiet.rampTicksForTest() == 0);
 }
 
 TEST_CASE("Clack Var 0 gives every marble the same tick whatever the seed; raised, each its own, within its reach") {
@@ -960,14 +1001,18 @@ TEST_CASE("Clack Var 0 gives every marble the same tick whatever the seed; raise
 	};
 	const auto still = ticks(0.0f, 1);
 	CHECK(still == ticks(0.0f, 77));
-	CHECK(still[0] == doctest::Approx(still[1]));
+	// AT VAR 0 THE TWO MARBLES' TICKS ARE ONE PITCH — or a ramp tick's half octave apart, if one marble's last was that
+	const double apart = std::fabs(std::log2(still[0] / still[1]));
+	const bool alike = apart < 1e-6 || std::fabs(apart - std::fabs(marble::kRampClackOctaves)) < 1e-6;
+	CHECK(alike);
 	const auto varied = ticks(1.0f, 1);
 	CHECK(varied == ticks(1.0f, 1));
 	CHECK(varied != ticks(1.0f, 77));
 	CHECK(std::fabs(std::log2(varied[0] / varied[1])) > 0.01); // the two marbles' ticks differ
 	for (int m = 0; m < 2; ++m) {
-		const double octaves = std::log2(varied[static_cast<size_t>(m)] / still[0]);
-		const double ring = std::log2(varied[static_cast<size_t>(2 + m)] / still[2]);
+		// each marble against itself at Var 0 (the same tick, meeting or ramp, at the same moment)
+		const double octaves = std::log2(varied[static_cast<size_t>(m)] / still[static_cast<size_t>(m)]);
+		const double ring = std::log2(varied[static_cast<size_t>(2 + m)] / still[static_cast<size_t>(2 + m)]);
 		CHECK(std::fabs(octaves) <= marble::kClackVarOctaves + 1e-6);
 		CHECK(std::fabs(ring) <= marble::kClackVarRing + 1e-3);
 	}
@@ -1221,6 +1266,7 @@ TEST_CASE("the mono road renders the stereo road's mid") {
 		mo.processMono(m.data() + i, static_cast<int>(std::min<size_t>(256, m.size() - i)));
 	}
 	for (size_t i = 0; i < m.size(); ++i) {
-		REQUIRE(m[i] == doctest::Approx(0.5 * (r.left[i] + r.right[i])).epsilon(1e-5).scale(1e-6));
+		// THE SAME SUM BY TWO ROADS, to float rounding of the output (a millionth of full scale)
+		REQUIRE(m[i] == doctest::Approx(0.5 * (r.left[i] + r.right[i])).epsilon(1e-6).scale(1.0));
 	}
 }

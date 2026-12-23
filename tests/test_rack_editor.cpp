@@ -8676,7 +8676,7 @@ TEST_CASE("Marble Run's card: inside itself, nothing overlapping, under every Fe
 				CHECK(bounce->x() >= view->x() + view->width());
 				for (const mbl::Param p : { mbl::Param::Feed, mbl::Param::Trig, mbl::Param::Levels, mbl::Param::Spin,
 				                            mbl::Param::Wobble, mbl::Param::BounceVar, mbl::Param::Rumble, mbl::Param::Clack,
-				                            mbl::Param::ClackZone, mbl::Param::ClackVar, mbl::Param::Mix }) {
+				                            mbl::Param::ClackMaterial, mbl::Param::ClackVar, mbl::Param::Mix }) {
 					CAPTURE(static_cast<int>(p));
 					CHECK(card->widgetForTest(p)->isVisible());
 				}

@@ -126,7 +126,7 @@ enum class Param : int {
 	HpWet,     ///< a highpass on the wet (reverb and convolution), log2(Hz); off at the bottom (`fx/wet_highpass.h`)
 	SubThru,   ///< gives back from the dry what HP Wet took
 	Dub,       ///< Mix becomes the send into the reverb and the convolution; the dry passes whole, the wet at unity
-	Balance,   ///< the wet's self-correcting centre (`fx/centre_balance.h`), log2(seconds); off at the bottom
+	Balance,   ///< the reverb's self-correcting centre, not the convolution's (`fx/centre_balance.h`), log2(seconds); off at the bottom
 
 	kCount,
 };
@@ -593,7 +593,7 @@ inline constexpr fx::ParamDesc kParamDescs[] = {
      .modulatable = true,
      .offsetsMayLeaveRange = false,
      .tooltip = "Keeps the reverb centred over time: a stretch that leans to one side is paid back on the other, over "
-                "about this long. Width is left alone. At the bottom, off",
+                "about this long. The convolution and the width are left alone. At the bottom, off",
      .shortName = "Balance"},
 };
 static_assert(std::size(kParamDescs) == static_cast<size_t>(Param::kCount));

@@ -32,6 +32,7 @@
 #include "rack/parallel_rack.h"
 #include "chain_effect_rig.h"
 #include "fixtures/clap_probe/instrument_ext.h"
+#include "fx/featherverb/featherverb_types.h"
 #include "fx/plugin/plugin_types.h"
 #include "hosting/hosting_prefs.h"
 #include "hosting/module.h"
@@ -467,6 +468,13 @@ TEST_CASE("chain plugin: an effect-only chain renders exactly what a rack engine
 	// SMOOTH SHAPER (Poly on, its default), A POLY-ON FILTER, A DELAY AND A REVERB over two tones, a chord played into them
 	// (`ChainEffectRig`). The plugin's chain owns its voices; with no generator in it, it must be today's chain to the bit.
 	test::ChainEffectRig rig;
+	// THE REVERB'S BALANCE OFF: the pinned hash predates it. Its two settling blocks were silent, so it has not moved.
+	for (size_t at = 0; at < rig.bridge().chainLength(); ++at) {
+		const DeviceInstanceId id = rig.bridge().deviceAtPosition(at);
+		if (const device::Descriptor* d = rig.bridge().descriptorOf(id); d != nullptr && d->traits.tag == std::string_view(fx::featherverb::kTraits.tag)) {
+			rig.bridge().setField(id, static_cast<size_t>(fx::featherverb::Param::Balance), static_cast<float>(fx::featherverb::kBalanceOffLog2));
+		}
+	}
 	// THE REFERENCE: an engine with no voices, the same devices at the same values, the same notes and input, two settling
 	// blocks as the rig ran.
 	rack::RackEngine reference(rack::kRackAxes, hostCatalogue());

@@ -4910,6 +4910,60 @@ TEST_CASE("Featherverb switched off holds nothing of Balance's lean: its gains a
 	CHECK(dev.centreForTest().heldForTest() == 0.0);
 }
 
+namespace {
+
+/// Two seconds of two noises through a device at `s`, in one call.
+std::pair<std::vector<float>, std::vector<float>> renderNoise(fv::Featherverb& dev, const fv::Settings& s) {
+	dev.setTarget(s);
+	dev.prepare(48000.0);
+	std::vector<float> l(96000), r(96000);
+	StereoNoise noise;
+	noise.fill(l, r, 1.0f, 1.0f);
+	dev.processStereo(l.data(), r.data(), 96000);
+	return { std::move(l), std::move(r) };
+}
+
+} // namespace
+
+TEST_CASE("Featherverb's Balance leaves the convolution alone: Conv Only at the default is Balance off, to the bit") {
+	fv::Settings s;
+	s.mix = 1.0f;
+	s.convMode = fv::kConvOnly;
+	REQUIRE(s.balance == static_cast<float>(fv::kBalanceDefaultLog2));
+	fv::Settings off = s;
+	off.balance = static_cast<float>(fv::kBalanceOffLog2);
+	fv::Featherverb a, b;
+	const auto at = renderNoise(a, s);
+	const auto without = renderNoise(b, off);
+	CHECK(at.first == without.first);
+	CHECK(at.second == without.second);
+	// And it has measured nothing: what it hears is the reverb, which is silent here.
+	CHECK(a.centreForTest().gainLeft() == 1.0f);
+	CHECK(a.centreForTest().gainRight() == 1.0f);
+	CHECK(a.centreForTest().heldForTest() == 0.0);
+	double energy = 0.0;
+	for (const float v : at.first) {
+		energy += static_cast<double>(v) * v;
+	}
+	CHECK(energy > 1.0);
+}
+
+TEST_CASE("Featherverb's Balance holds the reverb at the default with the convolution on, by the same gains as with it off") {
+	fv::Settings s;
+	s.sizeMode = 0; // Mouse, the most lopsided engine
+	s.mix = 1.0f;
+	fv::Settings on = s;
+	on.convMode = fv::kConvParallel;
+	fv::Featherverb dry, wet;
+	(void)renderNoise(dry, s);
+	(void)renderNoise(wet, on);
+	CHECK(std::fabs(wet.centreForTest().gainLeft() - wet.centreForTest().gainRight()) > 0.2f);
+	// The reverb's output is the same either way, so what Balance makes of it is too.
+	CHECK(wet.centreForTest().gainLeft() == dry.centreForTest().gainLeft());
+	CHECK(wet.centreForTest().gainRight() == dry.centreForTest().gainRight());
+	CHECK(wet.centreForTest().heldForTest() == dry.centreForTest().heldForTest());
+}
+
 TEST_CASE("Featherverb's Balance, per engine: the wet's left and right even out over 3 s windows and its width stays") {
 	constexpr size_t kSecond = 48000;
 	constexpr size_t kTotal = 24 * kSecond;

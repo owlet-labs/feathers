@@ -1120,6 +1120,9 @@ void Featherverb::processStereo(float* left, float* right, int frames) noexcept 
 			killConv();
 		}
 		}
+		// THE CENTRE: what the reverb leans is paid back, on its own output only. The convolution is never touched, so an
+		// impulse is heard as recorded.
+		centre_.process(revL, revR, n);
 		for (int k = 0; k < n; ++k) {
 			wetL[k] = revGain[k] * revL[k] + convHeard[k] * convL[k];
 			wetR[k] = revGain[k] * revR[k] + convHeard[k] * convR[k];
@@ -1131,8 +1134,6 @@ void Featherverb::processStereo(float* left, float* right, int frames) noexcept 
 				wetR[k] = hp_.wet(1, wetR[k]);
 			}
 		}
-		// THE CENTRE: what leans is paid back, on the wet as it will be heard (its linked limiter keeps the balance).
-		centre_.process(wetL, wetR, n);
 		// THE WET'S SAFETY CEILING (`kWetCeiling`, `dsp/lookahead_limiter.h`): a stereo-linked LOOKAHEAD limiter, the wet
 		// delayed by `kWetLookaheadSeconds` and the gain ramped across it, so no sample passes the ceiling and none
 		// is squared off on the way (backlog LD). Below the ceiling it is a pure delay. The delay runs whether or not

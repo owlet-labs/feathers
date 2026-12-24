@@ -17,6 +17,7 @@ not jump from side to side. While nothing plays it shows what one click would gi
 and Low pass are lines on it.
 
 **Balance** keeps the reverb centred over time without narrowing it: what has leaned to one side is paid back on the
-other, over about the time set. At the bottom it is off.
+other, over about the time set. It acts on the reverb's own output only, never on the convolution, so an impulse is
+heard as recorded. At the bottom it is off.
 
 **Dub** turns Mix into the send: the dry passes whole, and pulling Mix down lets the tail wash out.

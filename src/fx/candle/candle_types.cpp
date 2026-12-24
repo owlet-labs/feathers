@@ -58,6 +58,7 @@ Row rowOf(const State& state) {
 	put(Param::Catch, s.catchLog2);
 	put(Param::Restart, s.restart);
 	put(Param::Heat, s.heat);
+	put(Param::StopTime, s.stopTime);
 	put(Param::Wax, s.wax);
 	put(Param::Drip, s.drip);
 	put(Param::Smear, s.smear);
@@ -82,7 +83,10 @@ Row rowOf(const State& state) {
 	for (size_t k = 0; k < kGritZones; ++k) {
 		row[static_cast<size_t>(Param::GritWarm) + k] = s.gritValues[k];
 	}
+	put(Param::NoiseShape, static_cast<float>(s.noiseShape));
 	put(Param::NoiseDensity, s.noiseDensity);
+	put(Param::NoiseSize, s.noiseSize);
+	put(Param::NoiseWidth, s.noiseWidth);
 	put(Param::Cut, s.cut);
 	put(Param::Wear, s.wear);
 	put(Param::Wow, s.wow);
@@ -113,6 +117,7 @@ State stateOf(const Row& row, size_t fieldsPresent) {
 	s.catchLog2 = read(Param::Catch);
 	s.restart = read(Param::Restart);
 	s.heat = read(Param::Heat);
+	s.stopTime = read(Param::StopTime);
 	s.wax = read(Param::Wax);
 	s.drip = read(Param::Drip);
 	s.smear = read(Param::Smear);
@@ -137,7 +142,10 @@ State stateOf(const Row& row, size_t fieldsPresent) {
 	for (size_t k = 0; k < kGritZones; ++k) {
 		s.gritValues[k] = read(static_cast<Param>(static_cast<int>(Param::GritWarm) + static_cast<int>(k)));
 	}
+	s.noiseShape = std::clamp(readInt(Param::NoiseShape), 0, static_cast<int>(kNoiseShapes) - 1);
 	s.noiseDensity = read(Param::NoiseDensity);
+	s.noiseSize = read(Param::NoiseSize);
+	s.noiseWidth = read(Param::NoiseWidth);
 	s.cut = read(Param::Cut);
 	s.wear = read(Param::Wear);
 	s.wow = read(Param::Wow);

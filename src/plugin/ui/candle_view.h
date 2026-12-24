@@ -52,8 +52,8 @@
 //                                as marks that ride round with it and fade. Its right edge is Pool's handle: up is higher.
 //
 // IN STOP the picture is the tape stop: the rings grouped into `kStopBands` bands (split at `kStopSplitHz`), each with a
-// bar for its speed (`Reading::StopSpeeds`). The pool is not drawn and its handle takes no press (Pool's gate is Freeze
-// and Melt: the honesty rule).
+// bar for its speed (`Reading::StopSpeeds`). The pool is not drawn, and neither handle is drawn or takes a press: Heat's
+// and Pool's gates are Freeze and Melt (the honesty rule; Stop Time, a box, sets the stop). The flame still burns.
 //
 // Both handles are one-axis `ModHandle`s along y: dragged they edit their control's base, armed they route a source,
 // right-clicked on a route they open the sources menu.
@@ -125,7 +125,7 @@ public:
 	/// THE POOL's widest ellipse's half-width.
 	[[nodiscard]] float poolRadiusX() const;
 	[[nodiscard]] visage::Point handleCentre(int which) const;
-	/// Whether a handle is drawn and takes presses: Pool only while its gate (Freeze, Melt) is open.
+	/// Whether a handle is drawn and takes presses: each only while its control's gate (Freeze, Melt) is open.
 	[[nodiscard]] bool handleShown(int which) const;
 	/// WHICH HANDLE A PRESS AT `p` TAKES, or -1 (`ModHandle::nearest`).
 	[[nodiscard]] int handleAt(visage::Point p) const;
@@ -151,11 +151,56 @@ public:
 		float turn = 0.0f;
 		std::array<float, fx::candle::kRings> rings {};
 		std::array<float, fx::candle::kRings> running {};
+		std::array<float, fx::candle::kRings> fall {}; ///< octaves a second each ring's running wax falls
+		float smoke = 0.0f;
 		std::array<Blob, fx::candle::kShownBlobs> blobs {};
 		std::array<float, fx::candle::kStopBands> stopSpeeds {};
 		std::array<Mark, kMarks> marks {};
 	};
 	[[nodiscard]] const Model& modelForTest() const noexcept { return model_; }
+
+	//-- the motion: drips, wisps and ripples the picture runs between readings ----------------------------------//
+	/// A DRIP IN FLIGHT: born where a ring's wax is running, it falls at the engine's own speed for the ring it is
+	/// passing (`Reading::Fall`), and lands on the pool with a ripple or falls off the base.
+	struct Drip {
+		bool on = false;
+		float angle = 0.0f; ///< round the candle, radians, as it was when born (the candle turns under it)
+		float y = 0.0f;     ///< its tip's height, the view's px
+		float age = 0.0f;   ///< seconds
+		float still = 0.0f; ///< seconds it has not moved (pooled wax): it fades
+		int ring = 0;       ///< where it was born, for its colour
+		std::array<float, 6> trail {};
+	};
+	struct Wisp {
+		bool on = false;
+		float x = 0.0f;
+		float y = 0.0f;
+		float age = 0.0f;
+		float phase = 0.0f;
+	};
+	struct Ripple {
+		bool on = false;
+		float x = 0.0f;
+		float age = 0.0f;
+	};
+	static constexpr int kDrips = 40;
+	static constexpr int kWisps = 14;
+	static constexpr int kRipples = 8;
+	static constexpr float kDripsPerSecond = 3.0f;  ///< a fully running, full-level ring's drips a second
+	static constexpr float kWispsPerSecond = 8.0f;  ///< at full smoke
+	static constexpr float kWispSeconds = 1.6f;
+	static constexpr float kRippleSeconds = 0.7f;
+	static constexpr float kRotationTurns = 0.25f;  ///< the wireframe turns a quarter turn per turn of the record
+	/// ONE STEP OF THE MOTION, `dt` seconds (the refresh measures it; a case drives it).
+	void stepMotion(float dt);
+	/// THE PX A DRIP FALLS FOR AN OCTAVE: the rings' spacing in px, times the rings an octave.
+	[[nodiscard]] float pxPerOctave() const;
+	[[nodiscard]] const std::array<Drip, kDrips>& dripsForTest() const noexcept { return drips_; }
+	[[nodiscard]] const std::array<Ripple, kRipples>& ripplesForTest() const noexcept { return ripples_; }
+	[[nodiscard]] const std::array<Wisp, kWisps>& wispsForTest() const noexcept { return wisps_; }
+	/// FOR A CASE: a drip placed by hand, and the motion's random draws reseeded.
+	void placeDripForTest(int ring, float y) noexcept;
+	void seedMotionForTest(uint32_t seed) noexcept { motionRng_ = seed | 1u; }
 
 private:
 	[[nodiscard]] device::Modulatable& controlOf(int handle) const;
@@ -167,6 +212,10 @@ private:
 	void drawPool(visage::Canvas& canvas) const;
 	void drawBlobs(visage::Canvas& canvas) const;
 	void drawFlame(visage::Canvas& canvas) const;
+	void drawWisps(visage::Canvas& canvas) const;
+	void drawRipples(visage::Canvas& canvas) const;
+	[[nodiscard]] float motionUnit() noexcept;
+	[[nodiscard]] float rotation() const;
 
 	const backplane::DeviceHost& host_;
 	DeviceInstanceId device_ = kNoInstance;
@@ -179,6 +228,13 @@ private:
 	Model model_ {};
 	int lastSplatSeq_ = -1;
 	size_t nextMark_ = 0;
+	std::array<Drip, kDrips> drips_ {};
+	std::array<Wisp, kWisps> wisps_ {};
+	std::array<Ripple, kRipples> ripples_ {};
+	uint32_t motionRng_ = 0x9e3779b9u;
+	double lastStep_ = -1.0;  ///< the clock at the last refresh, seconds; -1 none yet
+	float sway_ = 0.0f;       ///< the flame's own sway, radians
+	bool reducedMotion_ = false;
 	Watch watch_;
 	const ModState* watched_ = nullptr;
 };

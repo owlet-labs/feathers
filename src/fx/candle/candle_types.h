@@ -61,7 +61,8 @@ enum class Param : int {
 	Trig,     ///< the house Trig (`mod/trig.h`): a rise is a light; in Stop, held, it holds the tape stopped
 	Catch,    ///< log2(seconds): how much of the moment a Freeze light takes (Freeze only)
 	Restart,  ///< log2(seconds): the spin back up after a Stop; at the bottom, a cut (Stop only)
-	Heat,     ///< 0..1: how fast drips run (Freeze, Melt); how quickly the tape stops (Stop)
+	Heat,     ///< 0..1: how fast drips run (Freeze, Melt)
+	StopTime, ///< log2(seconds): how long the tape takes to run down to a halt (Stop only)
 	Wax,      ///< log2(seconds): how long the wax lasts; at the top, a hold (Freeze), the longest (Melt), till the next light (Stop)
 	Drip,     ///< 0..1: how differently each height runs (Freeze, Melt); each band's own stop (Stop)
 	Smear,    ///< 0..1: each drip's phase blurred, glassy to breathy (Freeze, Melt)
@@ -92,7 +93,10 @@ enum class Param : int {
 	GritFuzz,
 	GritCrush,
 	GritDecimate,
+	NoiseShape,   ///< which of the noise's shape the cell below edits (`NoiseShapeKind`): Density, Size or Width
 	NoiseDensity, ///< 0..1: how often the record crackles and spits, a quarter as often to four times; a half is as made
+	NoiseSize,    ///< 0..1: how big its clicks, pops and spits are, a third as big to three times; a half is as made
+	NoiseWidth,   ///< 0..1: how wide the noise is, from one place in the middle to both sides apart; a half is as made
 	Cut,      ///< 0..1: the lacquer cut — the wet's band narrowed and its level pressed together; 0 none
 	Wear,     ///< 0..1: each layer's highs fade faster than its lows (Freeze, Melt); 0 none
 	Wow,      ///< 0..1: the pitch drifting, a warped plate's wow and, higher, flutter; 0 none
@@ -118,8 +122,8 @@ enum class NoiseKind : int { Crackle, Digicrack, Hiss, Rumble, Sputter, Record, 
 inline constexpr uint32_t kNoiseKinds = static_cast<uint32_t>(NoiseKind::kCount);
 inline constexpr const char* kNoiseKindNames[] = { "Crackle", "Digicrack", "Hiss", "Rumble", "Sputter", "Record" };
 
-/// THE NOISE's LEVEL AT NOISE 1, over the layers' own (`kDustLevel`, `kHissLevel`, ...): about +10 dB.
-inline constexpr double kNoiseGain = 3.2;
+/// THE NOISE's LEVEL AT NOISE 1, over the layers' own (`kDustLevel`, `kHissLevel`, ...): about +18 dB.
+inline constexpr double kNoiseGain = 8.0;
 
 /// THE NOISE's FILTER: a kind with its own value per kind (Marble Run's Clack Material, a mode cell), so turning a
 /// value never rolls into the next kind. Open (none at 0, then a gentle top closing), Low (a lowpass coming down),
@@ -133,6 +137,7 @@ enum class GritZone : int { Warm, Fuzz, Crush, Decimate, kCount };
 inline constexpr uint32_t kGritZones = static_cast<uint32_t>(GritZone::kCount);
 inline constexpr const char* kGritNames[] = { "Warm", "Fuzz", "Crush", "Decimate" };
 inline constexpr int16_t kNoiseFilterControl = static_cast<int16_t>(Param::NoiseFilterKind);
+inline constexpr int16_t kNoiseShapeControl = static_cast<int16_t>(Param::NoiseShape);
 inline constexpr int16_t kGritControl = static_cast<int16_t>(Param::GritKind);
 /// A KIND's VALUE IS UNBOUNDED, a drag window as Marble Run's are; it is heard as a sweep that goes there and back:
 /// 0 at 0, 1 at 1, 0 again at 2, and so on, so turning it never runs off an end.
@@ -171,6 +176,19 @@ struct NoiseFilter {
 [[nodiscard]] inline int decimateHoldOf(double at) noexcept { return std::max(1, static_cast<int>(std::lround(std::exp2(4.5 * at)))); }
 [[nodiscard]] inline double densityOf(float density) noexcept {
 	return std::exp2(4.0 * (std::clamp(static_cast<double>(density), 0.0, 1.0) - 0.5));
+}
+/// THE NOISE's SHAPE, a cell of three: which one its value edits.
+enum class NoiseShapeKind : int { Density, Size, Width, kCount };
+inline constexpr uint32_t kNoiseShapes = static_cast<uint32_t>(NoiseShapeKind::kCount);
+inline constexpr const char* kNoiseShapeNames[] = { "Density", "Size", "Width" };
+/// SIZE: every click's, pop's and spit's size x 3^(2 (Size - 1/2)), a third to three times.
+[[nodiscard]] inline double sizeOf(float size) noexcept {
+	return std::pow(3.0, 2.0 * (std::clamp(static_cast<double>(size), 0.0, 1.0) - 0.5));
+}
+/// WIDTH: how far apart the noise's two sides are, 0 (both the same, in the middle) .. 1; at a half, as made (a
+/// record's crackle mostly the same in both, its hiss partly).
+[[nodiscard]] inline double widthOf(float width) noexcept {
+	return 2.0 * std::clamp(static_cast<double>(width), 0.0, 1.0);
 }
 inline constexpr int16_t kNoiseKindControl = static_cast<int16_t>(Param::NoiseKind);
 [[nodiscard]] constexpr uint32_t noiseBit(NoiseKind k) noexcept {
@@ -323,16 +341,17 @@ inline constexpr double kSideOctaves = 0.5;
 inline constexpr int kShadowSteps = 32;
 
 /// STOP: the tape brakes from speed 1 to 0 over T, speed 1 - (t / T)^2 — it hangs, then plunges — so it falls
-/// t^3 / (3 T^2) behind the input; Heat sets T, kStopLongestSeconds at 0 to kStopShortestSeconds at 1, even in
-/// octaves. Its level follows its speed, as a tape head's does. It spins back up over R by the law reversed, speed
+/// t^3 / (3 T^2) behind the input; Stop Time is T, kStopShortestSeconds to kStopLongestSeconds, even in octaves. Its level follows its speed, as a tape head's does. It spins back up over R by the law reversed, speed
 /// 1 - (1 - t / R)^2, then crossfades onto the input over kRestartFadeSeconds.
 inline constexpr double kStopLongestSeconds = 4.0;
 inline constexpr double kStopShortestSeconds = 0.08;
 inline constexpr double kRestartFadeSeconds = 0.02;
 inline constexpr double kCutFadeSeconds = 0.005;
-[[nodiscard]] inline double stopSecondsOf(float heat) noexcept {
-	const double h = std::clamp(static_cast<double>(heat), 0.0, 1.0);
-	return std::exp2(std::log2(kStopLongestSeconds) + h * (std::log2(kStopShortestSeconds) - std::log2(kStopLongestSeconds)));
+inline constexpr double kStopTimeLog2Min = -3.643856189774724; // log2(0.08)
+inline constexpr double kStopTimeLog2Max = 2.0;                 // log2(4)
+inline constexpr double kStopTimeLog2Default = 0.0;             // 1 s
+[[nodiscard]] inline double stopSecondsOf(float stopTimeLog2) noexcept {
+	return std::exp2(std::clamp(static_cast<double>(stopTimeLog2), kStopTimeLog2Min, kStopTimeLog2Max));
 }
 [[nodiscard]] inline double brakeSpeed(double t, double stopSeconds) noexcept {
 	const double u = std::clamp(t / std::max(1.0e-9, stopSeconds), 0.0, 1.0);
@@ -497,7 +516,7 @@ inline constexpr const char* kTags[] = { "spectral", "freeze", "pitch", "fx" };
 
 inline constexpr device::Traits kTraits {
 	.tag = "candle",
-	.name = "Candle",
+	.name = "Wax",
 	.hasCard = true,     // the hand-written card (`plugin/ui/candle_card.h`): the candle as the hero, Heat and Pool its handles
 	.hasExpanded = true, // the window (`plugin/ui/candle_expanded.h`, registered in `expanded_views.cpp`) offers every control
 	.perVoiceControl = -1,
@@ -509,230 +528,253 @@ inline constexpr device::Traits kTraits {
 
 /// EVERY ROW BY FIELD NAME. The keys are new with the device; a key is never reused.
 inline constexpr fx::ParamDesc kParamDescs[] = {
-	{.key = "candle_enabled", .name = "Candle Enabled",
+	{.key = "candle_enabled", .name = "Wax Enabled",
 	 .min = 0.0, .max = 1.0, .def = 1.0, .stepped = true, .unit = fx::ParamUnit::Choice, .names = kOffOnNames,
 	 .modulatable = true, .offsetsMayLeaveRange = false,
-	 .tooltip = "Bypass — off removes Candle from the chain"},
-	{.key = "candle_wick", .name = "Candle Wick",
+	 .tooltip = "Bypass — off removes Wax from the chain"},
+	{.key = "candle_wick", .name = "Wax Wick",
 	 .min = 0.0, .max = static_cast<double>(kWicks - 1), .def = 1.0, .stepped = true, .unit = fx::ParamUnit::Choice,
 	 .names = kWickNames, .modulatable = false, .offsetsMayLeaveRange = false,
 	 .tooltip = "What becomes wax. Freeze: a light catches the moment, and it melts away. Melt: the sound melts as it "
 	            "comes, a tail that sags in pitch. Stop: a light brakes the sound itself, like a tape machine switched off",
 	 .shortName = "Wick"},
-	{.key = "candle_hits", .name = "Candle Hits",
-	 .min = 0.0, .max = 1.0, .def = 1.0, .stepped = true, .unit = fx::ParamUnit::Choice, .names = kOffOnNames,
+	{.key = "candle_hits", .name = "Wax Hits",
+	 .min = 0.0, .max = 1.0, .def = 0.0, .stepped = true, .unit = fx::ParamUnit::Choice, .names = kOffOnNames,
 	 .modulatable = false, .offsetsMayLeaveRange = false,
 	 .tooltip = "Every hit in the sound coming in is a light: it freezes a moment (Freeze), knocks a blob off (Melt) or "
 	            "stops the tape (Stop)", .shortName = "Hits"},
-	mod::trigParamDesc("candle_trig", "Candle Trig",
+	mod::trigParamDesc("candle_trig", "Wax Trig",
 	                   mod::trigTooltip<"A light when it rises — from a route, or a press on the pad. In Stop, the tape stays stopped while it is held.">()),
-	{.key = "candle_catch", .name = "Candle Catch",
+	{.key = "candle_catch", .name = "Wax Catch",
 	 .min = kCatchLog2Min, .max = kCatchLog2Max, .def = kCatchLog2Default, .stepped = false,
 	 .unit = fx::ParamUnit::LogSeconds, .names = {}, .modulatable = true, .offsetsMayLeaveRange = false,
 	 .tooltip = "How much of the moment a light freezes — an instant at the bottom, a short phrase averaged at the top",
 	 .gateControl = kWickControl, .gateMask = kFreezeBit, .shortName = "Catch"},
-	{.key = "candle_restart", .name = "Candle Restart",
+	{.key = "candle_restart", .name = "Wax Restart",
 	 .min = kRestartLog2Min, .max = kRestartLog2Max, .def = kRestartLog2Default, .stepped = false,
 	 .unit = fx::ParamUnit::LogSeconds, .names = {}, .modulatable = true, .offsetsMayLeaveRange = false,
 	 .tooltip = "How the tape comes back after a stop: it spins up over this long. At the bottom, a cut straight back",
 	 .gateControl = kWickControl, .gateMask = kStopBit, .shortName = "Restart"},
-	{.key = "candle_heat", .name = "Candle Heat",
+	{.key = "candle_heat", .name = "Wax Heat",
 	 .min = 0.0, .max = 1.0, .def = kHeatDefault, .stepped = false, .unit = fx::ParamUnit::Percent, .names = {},
 	 .modulatable = true, .offsetsMayLeaveRange = false,
-	 .tooltip = "How fast the wax runs down in pitch — at 0 it stays where it is. In Stop, how quickly the tape runs down",
-	 .shortName = "Heat"},
-	{.key = "candle_wax", .name = "Candle Wax",
+	 .tooltip = "How fast the wax runs down in pitch — at 0 it stays where it is",
+	 .gateControl = kWickControl, .gateMask = kFreezeBit | kMeltBit, .shortName = "Heat"},
+	{.key = "candle_stop_time", .name = "Wax Stop Time",
+	 .min = kStopTimeLog2Min, .max = kStopTimeLog2Max, .def = kStopTimeLog2Default, .stepped = false,
+	 .unit = fx::ParamUnit::LogSeconds, .names = {}, .modulatable = true, .offsetsMayLeaveRange = false,
+	 .tooltip = "How long the tape takes to run down to a halt, hanging at first and then plunging",
+	 .gateControl = kWickControl, .gateMask = kStopBit, .shortName = "Stop"},
+	{.key = "candle_wax", .name = "Wax Burn",
 	 .min = kWaxLog2Min, .max = kWaxLog2Max, .def = kWaxLog2Default, .stepped = false,
 	 .unit = fx::ParamUnit::LogSeconds, .names = {}, .modulatable = true, .offsetsMayLeaveRange = false,
 	 .tooltip = "How long the wax lasts before it is spent. At the top a frozen moment never burns away. In Stop, how long "
-	            "a hit holds the tape stopped — at the top, until the next hit", .shortName = "Wax"},
-	{.key = "candle_drip", .name = "Candle Drip",
+	            "a hit holds the tape stopped — at the top, until the next hit", .shortName = "Burn"},
+	{.key = "candle_drip", .name = "Wax Drip",
 	 .min = 0.0, .max = 1.0, .def = 0.3, .stepped = false, .unit = fx::ParamUnit::Percent, .names = {},
 	 .modulatable = true, .offsetsMayLeaveRange = false,
 	 .tooltip = "How differently each height of the candle runs: at 0 the whole sound falls as one, like a slowing tape; "
 	            "raised, the slides cross. In Stop, the highs and lows stop at different rates", .shortName = "Drip"},
-	{.key = "candle_smear", .name = "Candle Smear",
+	{.key = "candle_smear", .name = "Wax Smear",
 	 .min = 0.0, .max = 1.0, .def = 0.0, .stepped = false, .unit = fx::ParamUnit::Percent, .names = {},
 	 .modulatable = true, .offsetsMayLeaveRange = false,
 	 .tooltip = "How much each drip blurs as it falls, from glassy to breathy",
 	 .gateControl = kWickControl, .gateMask = kFreezeBit | kMeltBit, .shortName = "Smear"},
-	{.key = "candle_blobs", .name = "Candle Blobs",
+	{.key = "candle_blobs", .name = "Wax Blobs",
 	 .min = 0.0, .max = 1.0, .def = 0.0, .stepped = false, .unit = fx::ParamUnit::Percent, .names = {},
 	 .modulatable = true, .offsetsMayLeaveRange = false,
 	 .tooltip = "How often a clump of wax breaks off and drops — at 0 never. In Stop, the chance a band drops out of the "
 	            "run-down early and splats", .shortName = "Blobs"},
-	{.key = "candle_blob_size", .name = "Candle Blob Size",
+	{.key = "candle_blob_size", .name = "Wax Blob Size",
 	 .min = 0.0, .max = 1.0, .def = 0.3, .stepped = false, .unit = fx::ParamUnit::Percent, .names = {},
 	 .modulatable = true, .offsetsMayLeaveRange = false,
 	 .tooltip = "How wide a clump is, from a single pitch to an octave of the sound",
 	 .gateControl = kWickControl, .gateMask = kFreezeBit | kMeltBit, .shortName = "Blob Size"},
-	{.key = "candle_splat", .name = "Candle Splat",
+	{.key = "candle_splat", .name = "Wax Splat",
 	 .min = 0.0, .max = 1.0, .def = 0.5, .stepped = false, .unit = fx::ParamUnit::Percent, .names = {},
 	 .modulatable = true, .offsetsMayLeaveRange = false,
 	 .tooltip = "How hard a blob splatters where it lands: low a soft plop, high a spray of bright flecks of its own sound",
 	 .shortName = "Splat"},
-	{.key = "candle_pool", .name = "Candle Pool",
+	{.key = "candle_pool", .name = "Wax Pool",
 	 .min = kPoolLog2Min, .max = kPoolLog2Max, .def = kPoolLog2Min, .stepped = false,
 	 .unit = fx::ParamUnit::LogHertz, .names = {}, .modulatable = true, .offsetsMayLeaveRange = false,
 	 .tooltip = "Where the drips gather and ring until they fade. At the bottom there is no pool, and drips fall out of "
 	            "hearing", .gateControl = kWickControl, .gateMask = kFreezeBit | kMeltBit, .shortName = "Pool"},
-	{.key = "candle_smoke", .name = "Candle Smoke",
+	{.key = "candle_smoke", .name = "Wax Smoke",
 	 .min = 0.0, .max = 1.0, .def = 0.0, .stepped = false, .unit = fx::ParamUnit::Percent, .names = {},
 	 .modulatable = true, .offsetsMayLeaveRange = false,
 	 .tooltip = "How much of the wax rises instead of falling, thin wisps that fade sooner",
 	 .gateControl = kWickControl, .gateMask = kFreezeBit | kMeltBit, .shortName = "Smoke"},
-	{.key = "candle_halo", .name = "Candle Halo",
+	{.key = "candle_halo", .name = "Wax Halo",
 	 .min = 0.0, .max = 1.0, .def = 0.4, .stepped = false, .unit = fx::ParamUnit::Percent, .names = {},
 	 .modulatable = true, .offsetsMayLeaveRange = false,
 	 .tooltip = "How far around your head the drips scatter: each falls at its own place, the far ear hearing it a little "
 	            "later and duller, as on headphones. At 0 they all fall in the middle", .shortName = "Halo"},
-	{.key = "candle_flicker", .name = "Candle Flicker",
+	{.key = "candle_flicker", .name = "Wax Flicker",
 	 .min = 0.0, .max = 1.0, .def = 0.0, .stepped = false, .unit = fx::ParamUnit::Percent, .names = {},
 	 .modulatable = true, .offsetsMayLeaveRange = false,
 	 .tooltip = "How much the flame flickers: the wax runs and swells unevenly, and the record's noise breathes with it",
 	 .shortName = "Flicker"},
-	{.key = "candle_noise", .name = "Candle Noise",
+	{.key = "candle_noise", .name = "Wax Noise",
 	 .min = 0.0, .max = 1.0, .def = 0.0, .stepped = false, .unit = fx::ParamUnit::Percent, .names = {},
 	 .modulatable = true, .offsetsMayLeaveRange = false,
 	 .tooltip = "How loud the record's noise is. It plays while the candle burns, and stops when the sound and the wax do",
 	 .shortName = "Noise"},
-	{.key = "candle_play", .name = "Candle Play",
+	{.key = "candle_play", .name = "Wax Play",
 	 .min = 0.0, .max = 1.0, .def = 0.0, .stepped = true, .unit = fx::ParamUnit::Choice, .names = kOffOnNames,
 	 .modulatable = false, .offsetsMayLeaveRange = false,
 	 .tooltip = "The record plays all the time, whatever comes in. Off, it plays while the candle burns — while sound "
 	            "comes in or wax is still out — and stops when they do", .shortName = "Play"},
-	{.key = "candle_noise_kind", .name = "Candle Noise Kind",
+	{.key = "candle_noise_kind", .name = "Wax Noise Kind",
 	 .min = 0.0, .max = static_cast<double>(kNoiseKinds - 1), .def = 0.0, .stepped = true, .unit = fx::ParamUnit::Choice,
 	 .names = kNoiseKindNames, .modulatable = true, .offsetsMayLeaveRange = false,
 	 .tooltip = "What the noise is: Crackle (dust and scratches), Hiss (the groove's surface), Rumble (the motor and the "
 	            "platter), Sputter (the wick spitting), or Record, all four. Each keeps its own value",
 	 .shortName = "Kind", .modeCell = true},
-	{.key = "candle_noise_crackle", .name = "Candle Crackle",
+	{.key = "candle_noise_crackle", .name = "Wax Crackle",
 	 .min = 0.0, .max = 1.0, .def = 0.3, .stepped = false, .unit = fx::ParamUnit::Percent, .names = {},
 	 .modulatable = true, .offsetsMayLeaveRange = false,
 	 .tooltip = "Crackle: the record's age — a little dust at the bottom, a worn plate of pops and scratches that come "
 	            "round every turn at the top", .gateControl = kNoiseKindControl, .gateMask = noiseBit(NoiseKind::Crackle),
 	 .shortName = "Crackle"},
-	{.key = "candle_noise_digicrack", .name = "Candle Digicrack",
+	{.key = "candle_noise_digicrack", .name = "Wax Digicrack",
 	 .min = 0.0, .max = 1.0, .def = 0.3, .stepped = false, .unit = fx::ParamUnit::Percent, .names = {},
 	 .modulatable = true, .offsetsMayLeaveRange = false,
 	 .tooltip = "Digicrack: a digital crackle of crisp synthetic ticks and ringing pops, the record's age",
 	 .gateControl = kNoiseKindControl, .gateMask = noiseBit(NoiseKind::Digicrack), .shortName = "Digicrack"},
-	{.key = "candle_noise_hiss", .name = "Candle Hiss",
+	{.key = "candle_noise_hiss", .name = "Wax Hiss",
 	 .min = 0.0, .max = 1.0, .def = 0.5, .stepped = false, .unit = fx::ParamUnit::Percent, .names = {},
 	 .modulatable = true, .offsetsMayLeaveRange = false,
 	 .tooltip = "Hiss: the groove's surface noise; its tone, dark to bright", .gateControl = kNoiseKindControl,
 	 .gateMask = noiseBit(NoiseKind::Hiss), .shortName = "Hiss"},
-	{.key = "candle_noise_rumble", .name = "Candle Rumble",
+	{.key = "candle_noise_rumble", .name = "Wax Rumble",
 	 .min = 0.0, .max = 1.0, .def = 0.3, .stepped = false, .unit = fx::ParamUnit::Percent, .names = {},
 	 .modulatable = true, .offsetsMayLeaveRange = false,
 	 .tooltip = "Rumble: the motor and the platter, low and breathing with the turn; how much hum",
 	 .gateControl = kNoiseKindControl, .gateMask = noiseBit(NoiseKind::Rumble), .shortName = "Rumble"},
-	{.key = "candle_noise_sputter", .name = "Candle Sputter",
+	{.key = "candle_noise_sputter", .name = "Wax Sputter",
 	 .min = 0.0, .max = 1.0, .def = 0.4, .stepped = false, .unit = fx::ParamUnit::Percent, .names = {},
 	 .modulatable = true, .offsetsMayLeaveRange = false,
 	 .tooltip = "Sputter: the wick spitting, in bursts with the flicker; how wet the wick is",
 	 .gateControl = kNoiseKindControl, .gateMask = noiseBit(NoiseKind::Sputter), .shortName = "Sputter"},
-	{.key = "candle_noise_record", .name = "Candle Record",
+	{.key = "candle_noise_record", .name = "Wax Record",
 	 .min = 0.0, .max = 1.0, .def = 0.4, .stepped = false, .unit = fx::ParamUnit::Percent, .names = {},
 	 .modulatable = true, .offsetsMayLeaveRange = false,
 	 .tooltip = "Record: crackle, hiss, rumble and sputter together; the record's age",
 	 .gateControl = kNoiseKindControl, .gateMask = noiseBit(NoiseKind::Record), .shortName = "Record"},
-	{.key = "candle_noise_filter", .name = "Candle Noise Filter",
+	{.key = "candle_noise_filter", .name = "Wax Noise Filter",
 	 .min = 0.0, .max = static_cast<double>(kNoiseFilterZones - 1), .def = 0.0, .stepped = true,
 	 .unit = fx::ParamUnit::Choice, .names = kNoiseFilterNames, .modulatable = true, .offsetsMayLeaveRange = false,
 	 .tooltip = "The noise's filter: Open, Low, Band, High or Phone, each keeping its own value",
 	 .shortName = "Filter", .modeCell = true},
-	{.key = "candle_noise_filter_open", .name = "Candle Filter Open",
+	{.key = "candle_noise_filter_open", .name = "Wax Filter Open",
 	 .min = -kKindCoordMax, .max = kKindCoordMax, .def = 0.0, .stepped = false, .unit = fx::ParamUnit::Number,
 	 .names = {}, .modulatable = true, .offsetsMayLeaveRange = false,
 	 .tooltip = "Open: no filter at 0; turning, a gentle top closes from 16 kHz to 8 kHz. It keeps turning, there and back",
 	 .zones = 0, .modSpan = 1.0, .gateControl = kNoiseFilterControl, .gateMask = (1u << static_cast<unsigned>(NoiseFilterZone::Open)), .shortName = "Open"},
-	{.key = "candle_noise_filter_low", .name = "Candle Filter Low",
+	{.key = "candle_noise_filter_low", .name = "Wax Filter Low",
 	 .min = -kKindCoordMax, .max = kKindCoordMax, .def = 0.0, .stepped = false, .unit = fx::ParamUnit::Number,
 	 .names = {}, .modulatable = true, .offsetsMayLeaveRange = false,
 	 .tooltip = "Low: a lowpass, from none at 0 down to 600 Hz. It keeps turning, there and back",
 	 .zones = 0, .modSpan = 1.0, .gateControl = kNoiseFilterControl, .gateMask = (1u << static_cast<unsigned>(NoiseFilterZone::Low)), .shortName = "Low"},
-	{.key = "candle_noise_filter_band", .name = "Candle Filter Band",
+	{.key = "candle_noise_filter_band", .name = "Wax Filter Band",
 	 .min = -kKindCoordMax, .max = kKindCoordMax, .def = 0.0, .stepped = false, .unit = fx::ParamUnit::Number,
 	 .names = {}, .modulatable = true, .offsetsMayLeaveRange = false,
 	 .tooltip = "Band: a bandpass, from 200 Hz up to 6 kHz. It keeps turning, there and back",
 	 .zones = 0, .modSpan = 1.0, .gateControl = kNoiseFilterControl, .gateMask = (1u << static_cast<unsigned>(NoiseFilterZone::Band)), .shortName = "Band"},
-	{.key = "candle_noise_filter_high", .name = "Candle Filter High",
+	{.key = "candle_noise_filter_high", .name = "Wax Filter High",
 	 .min = -kKindCoordMax, .max = kKindCoordMax, .def = 0.0, .stepped = false, .unit = fx::ParamUnit::Number,
 	 .names = {}, .modulatable = true, .offsetsMayLeaveRange = false,
 	 .tooltip = "High: a highpass, from none at 0 up to 4 kHz. It keeps turning, there and back",
 	 .zones = 0, .modSpan = 1.0, .gateControl = kNoiseFilterControl, .gateMask = (1u << static_cast<unsigned>(NoiseFilterZone::High)), .shortName = "High"},
-	{.key = "candle_noise_filter_phone", .name = "Candle Filter Phone",
+	{.key = "candle_noise_filter_phone", .name = "Wax Filter Phone",
 	 .min = -kKindCoordMax, .max = kKindCoordMax, .def = 0.0, .stepped = false, .unit = fx::ParamUnit::Number,
 	 .names = {}, .modulatable = true, .offsetsMayLeaveRange = false,
 	 .tooltip = "Phone: a telephone's band, narrowing and driven harder. It keeps turning, there and back",
 	 .zones = 0, .modSpan = 1.0, .gateControl = kNoiseFilterControl, .gateMask = (1u << static_cast<unsigned>(NoiseFilterZone::Phone)), .shortName = "Phone"},
-	{.key = "candle_noise_grit", .name = "Candle Grit",
+	{.key = "candle_noise_grit", .name = "Wax Grit",
 	 .min = 0.0, .max = static_cast<double>(kGritZones - 1), .def = 0.0, .stepped = true,
 	 .unit = fx::ParamUnit::Choice, .names = kGritNames, .modulatable = true, .offsetsMayLeaveRange = false,
 	 .tooltip = "The noise's dirt: Warm, Fuzz, Crush or Decimate, each keeping its own value; every value's 0 is none",
 	 .shortName = "Grit", .modeCell = true},
-	{.key = "candle_grit_warm", .name = "Candle Grit Warm",
+	{.key = "candle_grit_warm", .name = "Wax Grit Warm",
 	 .min = -kKindCoordMax, .max = kKindCoordMax, .def = 0.0, .stepped = false, .unit = fx::ParamUnit::Number,
 	 .names = {}, .modulatable = true, .offsetsMayLeaveRange = false,
 	 .tooltip = "Warm: soft saturation, the peaks rounded off; none at 0. It keeps turning, there and back",
 	 .zones = 0, .modSpan = 1.0, .gateControl = kGritControl, .gateMask = (1u << static_cast<unsigned>(GritZone::Warm)), .shortName = "Warm"},
-	{.key = "candle_grit_fuzz", .name = "Candle Grit Fuzz",
+	{.key = "candle_grit_fuzz", .name = "Wax Grit Fuzz",
 	 .min = -kKindCoordMax, .max = kKindCoordMax, .def = 0.0, .stepped = false, .unit = fx::ParamUnit::Number,
 	 .names = {}, .modulatable = true, .offsetsMayLeaveRange = false,
 	 .tooltip = "Fuzz: a hard clip, its ceiling coming down; none at 0. It keeps turning, there and back",
 	 .zones = 0, .modSpan = 1.0, .gateControl = kGritControl, .gateMask = (1u << static_cast<unsigned>(GritZone::Fuzz)), .shortName = "Fuzz"},
-	{.key = "candle_grit_crush", .name = "Candle Grit Crush",
+	{.key = "candle_grit_crush", .name = "Wax Grit Crush",
 	 .min = -kKindCoordMax, .max = kKindCoordMax, .def = 0.0, .stepped = false, .unit = fx::ParamUnit::Number,
 	 .names = {}, .modulatable = true, .offsetsMayLeaveRange = false,
 	 .tooltip = "Crush: fewer bits, from 16 down to 3; none at 0. It keeps turning, there and back",
 	 .zones = 0, .modSpan = 1.0, .gateControl = kGritControl, .gateMask = (1u << static_cast<unsigned>(GritZone::Crush)), .shortName = "Crush"},
-	{.key = "candle_grit_decimate", .name = "Candle Grit Decimate",
+	{.key = "candle_grit_decimate", .name = "Wax Grit Decimate",
 	 .min = -kKindCoordMax, .max = kKindCoordMax, .def = 0.0, .stepped = false, .unit = fx::ParamUnit::Number,
 	 .names = {}, .modulatable = true, .offsetsMayLeaveRange = false,
 	 .tooltip = "Decimate: a lower rate, from the full rate down to about 2 kHz; none at 0. It keeps turning, there and back",
 	 .zones = 0, .modSpan = 1.0, .gateControl = kGritControl, .gateMask = (1u << static_cast<unsigned>(GritZone::Decimate)), .shortName = "Decimate"},
-	{.key = "candle_noise_density", .name = "Candle Noise Density",
+	{.key = "candle_noise_shape", .name = "Wax Noise Shape",
+	 .min = 0.0, .max = static_cast<double>(kNoiseShapes - 1), .def = 0.0, .stepped = true,
+	 .unit = fx::ParamUnit::Choice, .names = kNoiseShapeNames, .modulatable = false, .offsetsMayLeaveRange = false,
+	 .tooltip = "The noise's shape: Density (how often), Size (how big each click and pop is) or Width (how far apart "
+	            "its sides are), each keeping its own value", .shortName = "Shape", .modeCell = true},
+	{.key = "candle_noise_density", .name = "Wax Noise Density",
 	 .min = 0.0, .max = 1.0, .def = 0.5, .stepped = false, .unit = fx::ParamUnit::Percent, .names = {},
 	 .modulatable = true, .offsetsMayLeaveRange = false,
 	 .tooltip = "How often the record crackles, pops and spits: a quarter as often at the bottom, four times at the top",
+	 .gateControl = kNoiseShapeControl, .gateMask = 1u << static_cast<unsigned>(NoiseShapeKind::Density),
 	 .shortName = "Density"},
-	{.key = "candle_cut", .name = "Candle Cut",
+	{.key = "candle_noise_size", .name = "Wax Noise Size",
+	 .min = 0.0, .max = 1.0, .def = 0.5, .stepped = false, .unit = fx::ParamUnit::Percent, .names = {},
+	 .modulatable = true, .offsetsMayLeaveRange = false,
+	 .tooltip = "How big the record's clicks, pops and spits are: a third as big at the bottom, three times at the top",
+	 .gateControl = kNoiseShapeControl, .gateMask = 1u << static_cast<unsigned>(NoiseShapeKind::Size),
+	 .shortName = "Size"},
+	{.key = "candle_noise_width", .name = "Wax Noise Width",
+	 .min = 0.0, .max = 1.0, .def = 0.5, .stepped = false, .unit = fx::ParamUnit::Percent, .names = {},
+	 .modulatable = true, .offsetsMayLeaveRange = false,
+	 .tooltip = "How wide the record's noise is: at the bottom one place in the middle, at the top its two sides apart",
+	 .gateControl = kNoiseShapeControl, .gateMask = 1u << static_cast<unsigned>(NoiseShapeKind::Width),
+	 .shortName = "Width"},
+	{.key = "candle_cut", .name = "Wax Cut",
 	 .min = 0.0, .max = 1.0, .def = 0.0, .stepped = false, .unit = fx::ParamUnit::Percent, .names = {},
 	 .modulatable = true, .offsetsMayLeaveRange = false,
 	 .tooltip = "How the wax was cut to the plate: the lows thinned and the highs rolled off into a warmer band, the "
 	            "level pressed together, as a lacquer cut squeezes a mix. 0: none", .shortName = "Cut"},
-	{.key = "candle_wear", .name = "Candle Wear",
+	{.key = "candle_wear", .name = "Wax Wear",
 	 .min = 0.0, .max = 1.0, .def = 0.0, .stepped = false, .unit = fx::ParamUnit::Percent, .names = {},
 	 .modulatable = true, .offsetsMayLeaveRange = false,
 	 .tooltip = "A dubplate dulls every time it is played: each layer of wax loses its highs faster than its lows, so a "
 	            "tail darkens as it fades", .gateControl = kWickControl, .gateMask = kFreezeBit | kMeltBit,
 	 .shortName = "Wear"},
-	{.key = "candle_wow", .name = "Candle Wow",
+	{.key = "candle_wow", .name = "Wax Wow",
 	 .min = 0.0, .max = 1.0, .def = 0.0, .stepped = false, .unit = fx::ParamUnit::Percent, .names = {},
 	 .modulatable = true, .offsetsMayLeaveRange = false,
 	 .tooltip = "The pitch drifting like a warped plate — a slow wow, and as it rises a faster flutter", .shortName = "Wow"},
-	{.key = "candle_back", .name = "Candle Back",
+	{.key = "candle_back", .name = "Wax Back",
 	 .min = 0.0, .max = 1.0, .def = 0.0, .stepped = true, .unit = fx::ParamUnit::Choice, .names = kOffOnNames,
 	 .modulatable = false, .offsetsMayLeaveRange = false,
 	 .tooltip = "The release is a backspin: the tape whips backwards, slowing over Restart (a second at most), then "
 	            "drops straight back in", .gateControl = kWickControl, .gateMask = kStopBit, .shortName = "Back"},
-	{.key = "candle_hp_wet", .name = "Candle HP Wet",
+	{.key = "candle_hp_wet", .name = "Wax HP Wet",
 	 .min = fx::kWetHighpassLog2Min, .max = fx::kWetHighpassLog2Max, .def = fx::kWetHighpassLog2Min, .stepped = false,
 	 .unit = fx::ParamUnit::LogHertz, .names = {}, .modulatable = true, .offsetsMayLeaveRange = false,
 	 .tooltip = "Highpass the wax, after it and inside the mix — keeps the drips out of the low end. At the bottom, off",
 	 .shortName = "HP Wet"},
-	{.key = "candle_sub_thru", .name = "Candle Sub Thru",
+	{.key = "candle_sub_thru", .name = "Wax Sub Thru",
 	 .min = 0.0, .max = 1.0, .def = 0.0, .stepped = true, .unit = fx::ParamUnit::Choice, .names = kOffOnNames,
 	 .modulatable = false, .offsetsMayLeaveRange = false,
 	 .tooltip = "Gives back from the dry signal what HP Wet took away, so the low end stays whole at any Mix; inactive while HP "
 	            "Wet is at its bottom, where there is no filter, and at Mix 0", .shortName = "Sub Thru"},
-	{.key = "candle_mix", .name = "Candle Mix",
+	{.key = "candle_mix", .name = "Wax Mix",
 	 .min = 0.0, .max = 1.0, .def = 0.35, .stepped = false, .unit = fx::ParamUnit::Percent, .names = {},
 	 .modulatable = true, .offsetsMayLeaveRange = false,
 	 .tooltip = "Dry to wax"},
-	{.key = "candle_seed", .name = "Candle Seed",
+	{.key = "candle_seed", .name = "Wax Seed",
 	 .min = 0.0, .max = 9999.0, .def = 1.0, .stepped = true, .unit = fx::ParamUnit::Number, .names = {},
 	 .modulatable = false, .offsetsMayLeaveRange = false,
 	 .tooltip = "Which drips run fast, where around the head each one falls, which blobs break — the same seed melts the "
@@ -748,11 +790,12 @@ static_assert(std::size(kParamDescs) == static_cast<size_t>(Param::kCount));
 struct Settings {
 	bool enabled = true;
 	int wick = static_cast<int>(Wick::Melt);
-	bool feedHits = true;
+	bool feedHits = false;
 	float trig = 0.0f;
 	float catchLog2 = static_cast<float>(kCatchLog2Default);
 	float restart = static_cast<float>(kRestartLog2Default);
 	float heat = kHeatDefault;
+	float stopTime = static_cast<float>(kStopTimeLog2Default);
 	float wax = static_cast<float>(kWaxLog2Default);
 	float drip = 0.3f;
 	float smear = 0.0f;
@@ -771,7 +814,10 @@ struct Settings {
 	std::array<float, kNoiseFilterZones> noiseFilterValues {}; ///< by `NoiseFilterZone`
 	int gritKind = 0;
 	std::array<float, kGritZones> gritValues {}; ///< by `GritZone`
+	int noiseShape = 0;
 	float noiseDensity = 0.5f;
+	float noiseSize = 0.5f;
+	float noiseWidth = 0.5f;
 	float cut = 0.0f;
 	float wear = 0.0f;
 	float wow = 0.0f;
@@ -812,8 +858,8 @@ inline constexpr double kRingHighHz = 20000.0;
 inline constexpr int kShownBlobs = 4;
 inline constexpr int kShownDrops = 8;
 /// THE READINGS, published once a block: the lights, splats and blobs so far (each mod 65536); the flame's flicker
-/// (-1..1); the record's turn (0..1); each ring's level (0 at -96 dBFS .. 1 at 0) and the share of it running (not
-/// pooled, not still); each blob in flight's height (its place on the rings' scale, 0..1; -1 none) and side; each
+/// (-1..1); the record's turn (0..1); the smoke's share; each ring's level (0 at -96 dBFS .. 1 at 0), the share of it
+/// running (not pooled, not still) and how fast that falls (octaves a second); each blob in flight's height (its place on the rings' scale, 0..1; -1 none) and side; each
 /// droplet on the pool, its place on the turning pool (0..1 of a turn, so it is drawn at place + turn) and its level
 /// (0..1; -1 none); each Stop band's speed (0..1).
 enum class Reading : size_t {
@@ -822,9 +868,11 @@ enum class Reading : size_t {
 	BlobSeq,
 	Flame,    ///< the flicker now, -1..1 (0 at Flicker 0)
 	Turn,     ///< the record's turn, 0..1
+	Smoke,    ///< the smoke's share of the wax's power, 0..1
 	Rings,
 	Running = Rings + kRings,
-	Blobs = Running + kRings,
+	Fall = Running + kRings, ///< per ring, the octaves a second its running wax falls
+	Blobs = Fall + kRings,
 	Drops = Blobs + 2 * kShownBlobs,
 	StopSpeeds = Drops + 2 * kShownDrops,
 	kCount = StopSpeeds + kStopBands,

@@ -1,7 +1,7 @@
-# Candle — concept
+# Wax — concept
 
 ## Control concept
-The player is controlling **a candle made of their sound**. The wax is the sound's spectrum: every pitch in it is wax
+The device is **Wax**. The player is controlling **a candle made of their sound**. The wax is the sound's spectrum: every pitch in it is wax
 at its own height on the candle, low notes at the base and bright ones at the top. The candle is lit, and the wax
 melts and drips down. A drip clings at first, then runs, faster the further it falls. As it runs its pitch falls with
 it, and it thins as it goes until it is spent. Drips that reach the base gather in a pool and ring there until they
@@ -18,7 +18,7 @@ The candle has three wicks:
 - **Stop** is the tape-stop wick. A light brakes the sound itself, the way a tape machine runs down when it is
   switched off: speed and pitch fall together to a halt over Heat's time, hanging at first and then plunging. With
   Drip raised the sound is split into bands that each brake at their own rate, so the highs and lows stop apart, a
-  spectral tape stop. The tape starts again when the light ends (the Trig falls, or for a hit after Wax's time),
+  spectral tape stop. The tape starts again when the light ends (the Trig falls, or for a hit after Burn's time),
   spinning back up over Restart's time, or at Restart 0 cutting straight back to the live sound.
 
 Each drip falls at its own place around a head, the way Marble Run's Binaural places a marble: the ear away from it
@@ -29,7 +29,7 @@ middle.
   input), Trig (the house trigger, a rise from a route or a press on the pad), and Catch (how much of the moment a
   light takes, from one instant to a short phrase averaged into one layer; Freeze only), and Restart (how the tape comes back
   after a Stop: a spin-up of that time, or a cut at 0; Stop only).
-- **The melt** (how the wax falls): Heat (how fast drips run; a handle on the picture, the flame), Wax (how long the
+- **The melt** (how the wax falls): Heat (how fast drips run; a handle on the picture, the flame), Burn (how long the
   wax lasts before it is spent; at its top, never: in Freeze it is a true hold; in Stop, how long a hit holds the tape stopped), Drip (how differently each part of
   the candle runs: at 0 the whole spectrum falls as one, like a slowing tape; raised, every height drips at its own
   speed and the slides cross), and Smear (how much each drip blurs as it falls, from glassy to breathy).
@@ -71,7 +71,7 @@ at the base is Pool's.
 ## Main usage story
 1. Put Candle on a vocal or a pad with Wick on **Melt**, around a third Mix.
 2. Play: the sound keeps its own pitch dry, and behind it the wax runs down. Each phrase leaves a tail that droops as
-   it fades. Set how fast it droops with **Heat** and how long the tail lasts with **Wax**.
+   it fades. Set how fast it droops with **Heat** and how long the tail lasts with **Burn**.
 3. Raise **Drip** so the tail splits into crossing slides instead of falling as one, and **Halo** so those slides
    scatter around your head.
 4. Raise **Blobs** for clumps that break off and drop, and **Splat** so they burst where they land: the tail gets
@@ -81,7 +81,7 @@ at the base is Pool's.
 6. On drums, switch Wick to **Freeze** with **Hits** on: every hit leaves a frozen chord of itself that melts down
    into the next one. Raise **Catch** to freeze a longer moment, so a layer holds a phrase's colour instead of a
    click's.
-7. For a held drone, turn **Wax** to its top in Freeze: each hit (or a press on **Trig**) relights a frozen
+7. For a held drone, turn **Burn** to its top in Freeze: each hit (or a press on **Trig**) relights a frozen
    moment that never burns away, and **Heat** at 0 holds it in place.
 8. For a tape stop, switch Wick to **Stop**, turn **Hits** off and route a pattern or a press into **Trig**: while it
    is held the part runs down and stays stopped, and on release it spins back up over **Restart**. Set how long the
@@ -102,7 +102,7 @@ at the base is Pool's.
 - **A drip's fall is closed form**: after age t it has fallen (Heat x speed) x t^2 / 2 octaves, so it hangs, then
   runs. A cell's speed is Drip's seeded factor for that height, smooth along the candle, so neighbouring heights run
   together. Each layer's cells are moved down by that much every hop, splatting their energy between the two cells
-  they land between, so the energy is kept. Wax sets each layer's decay. Smoke sends a share of each layer up by the
+  they land between, so the energy is kept. Burn sets each layer's decay. Smoke sends a share of each layer up by the
   same law, at half the decay.
 - **A blob is a layer of its own.** When one breaks off (a seeded draw each hop, its chance Blobs x how thick the
   wax is there; or in Melt at a light, at the thickest wax, whatever Blobs is), the cells within Blob Size of its height move out of their layer into a free one with no cling: it

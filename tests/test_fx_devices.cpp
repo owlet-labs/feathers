@@ -2330,7 +2330,7 @@ DeviceRow honestyBaseFor(const device::Descriptor& desc) {
 		row.field[static_cast<size_t>(fx::marble::Param::Height)] = static_cast<float>(fx::marble::kHeightLog2Min);
 		row.field[static_cast<size_t>(fx::marble::Param::Slope)] = 1.0f;
 	}
-	// **CANDLE** heard whole in a second, from the hit the probe starts with: Heat at its top, so the wax reaches a pool
+	// **WAX (candle)** heard whole in a second, from the hit the probe starts with: Heat at its top, so the wax reaches a pool
 	// and a blob its landing within it; a quarter-second Wax, so a Stop's hit releases the tape in time for Restart and
 	// Back to be heard; blobs at their most often, so Blob Size and Splat have blobs to act on; the record's noise up, so
 	// every kind's value has a noise to shape.
@@ -2339,6 +2339,10 @@ DeviceRow honestyBaseFor(const device::Descriptor& desc) {
 		row.field[static_cast<size_t>(fx::candle::Param::Wax)] = -2.0f;
 		row.field[static_cast<size_t>(fx::candle::Param::Blobs)] = 1.0f;
 		row.field[static_cast<size_t>(fx::candle::Param::Noise)] = 0.5f;
+		// HITS ON, so the probe's opening hit is a light (Freeze catches it, Melt knocks a blob off, Stop brakes), and the
+		// shortest stop, so the tape is down and back within the probe.
+		row.field[static_cast<size_t>(fx::candle::Param::FeedHits)] = 1.0f;
+		row.field[static_cast<size_t>(fx::candle::Param::StopTime)] = static_cast<float>(fx::candle::kStopTimeLog2Min);
 	}
 	return row;
 }

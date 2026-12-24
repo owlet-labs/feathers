@@ -47,17 +47,17 @@
 //   │  the candle, large — the flame ◆ (Heat) and the pool ◆ (Pool)             │
 //   └──────────────────────────────────────────────────────────────────────────┘
 //   WICK                                                     HEAD
-//   [Freeze|Melt|Stop]  (◉)  [Hits]  [Catch|Restart]  [Back]  (◯)Halo        Catch in Freeze, Restart and Back in Stop
+//   [Freeze|Melt|Stop] (◉) [Hits] [Catch|Restart] [Stop Time] [Back]  (◯)Halo   Catch: Freeze; Restart, Stop Time, Back: Stop
 //   MELT                             BLOBS                          POOL & SMOKE
-//   (◯)Heat [Wax] (◯)Drip (◯)Smear    (◯)Blobs (◯)Blob Size (◯)Splat   [Pool] (◯)Smoke    Smear, Blob Size, Pool, Smoke:
+//   (◯)Heat [Burn] (◯)Drip (◯)Smear   (◯)Blobs (◯)Blob Size (◯)Splat   [Pool] (◯)Smoke    Heat, Smear, Blob Size, Pool, Smoke:
 //   FLAME & RECORD                                 NOISE TONE          DUBPLATE           Freeze and Melt
-//   (◯)Flicker (◯)Noise [Play] [Kind ▾] (◯)Density  [Filter ▾] [Grit ▾]  (◯)Cut (◯)Wear (◯)Wow   (Wear: Freeze, Melt)
+//   (◯)Flicker (◯)Noise [Play] [Kind ▾] [Shape ▾]   [Filter ▾] [Grit ▾]  (◯)Cut (◯)Wear (◯)Wow   (Wear: Freeze, Melt)
 //   ──────────────────────────────────────────────────────────────────────────
 //   [Seed]                                        (◯)HP Wet [Sub Thru]   (◯)Mix
 //
 // Every control the card offers is here (Heat and Pool as the same handles, and as a knob and a box), and the rest
-// besides. A control whose gate is closed is hidden, not greyed (the honesty rule). Noise Kind, the noise's Filter and
-// its Grit are each a kind with a value per kind (Marble Run's Clack Material; the UI guide's rule), so each a
+// besides. A control whose gate is closed is hidden, not greyed (the honesty rule). Noise Kind, the noise's Shape, its
+// Filter and its Grit are each a kind with a value per kind (Marble Run's Clack Material; the UI guide's rule), so each a
 // `ModeValueCell`. The window is clamped, not scrolled.
 
 namespace feathers::ui {
@@ -123,6 +123,7 @@ private:
 	std::unique_ptr<SwitchChip> hits_;
 	std::unique_ptr<ValueBox> catch_;
 	std::unique_ptr<ValueBox> restart_;
+	std::unique_ptr<ValueBox> stopTime_;
 	std::unique_ptr<SwitchChip> back_;
 	std::unique_ptr<Knob> halo_;
 	std::unique_ptr<Knob> heat_;
@@ -138,7 +139,7 @@ private:
 	std::unique_ptr<Knob> noise_;
 	std::unique_ptr<SwitchChip> play_;
 	std::unique_ptr<ModeValueCell> noiseKind_;   ///< the kind, and each kind's own value as a follower box
-	std::unique_ptr<Knob> density_;
+	std::unique_ptr<ModeValueCell> shape_;       ///< the noise's shape (Density, Size, Width), each its own value
 	std::unique_ptr<ModeValueCell> noiseFilter_; ///< the noise's filter, each kind its own value
 	std::unique_ptr<ModeValueCell> grit_;        ///< the noise's grit, each kind its own value
 	std::unique_ptr<Knob> cut_;

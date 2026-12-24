@@ -174,8 +174,9 @@ TEST_CASE("Candle's laws, restated: the drip, the wax, Melt's level, the head's 
 	CHECK(candle::shadowHzOf(0.0) == candle::kShadowTopHz);
 	CHECK(candle::shadowHzOf(-1.0) == doctest::Approx(candle::kShadowTopHz / 8.0));
 	// THE TAPE: Heat 0 the longest stop, 1 the shortest; the lag is the speed's shortfall summed.
-	CHECK(candle::stopSecondsOf(0.0f) == doctest::Approx(4.0));
-	CHECK(candle::stopSecondsOf(1.0f) == doctest::Approx(0.08));
+	CHECK(candle::stopSecondsOf(static_cast<float>(candle::kStopTimeLog2Max)) == doctest::Approx(4.0));
+	CHECK(candle::stopSecondsOf(static_cast<float>(candle::kStopTimeLog2Min)) == doctest::Approx(0.08));
+	CHECK(candle::stopSecondsOf(0.0f) == 1.0);
 	const double T = 0.9;
 	double lag = 0.0;
 	const int steps = 90000;
@@ -299,9 +300,9 @@ TEST_CASE("Stop: the tape brakes by 1 - (t/T)^2 to silence, stays stopped while 
 	Engine e;
 	e.prepare(kSampleRate);
 	candle::Settings s = allWet(candle::Wick::Stop);
-	s.heat = 0.5f;
+	s.stopTime = -0.5f; // 0.71 s
 	s.restart = -1.3219280948873622f; // 0.4 s
-	const double T = candle::stopSecondsOf(s.heat);
+	const double T = candle::stopSecondsOf(s.stopTime);
 	const size_t frames = static_cast<size_t>(4.0 * kSampleRate);
 	const std::vector<float> in = sine(frames, 500.0, 0.5f);
 	const size_t lightAt = static_cast<size_t>(0.5 * kSampleRate);
@@ -316,6 +317,8 @@ TEST_CASE("Stop: the tape brakes by 1 - (t/T)^2 to silence, stays stopped while 
 		e.processStereo(l.data() + i, rr.data() + i, block);
 		const size_t end = i + block;
 		if (e.stopPhaseForTest(0) == Engine::StopPhase::Brake) {
+			// A BRAKE BEFORE THE LIGHT is wrong, and the restatement below would count from the future: say so and stop.
+			REQUIRE(end > lightAt);
 			// THE BRAKE's CLOCK started on the light's block's first sample.
 			const double t = static_cast<double>(end - lightAt) / kSampleRate;
 			CHECK(e.stopSpeedForTest(0) == doctest::Approx(candle::brakeSpeed(t, T)).scale(0.0).epsilon(1.0e-6));
@@ -734,10 +737,10 @@ TEST_CASE("Back: the release whips the tape backwards at backSpeed(t, R), then d
 	Engine e;
 	e.prepare(kSampleRate);
 	candle::Settings s = allWet(candle::Wick::Stop);
-	s.heat = 0.8f;
+	s.stopTime = -2.0f; // 0.25 s
 	s.back = true;
 	s.restart = -1.0f; // 0.5 s
-	const double T = candle::stopSecondsOf(s.heat);
+	const double T = candle::stopSecondsOf(s.stopTime);
 	const double R = std::clamp(0.5, candle::kBackMinSeconds, candle::kBackMaxSeconds);
 	const size_t frames = static_cast<size_t>(3.0 * kSampleRate);
 	const std::vector<float> in = sine(frames, 500.0, 0.5f);
@@ -853,4 +856,130 @@ TEST_CASE("Digicrack is the synthetic ticks and Crackle the dust and pops; Densi
 	const auto dense = run(candle::NoiseKind::Crackle, 1.0f);
 	CHECK(static_cast<double>(dense->popsForTest()) / static_cast<double>(crackle->popsForTest())
 	      == doctest::Approx(4.0).scale(0.0).epsilon(0.25));
+}
+
+TEST_CASE("the picture's readings: a falling ring's Fall is the drip law's speed, accel x (age + dt / 2) octaves a second, and all of it running") {
+	candle::Settings s = allWet(candle::Wick::Freeze);
+	s.heat = 0.5f;
+	s.wax = static_cast<float>(candle::kWaxLog2Max);
+	Engine e;
+	e.prepare(kSampleRate);
+	std::vector<float> got(static_cast<size_t>(candle::Reading::kCount), 0.0f);
+	feathers::device::ReadingsSink sink {};
+	sink.context = &got;
+	sink.publish = [](void* c, const float* v, size_t n) {
+		auto* out = static_cast<std::vector<float>*>(c);
+		std::copy(v, v + std::min(n, out->size()), out->begin());
+	};
+	e.setReadingsSink(sink);
+	const int hop = e.hopForTest();
+	const size_t frames = static_cast<size_t>(1.0 * kSampleRate);
+	const std::vector<float> in = sine(frames, 4000.0, 0.5f);
+	std::vector<float> l = in;
+	std::vector<float> r = in;
+	const size_t lightAt = static_cast<size_t>(0.25 * kSampleRate);
+	int layer = -1;
+	int checked = 0;
+	const double a = candle::accelOf(s.heat);
+	const double dt = static_cast<double>(hop) / kSampleRate;
+	for (size_t i = 0; i < frames; i += static_cast<size_t>(hop)) {
+		s.trig = i >= lightAt && i < lightAt + 2048 ? 1.0f : 0.0f;
+		e.setTarget(s);
+		e.processStereo(l.data() + i, r.data() + i, hop); // a block a hop: one frame, one publish
+		if (layer < 0) {
+			for (int k = 0; k < candle::kLayers; ++k) {
+				if (e.kindForTest(k) == Engine::Kind::Wax) {
+					layer = k;
+				}
+			}
+			continue;
+		}
+		// THE RING its wax is in now (the loudest ring), and the age it fell from this frame.
+		size_t ring = 0;
+		for (size_t q = 1; q < static_cast<size_t>(candle::kRings); ++q) {
+			if (got[static_cast<size_t>(candle::Reading::Rings) + q] > got[static_cast<size_t>(candle::Reading::Rings) + ring]) {
+				ring = q;
+			}
+		}
+		const double before = e.ageForTest(layer) - dt;
+		if (before < 0.05) {
+			continue;
+		}
+		// THE OCTAVES THIS HOP over the hop: 0.5 a ((t + dt)^2 - t^2) / dt = a (t + dt / 2).
+		const double fall = got[static_cast<size_t>(candle::Reading::Fall) + ring];
+		CHECK(fall == doctest::Approx(a * (before + 0.5 * dt)).scale(0.0).epsilon(1.0e-3));
+		CHECK(got[static_cast<size_t>(candle::Reading::Running) + ring] == doctest::Approx(1.0).scale(0.0).epsilon(1.0e-6));
+		++checked;
+	}
+	CHECK(checked > 20);
+}
+
+
+TEST_CASE("Stop at the defaults: the sound's own hits do not stop the tape — only a light the player gives does (Hits is off)") {
+	// THE BUG THIS PINS (2026-12-24): with Hits on by default, a sound's first onset braked the tape and held it for Burn,
+	// so a Trig press later found it already stopped and its release spun it up — "the slowdown only on release".
+	Engine e;
+	e.prepare(kSampleRate);
+	candle::Settings s {};
+	CHECK_FALSE(s.feedHits);
+	s.wick = static_cast<int>(candle::Wick::Stop);
+	s.mix = 1.0f;
+	const size_t frames = static_cast<size_t>(2.0 * kSampleRate);
+	std::vector<float> in = sine(frames, 300.0, 0.5f);
+	for (size_t i = 0; i < frames / 2; ++i) {
+		in[i] *= 0.02f; // quiet, then loud at 1 s: an onset
+	}
+	const Run r = render(e, s, in);
+	CHECK(e.hitsForTest() >= 1);
+	CHECK(e.lightsForTest() == 0);
+	CHECK(r.left == in);
+	// AND A PRESS STARTS THE BRAKE AT ONCE, on the light's block: the speed falls from that block on.
+	Engine g;
+	g.prepare(kSampleRate);
+	const size_t pressAt = static_cast<size_t>(1.2 * kSampleRate);
+	std::vector<float> l = in;
+	std::vector<float> rr = in;
+	for (size_t i = 0; i < frames; i += 256) {
+		s.trig = i >= pressAt ? 1.0f : 0.0f;
+		g.setTarget(s);
+		g.processStereo(l.data() + i, rr.data() + i, 256);
+		if (i == pressAt) {
+			CHECK(g.stopPhaseForTest(0) == Engine::StopPhase::Brake);
+			CHECK(g.stopSpeedForTest(0) < 1.0);
+		}
+	}
+}
+
+TEST_CASE("the noise's shape: Size scales every click, pop and dust tick by sizeOf; Width 0 is one place, both sides the same") {
+	const size_t frames = static_cast<size_t>(2.0 * kSampleRate);
+	const std::vector<float> quiet(frames, 0.0f);
+	const auto run = [&](float size, float width) {
+		candle::Settings s = allWet(candle::Wick::Melt);
+		s.noise = 0.5f;
+		s.noiseKind = static_cast<int>(candle::NoiseKind::Crackle);
+		s.play = true;
+		s.noiseSize = size;
+		s.noiseWidth = width;
+		Engine e;
+		e.prepare(kSampleRate);
+		return render(e, s, quiet);
+	};
+	const Run base = run(0.5f, 0.5f);
+	const Run big = run(1.0f, 0.5f);
+	// THE CRACKLE IS LINEAR IN ITS SOURCES (dust and pops through filters), so the whole is sizeOf(1) times, sample for sample.
+	CHECK(candle::sizeOf(0.5f) == 1.0);
+	CHECK(candle::sizeOf(1.0f) == doctest::Approx(3.0));
+	CHECK(rms(big.left, 0, frames) / rms(base.left, 0, frames) == doctest::Approx(3.0).scale(0.0).epsilon(1.0e-3));
+	const Run mono = run(0.5f, 0.0f);
+	CHECK(mono.left == mono.right);
+	CHECK(base.left != base.right);
+	// WIDTH 1: the sides twice as far apart — the difference of the sides doubled, their sum the same.
+	const Run wide = run(0.5f, 1.0f);
+	double sideBase = 0.0;
+	double sideWide = 0.0;
+	for (size_t i = 0; i < frames; ++i) {
+		sideBase += std::fabs(static_cast<double>(base.left[i]) - base.right[i]);
+		sideWide += std::fabs(static_cast<double>(wide.left[i]) - wide.right[i]);
+	}
+	CHECK(sideWide / sideBase == doctest::Approx(2.0).scale(0.0).epsilon(1.0e-3));
 }

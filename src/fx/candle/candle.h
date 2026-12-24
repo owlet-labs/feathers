@@ -234,6 +234,11 @@ private:
 	float dripLatched_ = -1.0f;
 	std::array<double, kRings> ringPower_ {};
 	std::array<double, kRings> ringRunning_ {};
+	std::array<double, kRings> ringFall_ {};    ///< octaves a second the ring's running wax falls (smoke counts against)
+	std::array<double, kRings> ringTotal_ {};
+	std::array<double, kRings> ringMoving_ {};
+	std::array<double, kRings> ringOctaves_ {};
+	std::vector<uint8_t> binRing_;              ///< each bin's ring
 
 	// THE STOP WICK.
 	std::array<Band, kStopBands> bands_ {};

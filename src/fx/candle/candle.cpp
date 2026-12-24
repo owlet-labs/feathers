@@ -139,6 +139,12 @@ void Candle::prepare(double sampleRate) {
 	}
 	lastPower_.assign(bins, 0.0f);
 	wearGain_.assign(bins, 1.0f);
+	binRing_.assign(bins, 0);
+	for (int k = 0; k < bins_; ++k) {
+		const double hz = std::max(k * binHz_, kRingLowHz);
+		const double at = std::log2(hz / kRingLowHz) / std::log2(kRingHighHz / kRingLowHz) * kRings;
+		binRing_[static_cast<size_t>(k)] = static_cast<uint8_t>(std::clamp(static_cast<int>(at), 0, kRings - 1));
+	}
 	speedLevel_.assign(bins, static_cast<uint8_t>(kSpeedLevels / 2));
 	// THE FAR EAR's SHADOW at every |side| step and bin.
 	shadow_.assign(static_cast<size_t>(kShadowSteps) * bins, 1.0f);
@@ -594,6 +600,7 @@ void Candle::moveLayer(int index, double accel, double dt) noexcept {
 				}
 				const double m = e[i] * fade * (wearOn ? wearGain_[static_cast<size_t>(k)] : 1.0f);
 				e[i] = m < kLayerFloor * 1.0e-3 ? 0.0f : static_cast<float>(m);
+				ringTotal_[static_cast<size_t>(binRing_[static_cast<size_t>(k)])] += m * m;
 				power += m * m;
 				peak = std::max(peak, m);
 			}
@@ -642,6 +649,15 @@ void Candle::moveLayer(int index, double accel, double dt) noexcept {
 			put(j0, 1.0 - w1);
 			put(j0 + 1, w1);
 			running += moved ? p : 0.0;
+			// THE PICTURE's RINGS: how much of each ring's wax is running, and how fast (octaves this hop).
+			{
+				const auto ring = static_cast<size_t>(binRing_[static_cast<size_t>(k)]);
+				ringTotal_[ring] += p;
+				if (moved) {
+					ringMoving_[ring] += p;
+					ringOctaves_[ring] += p * octs * (up ? -1.0 : 1.0);
+				}
+			}
 		}
 		for (int k = 0; k < bins_; ++k) {
 			const size_t i = at(index, k);
@@ -906,6 +922,9 @@ void Candle::frame(bool lit) noexcept {
 			breakBlob(false);
 		}
 	}
+	ringTotal_ = {};
+	ringMoving_ = {};
+	ringOctaves_ = {};
 	// EVERY LAYER MOVES AND FADES; a blob that has reached the pool (or the base) splats.
 	// FLICKER: the flame flaring runs the wax up to half again as fast.
 	const double flare = std::max(0.0, 0.5 * (flame_ + std::clamp(static_cast<double>(target_.flicker), 0.0, 1.0)));
@@ -946,6 +965,7 @@ void Candle::synthesise() noexcept {
 	if (!any) {
 		ringPower_ = {};
 		ringRunning_ = {};
+		ringFall_ = {};
 		std::fill(lastPower_.begin(), lastPower_.end(), 0.0f);
 		return;
 	}
@@ -1085,16 +1105,13 @@ void Candle::synthesise() noexcept {
 		const auto ring = static_cast<size_t>(std::clamp(static_cast<int>(ringAt), 0, kRings - 1));
 		ringPower_[ring] += pm + pn;
 	}
-	// THE RUNNING SHARE per ring, coarsely: the layers' moved power against their whole, spread over the rings.
-	double power = 0.0;
-	double running = 0.0;
-	for (const Layer& l : layers_) {
-		if (l.kind != Kind::Free && l.kind != Kind::Gather) {
-			power += l.power;
-			running += l.running;
-		}
+	// THE RUNNING SHARE AND THE FALL per ring, from this hop's moves: the moved power against the ring's whole, and the
+	// moved wax's mean octaves a second (downward positive; smoke rising counts against).
+	const double dtHop = static_cast<double>(hop_) / sampleRate_;
+	for (size_t r = 0; r < static_cast<size_t>(kRings); ++r) {
+		ringRunning_[r] = ringTotal_[r] > 0.0 ? ringMoving_[r] / ringTotal_[r] : 0.0;
+		ringFall_[r] = ringMoving_[r] > 0.0 ? ringOctaves_[r] / ringMoving_[r] / dtHop : 0.0;
 	}
-	ringRunning_.fill(power > 0.0 ? running / power : 0.0);
 	const double out = 1.0 / (n_ * kOlaGain);
 	const auto emit = [&](float* spec, std::vector<float>& ola) {
 		pffft_transform_ordered(setup_, spec, frame_, work_, PFFFT_BACKWARD);
@@ -1128,7 +1145,7 @@ void Candle::stopLight(bool fromHit) noexcept {
 	const double drip = std::clamp(static_cast<double>(target_.drip), 0.0, 1.0);
 	const double blobs = std::clamp(static_cast<double>(target_.blobs), 0.0, 1.0);
 	const double halo = std::clamp(static_cast<double>(target_.halo), 0.0, 1.0);
-	const double base = stopSecondsOf(target_.heat);
+	const double base = stopSecondsOf(target_.stopTime);
 	if (stopHeld_ && fromHit && stopHold_ < 0) {
 		// AT WAX's TOP A HIT HOLDS THE TAPE UNTIL THE NEXT: this one releases it.
 		stopRelease();
@@ -1627,6 +1644,7 @@ void Candle::flickerTick() noexcept {
 }
 
 void Candle::startClick(double size, double hz, double seconds, double place, double phase) noexcept {
+	size *= sizeOf(target_.noiseSize); // SIZE: every click as big as Noise Size says
 	Click& c = clickVoices_[static_cast<size_t>(nextClick_)];
 	nextClick_ = (nextClick_ + 1) % kClickVoices;
 	const double r = std::exp(-1.0 / std::max(1.0, seconds * sampleRate_));
@@ -1647,7 +1665,7 @@ void Candle::startPop(double size, double place) noexcept {
 	const double seconds = kPopMinSeconds + (kPopMaxSeconds - kPopMinSeconds) * noiseUnit();
 	popLeft_ = std::max<int64_t>(1, static_cast<int64_t>(seconds * sampleRate_));
 	popFall_ = std::pow(10.0, -3.0 / static_cast<double>(popLeft_));
-	popEnv_ = size;
+	popEnv_ = size * sizeOf(target_.noiseSize); // SIZE: every pop as big as Noise Size says
 	const double p = std::clamp(place, -1.0, 1.0);
 	popL_ = std::sqrt(1.0 - p);
 	popR_ = std::sqrt(1.0 + p);
@@ -1716,7 +1734,7 @@ void Candle::noiseSample(double speed, double& outL, double& outR) noexcept {
 			double dr = 0.0;
 			const double dust = dustRateOf(age) * (0.4 + 1.2 * cluster_) * density * speed;
 			if (noiseUnit() < dust / sampleRate_) {
-				const double a = kDustLevel * (0.3 + 0.7 * noiseUnit()) * (noiseUnit() < 0.5 ? -1.0 : 1.0);
+				const double a = kDustLevel * sizeOf(target_.noiseSize) * (0.3 + 0.7 * noiseUnit()) * (noiseUnit() < 0.5 ? -1.0 : 1.0);
 				const double where = noiseUnit();
 				dl = where < 0.95 ? a : 0.0;
 				dr = where > 0.05 ? a * (0.75 + 0.25 * noiseUnit()) : 0.0;
@@ -1892,6 +1910,13 @@ void Candle::noiseSample(double speed, double& outL, double& outR) noexcept {
 		outL = run(0, outL);
 		outR = run(1, outR);
 	}
+	// WIDTH: the sides' difference scaled — 0 one place in the middle, a half as made, 1 twice as far apart.
+	{
+		const double mid = 0.5 * (outL + outR);
+		const double side = 0.5 * (outL - outR) * widthOf(target_.noiseWidth);
+		outL = mid + side;
+		outR = mid - side;
+	}
 	outL *= kNoiseGain;
 	outR *= kNoiseGain;
 	noiseL_ = outL;
@@ -1937,6 +1962,7 @@ void Candle::publish() noexcept {
 		const double db = p > 0.0 ? 10.0 * std::log10(p) : -200.0;
 		v[static_cast<size_t>(Reading::Rings) + r] = static_cast<float>(std::clamp(1.0 + db / 96.0, 0.0, 1.0));
 		v[static_cast<size_t>(Reading::Running) + r] = static_cast<float>(ringRunning_[r]);
+		v[static_cast<size_t>(Reading::Fall) + r] = static_cast<float>(ringFall_[r]);
 	}
 	int shown = 0;
 	for (int i = 0; i < kLayers && shown < kShownBlobs; ++i) {
@@ -1962,6 +1988,24 @@ void Candle::publish() noexcept {
 		v[static_cast<size_t>(Reading::Blobs) + 2 * static_cast<size_t>(s)] = -1.0f;
 	}
 	v[static_cast<size_t>(Reading::Turn)] = static_cast<float>(turn_);
+	{
+		// THE SMOKE: its power against all the wax's, 0..1.
+		double smoke = 0.0;
+		double all = 0.0;
+		for (int i = 0; i < kLayers; ++i) {
+			const Layer& l = layers_[static_cast<size_t>(i)];
+			if (l.kind == Kind::Free || l.kind == Kind::Gather) {
+				continue;
+			}
+			all += l.power;
+			if (l.smoke) {
+				for (int k = 1; k < bins_ - 1; k += 4) {
+					smoke += 4.0 * static_cast<double>(se_[at(i, k)]) * se_[at(i, k)];
+				}
+			}
+		}
+		v[static_cast<size_t>(Reading::Smoke)] = static_cast<float>(all + smoke > 0.0 ? smoke / (all + smoke) : 0.0);
+	}
 	int drops = 0;
 	for (int i = 0; i < kLayers && drops < kShownDrops; ++i) {
 		const Layer& l = layers_[static_cast<size_t>(i)];

@@ -50,7 +50,8 @@ CandleCard::CandleCard(backplane::DeviceHost& host, WidgetRegistry& registry, De
     : host_(host), device_(id), notifier_(notifier) {
 	controls_.resize(static_cast<size_t>(cdl::Param::kCount));
 	wick_ = std::make_unique<SegmentedControl>(control(cdl::Param::Wick), registry, cdl::kWickNames, notifier_);
-	wax_ = candleBox(control(cdl::Param::Wax), "Wax");
+	wax_ = candleBox(control(cdl::Param::Wax), "Burn");
+	stopTime_ = candleBox(control(cdl::Param::StopTime), "Stop");
 	view_ = std::make_unique<CandleView>(host_, device_, control(cdl::Param::Heat), control(cdl::Param::Pool));
 	const auto knob = [&](cdl::Param p, const char* caption) {
 		auto k = std::make_unique<Knob>(control(p), caption, notifier_);
@@ -67,7 +68,7 @@ CandleCard::CandleCard(backplane::DeviceHost& host, WidgetRegistry& registry, De
 	catch_ = candleBox(control(cdl::Param::Catch), "Catch");
 	splat_ = candleBox(control(cdl::Param::Splat), "Splat");
 	restart_ = candleBox(control(cdl::Param::Restart), "Restart");
-	for (visage::Frame* f : std::initializer_list<visage::Frame*> { wick_.get(), wax_.get(), view_.get(), drip_.get(),
+	for (visage::Frame* f : std::initializer_list<visage::Frame*> { wick_.get(), wax_.get(), stopTime_.get(), view_.get(), drip_.get(),
 	                                                                blobs_.get(), halo_.get(), mix_.get(), trig_.get(),
 	                                                                hits_.get(), catch_.get(), splat_.get(), restart_.get() }) {
 		addChild(f);
@@ -81,7 +82,7 @@ CandleCard::CandleCard(backplane::DeviceHost& host, WidgetRegistry& registry, De
 		}
 		else if (const auto nowOn = enablePressAt(e.position)) {
 			if (notifier_ != nullptr) {
-				notifier_->say(*nowOn ? "Candle on" : "Candle off");
+				notifier_->say(*nowOn ? "Wax on" : "Wax off");
 			}
 		}
 	};
@@ -143,7 +144,12 @@ void CandleCard::layOut() {
 	float y = kSlotHeadHeight + 4.0f;
 	wick_->setBounds(left, y + 0.5f * (ValueBox::kHeight - kSegmentHeight), std::max(0.0f, width - kWaxWidth - kRowGap),
 	                 kSegmentHeight);
+	// THE TOP ROW's BOX BY WICK: Burn in Freeze and Melt, Stop Time (gated Stop) in Stop, in the same place.
+	const bool stop = laidOutWick_ == static_cast<int>(cdl::Wick::Stop);
 	wax_->setBounds(left + width - kWaxWidth, y, kWaxWidth, ValueBox::kHeight);
+	stopTime_->setBounds(left + width - kWaxWidth, y, kWaxWidth, ValueBox::kHeight);
+	wax_->setVisible(open && !stop);
+	stopTime_->setVisible(open && stop);
 	y += ValueBox::kHeight + kRowGap;
 
 	// THE ROWS UNDER THE HERO, from the bottom up: what lights the candle and the wick's own control, then the knobs. The
@@ -172,7 +178,7 @@ void CandleCard::layOut() {
 		boxes[i]->setBounds(left + width - kModeWidth, lightsY, kModeWidth, ValueBox::kHeight);
 		boxes[i]->setVisible(open && w == wicks[i]);
 	}
-	for (visage::Frame* f : std::initializer_list<visage::Frame*> { wick_.get(), wax_.get(), view_.get(), trig_.get(), hits_.get() }) {
+	for (visage::Frame* f : std::initializer_list<visage::Frame*> { wick_.get(), view_.get(), trig_.get(), hits_.get() }) {
 		f->setVisible(open);
 	}
 }
@@ -207,6 +213,7 @@ visage::Frame* CandleCard::widgetForTest(cdl::Param p) const {
 	switch (p) {
 	case cdl::Param::Wick: return wick_.get();
 	case cdl::Param::Wax: return wax_.get();
+	case cdl::Param::StopTime: return stopTime_.get();
 	case cdl::Param::Heat:
 	case cdl::Param::Pool: return view_.get();
 	case cdl::Param::Drip: return drip_.get();

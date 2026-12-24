@@ -38,7 +38,8 @@
 
 // CANDLE'S CARD — the candle is the hero (`CONCEPT.md`; layout A, picked 2026-12-24 after `docs/design/device-ui.md`).
 //
-//   [Freeze|Melt|Stop]   [ Wax ]        the wick, and how long the wax lasts (at its top, Hold)
+//   [Freeze|Melt|Stop]   [ Burn ]       the wick, and how long the wax lasts (at its top, Hold); in Stop, Stop Time
+//                                       (how long the tape takes to stop) in the same slot
 //   ┌────────────────────────────┐
 //   │       ◆ (flame: Heat)       │      THE HERO (`CandleView`): the candle as a wireframe cylinder drawn from the
 //   │ 10k ┤ (‿‿‿)                 │      engine, a ring per band coloured rose to gold, the drips, the blobs, the pool
@@ -52,8 +53,8 @@
 //
 // Every other control is the window's (`CandleExpanded`), which offers every control here and those.
 //
-// WHAT REACHES WHAT, because the reachability guard takes this card's word: Wick — a segmented control; Wax, Catch,
-// Splat and Restart — value boxes; Hits — a switch chip; Trig — the pad; Heat and Pool — gestures on the picture; the
+// WHAT REACHES WHAT, because the reachability guard takes this card's word: Wick — a segmented control; Burn (Wax),
+// Stop Time, Catch, Splat and Restart — value boxes; Hits — a switch chip; Trig — the pad; Heat and Pool — gestures on the picture (Freeze and Melt); the
 // rest knobs; Enabled — the square in the head, drawn by `FxCard` and answered here.
 
 namespace feathers::ui {
@@ -108,7 +109,8 @@ private:
 
 	mutable std::vector<std::unique_ptr<DeviceControl>> controls_;
 	std::unique_ptr<SegmentedControl> wick_;
-	std::unique_ptr<ValueBox> wax_;
+	std::unique_ptr<ValueBox> wax_;      ///< Burn, Freeze's and Melt's top-row box
+	std::unique_ptr<ValueBox> stopTime_; ///< Stop's, in the same slot
 	std::unique_ptr<CandleView> view_;
 	std::unique_ptr<Knob> drip_;
 	std::unique_ptr<Knob> blobs_;

@@ -9157,11 +9157,16 @@ TEST_CASE("Candle's card: inside itself, nothing overlapping, the wick's own box
 				CHECK(dynamic_cast<ui::Knob*>(card->widgetForTest(p)) != nullptr);
 				CHECK(card->widgetForTest(p)->isVisible());
 			}
-			for (const cdl::Param p : { cdl::Param::Wick, cdl::Param::Wax, cdl::Param::Trig, cdl::Param::FeedHits }) {
+			for (const cdl::Param p : { cdl::Param::Wick, cdl::Param::Trig, cdl::Param::FeedHits }) {
 				CAPTURE(static_cast<int>(p));
 				CHECK(card->widgetForTest(p)->isVisible());
 			}
 			CHECK(dynamic_cast<ui::TrigPad*>(card->widgetForTest(cdl::Param::Trig)) != nullptr);
+			// THE TOP ROW's BOX: Burn in Freeze and Melt, Stop Time in Stop (its gate), in the same place.
+			const bool stop = wick == static_cast<int>(cdl::Wick::Stop);
+			CHECK(card->widgetForTest(cdl::Param::Wax)->isVisible() == !stop);
+			CHECK(card->widgetForTest(cdl::Param::StopTime)->isVisible() == stop);
+			CHECK(card->widgetForTest(cdl::Param::StopTime)->isVisible() == candleLive(f.bridge, id, cdl::Param::StopTime));
 			// THE WICK's OWN BOX: Catch in Freeze, Splat in Melt, Restart in Stop — one at a time, in the same place.
 			CHECK(card->widgetForTest(cdl::Param::Catch)->isVisible() == (wick == static_cast<int>(cdl::Wick::Freeze)));
 			CHECK(card->widgetForTest(cdl::Param::Splat)->isVisible() == (wick == static_cast<int>(cdl::Wick::Melt)));
@@ -9169,8 +9174,9 @@ TEST_CASE("Candle's card: inside itself, nothing overlapping, the wick's own box
 			// CATCH AND RESTART ARE SHOWN ONLY WHERE THEIR GATES ARE OPEN (the honesty rule).
 			CHECK_FALSE((card->widgetForTest(cdl::Param::Catch)->isVisible() && !candleLive(f.bridge, id, cdl::Param::Catch)));
 			CHECK_FALSE((card->widgetForTest(cdl::Param::Restart)->isVisible() && !candleLive(f.bridge, id, cdl::Param::Restart)));
-			// THE POOL's HANDLE only while Pool's gate is open: not in Stop.
-			CHECK(view->handleShown(ui::CandleView::Heat));
+			// THE HANDLES only while their gates are open: Heat's and Pool's are Freeze and Melt, so neither in Stop.
+			CHECK(view->handleShown(ui::CandleView::Heat) == candleLive(f.bridge, id, cdl::Param::Heat));
+			CHECK(view->handleShown(ui::CandleView::Heat) == (wick != static_cast<int>(cdl::Wick::Stop)));
 			CHECK(view->handleShown(ui::CandleView::Pool) == (wick != static_cast<int>(cdl::Wick::Stop)));
 			CHECK(view->stopping() == (wick == static_cast<int>(cdl::Wick::Stop)));
 			CHECK(card->widgetForTest(cdl::Param::Noise) == nullptr); // the window's
@@ -9186,7 +9192,7 @@ TEST_CASE("Candle's card: inside itself, nothing overlapping, the wick's own box
 		f.editor.resized();
 		ui::CandleCard* card = candleCardOf(f, id);
 		REQUIRE(card != nullptr);
-		for (const cdl::Param p : { cdl::Param::Wax, cdl::Param::Catch, cdl::Param::Splat, cdl::Param::Restart }) {
+		for (const cdl::Param p : { cdl::Param::Wax, cdl::Param::StopTime, cdl::Param::Catch, cdl::Param::Splat, cdl::Param::Restart }) {
 			CAPTURE(static_cast<int>(p));
 			auto* box = dynamic_cast<ui::ValueBox*>(card->widgetForTest(p));
 			REQUIRE(box != nullptr);
@@ -9234,6 +9240,7 @@ TEST_CASE("Candle's window: every control, inside it, nothing overlapping, each 
 			// EVERY KIND OF EACH KIND CELL, walked together: the noise's kind, its filter and its grit.
 			const int filter = kind % static_cast<int>(cdl::kNoiseFilterZones);
 			const int grit = kind % static_cast<int>(cdl::kGritZones);
+			const int shape = kind % static_cast<int>(cdl::kNoiseShapes);
 			CAPTURE(wick);
 			CAPTURE(kind);
 			Fixture f;
@@ -9243,6 +9250,7 @@ TEST_CASE("Candle's window: every control, inside it, nothing overlapping, each 
 			f.bridge.setField(id, static_cast<size_t>(cdl::Param::NoiseKind), static_cast<float>(kind));
 			f.bridge.setField(id, static_cast<size_t>(cdl::Param::NoiseFilterKind), static_cast<float>(filter));
 			f.bridge.setField(id, static_cast<size_t>(cdl::Param::GritKind), static_cast<float>(grit));
+			f.bridge.setField(id, static_cast<size_t>(cdl::Param::NoiseShape), static_cast<float>(shape));
 			f.bridge.drain();
 			ui::WidgetRegistry registry;
 			ui::CandleExpanded window(f.bridge, registry, id);
@@ -9276,6 +9284,7 @@ TEST_CASE("Candle's window: every control, inside it, nothing overlapping, each 
 			CHECK(active(cdl::Param::NoiseKind) == static_cast<long>(cdl::Param::NoiseCrackle) + kind);
 			CHECK(active(cdl::Param::NoiseFilterKind) == static_cast<long>(cdl::Param::NoiseFilterOpen) + filter);
 			CHECK(active(cdl::Param::GritKind) == static_cast<long>(cdl::Param::GritWarm) + grit);
+			CHECK(active(cdl::Param::NoiseShape) == static_cast<long>(cdl::Param::NoiseDensity) + shape);
 			auto* seg = dynamic_cast<ui::SegmentedControl*>(window.widgetForTest(cdl::Param::Wick));
 			REQUIRE(seg != nullptr);
 			CHECK(seg->labelsFit());
@@ -9367,7 +9376,7 @@ TEST_CASE("Candle's picture: the handles' maps go to the view and back, Heat up 
 	CHECK(f.bridge.fieldAt(id, static_cast<size_t>(cdl::Param::Pool)) == doctest::Approx(wantPool).epsilon(2e-2));
 }
 
-TEST_CASE("Candle's card: dragging the flame moves Heat and says so; in Stop the pool takes no press") {
+TEST_CASE("Candle's card: dragging the flame moves Heat and says so; in Stop neither handle takes a press") {
 	namespace cdl = fx::candle;
 	Fixture f;
 	f.editor.setBounds(0, 0, rack::RackEditor::kWidth, kEditorHeight);
@@ -9387,7 +9396,7 @@ TEST_CASE("Candle's card: dragging the flame moves Heat and says so; in Stop the
 	dragOnRoot(f.editor, from, to);
 	f.bridge.drain();
 	CHECK(f.bridge.fieldAt(id, static_cast<size_t>(cdl::Param::Heat)) == doctest::Approx(1.0).epsilon(2e-2));
-	CHECK(tray.text().rfind("Candle Heat", 0) == 0);
+	CHECK(tray.text().rfind("Wax Heat", 0) == 0);
 
 	std::vector<ui::TooltipSource::Offered> offered;
 	view->offeredControls(offered);
@@ -9395,9 +9404,10 @@ TEST_CASE("Candle's card: dragging the flame moves Heat and says so; in Stop the
 	f.bridge.setField(id, static_cast<size_t>(cdl::Param::Wick), static_cast<float>(cdl::Wick::Stop));
 	f.bridge.drain();
 	CHECK(view->handleAt(view->handleCentre(ui::CandleView::Pool)) == -1);
+	CHECK(view->handleAt(view->handleCentre(ui::CandleView::Heat)) == -1); // Heat's gate too: Stop Time sets the stop
 	offered.clear();
 	view->offeredControls(offered);
-	CHECK(offered.size() == 1); // Heat's alone
+	CHECK(offered.empty());
 }
 
 TEST_CASE("Candle's card: the flame and the pool are modulation targets - an arm lights them and an armed drag up is more") {
@@ -9563,6 +9573,105 @@ TEST_CASE("Candle's picture reads the engine's readings: rings, blobs, stop spee
 	CHECK(fires == 42u);
 }
 
+TEST_CASE("Candle's picture moves: a drip falls at the engine's fall for the ring it passes, lands on the pool with a ripple, and smoke rises") {
+	namespace cdl = fx::candle;
+	using R = cdl::Reading;
+	Fixture f;
+	const DeviceInstanceId id = f.add(cdl::kTraits.tag);
+	REQUIRE(id != kNoInstance);
+	CandleReadingHost host(f.bridge);
+	ui::DeviceControl heat(host, id, cdl::kDescriptor, static_cast<size_t>(cdl::Param::Heat), nullptr, nullptr);
+	ui::DeviceControl pool(host, id, cdl::kDescriptor, static_cast<size_t>(cdl::Param::Pool), nullptr, nullptr);
+	pool.setValue(std::log2(200.0));
+	ui::CandleView view(host, id, heat, pool);
+	view.setBounds(0, 0, 400, 260);
+	for (size_t d = 0; d < static_cast<size_t>(cdl::kShownDrops); ++d) {
+		host.set(R::Drops, 2 * d + 1, -1.0f);
+	}
+	for (size_t b = 0; b < static_cast<size_t>(cdl::kShownBlobs); ++b) {
+		host.set(R::Blobs, 2 * b, -1.0f);
+	}
+	// THE WAX RUNS AT 2 OCTAVES A SECOND in every ring; nothing is running, so no drip is born by itself.
+	for (int r = 0; r < cdl::kRings; ++r) {
+		host.set(R::Fall, static_cast<size_t>(r), 2.0f);
+		host.set(R::Rings, static_cast<size_t>(r), 0.5f);
+	}
+	(void) view.refresh();
+	REQUIRE(view.modelForTest().fall[3] == 2.0f);
+	view.seedMotionForTest(7u);
+	const int ring = 12;
+	const float y0 = view.ringY(ring) + view.radiusY();
+	view.placeDripForTest(ring, y0);
+	// A STEP: it falls 2 x pxPerOctave x dt, restated.
+	const float dt = 0.02f;
+	view.stepMotion(dt);
+	const auto& d = view.dripsForTest()[0];
+	REQUIRE(d.on);
+	CHECK(d.y == doctest::Approx(y0 + 2.0f * view.pxPerOctave() * dt).scale(0.0).epsilon(1.0e-5));
+	CHECK(d.trail[0] == y0);
+	// IT LANDS ON THE POOL: gone, and a ripple where it fell.
+	for (int i = 0; i < 400 && view.dripsForTest()[0].on; ++i) {
+		view.stepMotion(dt);
+	}
+	CHECK_FALSE(view.dripsForTest()[0].on);
+	int ripples = 0;
+	for (const auto& rp : view.ripplesForTest()) {
+		ripples += rp.on ? 1 : 0;
+	}
+	CHECK(ripples == 1);
+	// AND IT TOOK THE FALL's TIME: from y0 to the pool at 2 octaves a second (to within a step).
+	// (the ripple fades within kRippleSeconds)
+	for (int i = 0; i < 40; ++i) {
+		view.stepMotion(dt);
+	}
+	ripples = 0;
+	for (const auto& rp : view.ripplesForTest()) {
+		ripples += rp.on ? 1 : 0;
+	}
+	CHECK(ripples == 0);
+	// RUNNING WAX IS BORN AS DRIPS: half the rings running at full level, over a second, some drips.
+	for (int r = 0; r < cdl::kRings; ++r) {
+		host.set(R::Running, static_cast<size_t>(r), 1.0f);
+		host.set(R::Rings, static_cast<size_t>(r), 1.0f);
+	}
+	(void) view.refresh();
+	for (int i = 0; i < 50; ++i) {
+		view.stepMotion(dt);
+	}
+	int born = 0;
+	for (const auto& dr : view.dripsForTest()) {
+		born += dr.on ? 1 : 0;
+	}
+	CHECK(born > 0);
+	// NO FALL, NO DRIPS: wax that is not moving is born as none.
+	ui::CandleView still(host, id, heat, pool);
+	still.setBounds(0, 0, 400, 260);
+	for (int r = 0; r < cdl::kRings; ++r) {
+		host.set(R::Fall, static_cast<size_t>(r), 0.0f);
+	}
+	(void) still.refresh();
+	for (int i = 0; i < 100; ++i) {
+		still.stepMotion(dt);
+	}
+	for (const auto& dr : still.dripsForTest()) {
+		CHECK_FALSE(dr.on);
+	}
+	// SMOKE RISES: with the smoke's share up, wisps, each above where it was.
+	host.set(R::Smoke, 0, 0.8f);
+	(void) still.refresh();
+	for (int i = 0; i < 25; ++i) {
+		still.stepMotion(dt);
+	}
+	int wisps = 0;
+	for (const auto& w : still.wispsForTest()) {
+		if (w.on) {
+			++wisps;
+			CHECK(w.y < still.heatY(heat.value()));
+		}
+	}
+	CHECK(wisps > 0);
+}
+
 TEST_CASE("Candle's window offers every control its card offers, in every Wick (the tooltips suite's rule, headless)") {
 	// THE TOOLTIPS SUITE's "a device's window offers every control its card offers" needs an X11 window; this is its walk
 	// for Candle alone, so the superset is checked where that suite cannot run: every frame effectively shown asked what it
@@ -9618,7 +9727,7 @@ TEST_CASE("Candle's window offers every control its card offers, in every Wick (
 		collect(card, cardFace, cardGesture);
 		collect(window.get(), windowFace, windowGesture);
 		CHECK(cardFace.size() >= 10); // not vacuous: the card's boxes, chips, pad, knobs and wick
-		CHECK(cardGesture.count(static_cast<size_t>(cdl::Param::Heat)) == 1);
+		CHECK(cardGesture.count(static_cast<size_t>(cdl::Param::Heat)) == (wick != static_cast<int>(cdl::Wick::Stop) ? 1u : 0u));
 		const size_t enable = static_cast<size_t>(cdl::Param::Enabled);
 		for (const size_t p : cardFace) {
 			CAPTURE(cdl::kParamDescs[p].name);

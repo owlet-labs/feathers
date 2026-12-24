@@ -47,10 +47,11 @@ CandleExpanded::CandleExpanded(backplane::DeviceHost& host, WidgetRegistry& regi
 	hits_ = std::make_unique<SwitchChip>(control(cdl::Param::FeedHits), "Hits");
 	catch_ = candleBox(control(cdl::Param::Catch), "Catch");
 	restart_ = candleBox(control(cdl::Param::Restart), "Restart");
+	stopTime_ = candleBox(control(cdl::Param::StopTime), "Stop Time");
 	back_ = std::make_unique<SwitchChip>(control(cdl::Param::Back), "Back");
 	halo_ = knob(cdl::Param::Halo, "Halo");
 	heat_ = knob(cdl::Param::Heat, "Heat");
-	wax_ = candleBox(control(cdl::Param::Wax), "Wax");
+	wax_ = candleBox(control(cdl::Param::Wax), "Burn");
 	drip_ = knob(cdl::Param::Drip, "Drip");
 	smear_ = knob(cdl::Param::Smear, "Smear");
 	blobs_ = knob(cdl::Param::Blobs, "Blobs");
@@ -66,7 +67,7 @@ CandleExpanded::CandleExpanded(backplane::DeviceHost& host, WidgetRegistry& regi
 	noiseKind_ = kindCell(cdl::Param::NoiseKind, "Kind", cdl::kNoiseKindNames, cdl::Param::NoiseCrackle);
 	noiseFilter_ = kindCell(cdl::Param::NoiseFilterKind, "Filter", cdl::kNoiseFilterNames, cdl::Param::NoiseFilterOpen);
 	grit_ = kindCell(cdl::Param::GritKind, "Grit", cdl::kGritNames, cdl::Param::GritWarm);
-	density_ = knob(cdl::Param::NoiseDensity, "Density");
+	shape_ = kindCell(cdl::Param::NoiseShape, "Shape", cdl::kNoiseShapeNames, cdl::Param::NoiseDensity);
 	cut_ = knob(cdl::Param::Cut, "Cut");
 	wear_ = knob(cdl::Param::Wear, "Wear");
 	wow_ = knob(cdl::Param::Wow, "Wow");
@@ -75,9 +76,9 @@ CandleExpanded::CandleExpanded(backplane::DeviceHost& host, WidgetRegistry& regi
 	hp_ = std::make_unique<WetHighpassControl>(control(cdl::Param::HpWet), nullptr, control(cdl::Param::SubThru), notifier_,
 	                                           kKnobDiameter);
 	for (visage::Frame* f : std::initializer_list<visage::Frame*> {
-	         view_.get(), wick_.get(), trig_.get(), hits_.get(), catch_.get(), restart_.get(), back_.get(), halo_.get(),
+	         view_.get(), wick_.get(), trig_.get(), hits_.get(), catch_.get(), restart_.get(), stopTime_.get(), back_.get(), halo_.get(),
 	         heat_.get(), wax_.get(), drip_.get(), smear_.get(), blobs_.get(), blobSize_.get(), splat_.get(), pool_.get(),
-	         smoke_.get(), flicker_.get(), noise_.get(), play_.get(), noiseKind_.get(), density_.get(), noiseFilter_.get(),
+	         smoke_.get(), flicker_.get(), noise_.get(), play_.get(), noiseKind_.get(), shape_.get(), noiseFilter_.get(),
 	         grit_.get(), cut_.get(), wear_.get(), wow_.get(),
 	         seed_.get(), mix_.get() }) {
 		addChild(f);
@@ -126,7 +127,7 @@ int CandleExpanded::stateKey() const {
 	// EVERY WICK-GATED CONTROL, bit by bit: a change of wick that changes what is shown relays the window.
 	int key = 0;
 	int bit = 0;
-	for (const cdl::Param p : { cdl::Param::Catch, cdl::Param::Restart, cdl::Param::Back, cdl::Param::Smear,
+	for (const cdl::Param p : { cdl::Param::Catch, cdl::Param::Restart, cdl::Param::StopTime, cdl::Param::Heat, cdl::Param::Back, cdl::Param::Smear,
 	                            cdl::Param::BlobSize, cdl::Param::Pool, cdl::Param::Smoke, cdl::Param::Wear }) {
 		key |= (isLive(p) ? 1 : 0) << bit++;
 	}
@@ -135,7 +136,7 @@ int CandleExpanded::stateKey() const {
 
 void CandleExpanded::modulationBound(ModState* mod, EditHistory* history) {
 	for (Knob* k : { halo_.get(), heat_.get(), drip_.get(), smear_.get(), blobs_.get(), blobSize_.get(), splat_.get(),
-	                 smoke_.get(), flicker_.get(), noise_.get(), density_.get(), cut_.get(), wear_.get(), wow_.get(), mix_.get() }) {
+	                 smoke_.get(), flicker_.get(), noise_.get(), cut_.get(), wear_.get(), wow_.get(), mix_.get() }) {
 		k->setModulation(mod, history);
 	}
 	hp_->setModulation(mod, history);
@@ -173,8 +174,8 @@ void CandleExpanded::layOut() {
 	view_->setBounds(left, y, width, pictureHeight);
 	y += pictureHeight + kRowGap;
 
-	// WICK: what becomes wax, what lights it, and the wick's own controls (Catch in Freeze; Restart and Back in Stop,
-	// Restart in Catch's cell). HEAD: where around you.
+	// WICK: what becomes wax, what lights it, and the wick's own controls (Catch in Freeze; Restart, Stop Time and Back
+	// in Stop, Restart in Catch's cell). HEAD: where around you.
 	wickY_ = y;
 	y += kLabelHeight;
 	const float boxY = y + (kCellHeight - ValueBox::kHeight) * 0.5f;
@@ -185,11 +186,13 @@ void CandleExpanded::layOut() {
 	hits_->setBounds(left + 4.0f * kCell + 4.0f, chipY, kCell - 8.0f, SwitchChip::kHeight);
 	catch_->setBounds(left + 5.0f * kCell, boxY, kCell - 6.0f, ValueBox::kHeight);
 	restart_->setBounds(left + 5.0f * kCell, boxY, kCell - 6.0f, ValueBox::kHeight);
-	back_->setBounds(left + 6.0f * kCell + 4.0f, chipY, kCell - 8.0f, SwitchChip::kHeight);
+	stopTime_->setBounds(left + 6.0f * kCell, boxY, kCell - 6.0f, ValueBox::kHeight);
+	back_->setBounds(left + 7.0f * kCell + 4.0f, chipY, kCell - 8.0f, SwitchChip::kHeight);
 	catch_->setVisible(isLive(cdl::Param::Catch));
 	restart_->setVisible(isLive(cdl::Param::Restart));
+	stopTime_->setVisible(isLive(cdl::Param::StopTime));
 	back_->setVisible(isLive(cdl::Param::Back));
-	headX_ = left + 7.0f * kCell + kGroupGap;
+	headX_ = left + 8.0f * kCell + kGroupGap;
 	halo_->setBounds(headX_, y, kCell, kCellHeight);
 	y += kCellHeight + kRowGap;
 
@@ -199,6 +202,7 @@ void CandleExpanded::layOut() {
 	y += kLabelHeight;
 	const float meltBoxY = y + (kCellHeight - ValueBox::kHeight) * 0.5f;
 	heat_->setBounds(left, y, kCell, kCellHeight);
+	heat_->setVisible(isLive(cdl::Param::Heat)); // Freeze and Melt: in Stop, Stop Time sets the stop
 	wax_->setBounds(left + kCell, meltBoxY, kCell - 6.0f, ValueBox::kHeight);
 	drip_->setBounds(left + 2.0f * kCell, y, kCell, kCellHeight);
 	smear_->setBounds(left + 3.0f * kCell, y, kCell, kCellHeight);
@@ -216,7 +220,8 @@ void CandleExpanded::layOut() {
 	smoke_->setVisible(isLive(cdl::Param::Smoke));
 	y += kCellHeight + kRowGap;
 
-	// FLAME & RECORD: the flicker, the record's noise, whether it plays all the time, what it is, how often it crackles.
+	// FLAME & RECORD: the flicker, the record's noise, whether it plays all the time, what it is, and its shape (how often
+	// it crackles, how big each crackle is, how wide).
 	// NOISE TONE: its filter and its grit. DUBPLATE: the cut, the wear, the wow.
 	recordY_ = y;
 	y += kLabelHeight;
@@ -225,7 +230,7 @@ void CandleExpanded::layOut() {
 	play_->setBounds(left + 2.0f * kCell + 4.0f, y + (kCellHeight - SwitchChip::kHeight) * 0.5f, kCell - 8.0f,
 	                 SwitchChip::kHeight);
 	noiseKind_->setBounds(left + 3.0f * kCell, y, kCell, kCellHeight);
-	density_->setBounds(left + 4.0f * kCell, y, kCell, kCellHeight);
+	shape_->setBounds(left + 4.0f * kCell, y, kCell, kCellHeight);
 	toneX_ = left + 5.0f * kCell + kGroupGap;
 	noiseFilter_->setBounds(toneX_, y, kCell, kCellHeight);
 	grit_->setBounds(toneX_ + kCell, y, kCell, kCellHeight);
@@ -266,8 +271,9 @@ bool CandleExpanded::updateContent() {
 	refreshHp(); // Sub Thru greyed while there is no filter or no dry
 	const bool kinds = noiseKind_->refresh();
 	const bool filters = noiseFilter_->refresh();
-	const bool grits = grit_->refresh(); // every kind cell refreshed, every time
-	bool changed = kinds || filters || grits || relaid; // the chosen kinds' value boxes shown
+	const bool grits = grit_->refresh();
+	const bool shapes = shape_->refresh(); // every kind cell refreshed, every time
+	bool changed = kinds || filters || grits || shapes || relaid; // the chosen kinds' value boxes shown
 	if (trig_->poll()) {
 		changed = true;
 	}
@@ -284,7 +290,7 @@ bool CandleExpanded::updateContent() {
 void CandleExpanded::draw(visage::Canvas& canvas) {
 	canvas.setColor(kMuted);
 	const visage::Font label = font(kKnobLabelSize);
-	canvas.text("WICK", label, visage::Font::kLeft, kPad, wickY_, 7.0f * kCell, kLabelHeight);
+	canvas.text("WICK", label, visage::Font::kLeft, kPad, wickY_, 8.0f * kCell, kLabelHeight);
 	canvas.text("HEAD", label, visage::Font::kLeft, headX_, wickY_, kCell, kLabelHeight);
 	canvas.text("MELT", label, visage::Font::kLeft, kPad, meltY_, 4.0f * kCell, kLabelHeight);
 	canvas.text("BLOBS", label, visage::Font::kLeft, blobsX_, meltY_, 3.0f * kCell, kLabelHeight);
@@ -303,6 +309,7 @@ visage::Frame* CandleExpanded::widgetForTest(cdl::Param p) const {
 	case cdl::Param::Trig: return trig_.get();
 	case cdl::Param::Catch: return catch_.get();
 	case cdl::Param::Restart: return restart_.get();
+	case cdl::Param::StopTime: return stopTime_.get();
 	case cdl::Param::Back: return back_.get();
 	case cdl::Param::Halo: return halo_.get();
 	case cdl::Param::Heat: return heat_.get();
@@ -335,7 +342,10 @@ visage::Frame* CandleExpanded::widgetForTest(cdl::Param p) const {
 	case cdl::Param::GritFuzz:
 	case cdl::Param::GritCrush:
 	case cdl::Param::GritDecimate: return grit_.get();
-	case cdl::Param::NoiseDensity: return density_.get();
+	case cdl::Param::NoiseShape:
+	case cdl::Param::NoiseDensity:
+	case cdl::Param::NoiseSize:
+	case cdl::Param::NoiseWidth: return shape_.get();
 	case cdl::Param::Cut: return cut_.get();
 	case cdl::Param::Wear: return wear_.get();
 	case cdl::Param::Wow: return wow_.get();

@@ -74,6 +74,7 @@ public:
 	[[nodiscard]] uint64_t lightsForTest() const noexcept { return lights_; }
 	[[nodiscard]] uint64_t hitsForTest() const noexcept { return hits_; }
 	[[nodiscard]] uint64_t blobsForTest() const noexcept { return blobCount_; }
+	[[nodiscard]] uint64_t blobDrawsForTest() const noexcept { return blobDraws_; }
 	[[nodiscard]] uint64_t splatsForTest() const noexcept { return splatCount_; }
 	[[nodiscard]] uint64_t dropletsForTest() const noexcept { return dropletCount_; }
 	[[nodiscard]] uint64_t foldsForTest() const noexcept { return folds_; }
@@ -331,6 +332,7 @@ private:
 	uint64_t hits_ = 0;
 	uint64_t lights_ = 0;
 	uint64_t blobCount_ = 0;
+	uint64_t blobDraws_ = 0;
 	uint64_t splatCount_ = 0;
 	uint64_t dropletCount_ = 0;
 	uint64_t folds_ = 0;

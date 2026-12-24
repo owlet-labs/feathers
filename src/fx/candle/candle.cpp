@@ -274,7 +274,7 @@ void Candle::reset() noexcept {
 	sinceHit_ = minHitSamples_;
 	trigEdge_.reset();
 	trigRose_ = lightPending_ = false;
-	hits_ = lights_ = blobCount_ = splatCount_ = dropletCount_ = folds_ = framesRun_ = 0;
+	hits_ = lights_ = blobCount_ = blobDraws_ = splatCount_ = dropletCount_ = folds_ = framesRun_ = 0;
 	ringPower_ = {};
 	ringRunning_ = {};
 	walk_ = walkTarget_ = {};
@@ -883,6 +883,9 @@ void Candle::frame(bool lit) noexcept {
 		}
 		const double chance = std::clamp(static_cast<double>(target_.blobs), 0.0, 1.0) * kMaxBlobsPerSecond * dt;
 		if (chance > 0.0 && nextUnit() < chance) {
+			// A DRAW: a blob breaks off if a layer is free for it — at the busiest, splats' droplets hold them all, and
+			// the candle sheds no more until they fade.
+			++blobDraws_;
 			breakBlob(false);
 		}
 	}
@@ -1748,7 +1751,7 @@ void Candle::noiseSample(double speed, double& outL, double& outR) noexcept {
 		if (ws > 0.0) {
 			// THE WICK SPITTING: bursts, more of them as the flame flares, each a run of crisp spits; a wet wick bubbles.
 			if (burstLeft_ <= 0) {
-				if (noiseUnit() < kSputterBursts * (1.0 + 2.0 * flare) * speed / sampleRate_) {
+				if (noiseUnit() < kSputterBursts * (1.0 + wet) * (1.0 + 2.0 * flare) * speed / sampleRate_) {
 					burstLeft_ = static_cast<int64_t>(kSputterBurstSeconds * (0.5 + wet) * (0.5 + noiseUnit()) * sampleRate_);
 				}
 			}

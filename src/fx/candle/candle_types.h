@@ -345,8 +345,9 @@ inline constexpr double kRumbleLevel = 0.03;
 inline constexpr double kRumbleHz = 28.0;
 inline constexpr double kHumHz = 50.0;
 inline constexpr double kHumLevel = 0.01;
-/// SPUTTER: bursts a second at rest, up to twice that with the flicker; a burst's length and its spits a second.
-inline constexpr double kSputterBursts = 0.8;
+/// SPUTTER: bursts a second at rest for a dry wick, (1 + wet) times that for a wet one and up to three times more
+/// with the flicker; a burst's length and its spits a second.
+inline constexpr double kSputterBursts = 2.0;
 inline constexpr double kSputterBurstSeconds = 0.08;
 inline constexpr double kSputterSpits = 260.0;
 

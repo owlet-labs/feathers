@@ -164,7 +164,7 @@ TEST_CASE("Candle's laws, restated: the drip, the wax, Melt's level, the head's 
 			}
 			mean += sum / shares;
 		}
-		CHECK(mean == doctest::Approx(1.0).epsilon(1.0e-5));
+		CHECK(mean == doctest::Approx(1.0).scale(0.0).epsilon(1.0e-5));
 	}
 	CHECK(candle::meltSliceSeconds(0.5) == candle::kMeltLayerSeconds);
 	CHECK(candle::meltSliceSeconds(24.0) == doctest::Approx(1.0));
@@ -181,7 +181,7 @@ TEST_CASE("Candle's laws, restated: the drip, the wax, Melt's level, the head's 
 	for (int i = 1; i <= steps; ++i) {
 		lag += (1.0 - candle::brakeSpeed((i - 0.5) * T / steps, T)) * T / steps;
 	}
-	CHECK(lag == doctest::Approx(candle::brakeLag(T, T)).epsilon(1.0e-6));
+	CHECK(lag == doctest::Approx(candle::brakeLag(T, T)).scale(0.0).epsilon(1.0e-6));
 	CHECK(candle::brakeLag(T, T) == doctest::Approx(T / 3.0));
 	CHECK(candle::brakeSpeed(0.0, T) == 1.0);
 	CHECK(candle::brakeSpeed(T, T) == 0.0);
@@ -210,7 +210,7 @@ TEST_CASE("Freeze: a light holds the moment at the input's level and pitch, and 
 	const size_t d = static_cast<size_t>(4.5 * kSampleRate);
 	// THE INPUT STOPPED AT 1 s: what sounds is the frozen moment, at the sine's level and pitch.
 	CHECK(std::fabs(db(rms(r.left, a, b) / (0.5 / std::sqrt(2.0)))) < 1.0);
-	CHECK(frequencyOf(r.left, a, b) == doctest::Approx(1000.0).epsilon(0.002));
+	CHECK(frequencyOf(r.left, a, b) == doctest::Approx(1000.0).scale(0.0).epsilon(0.002));
 	// HELD: two seconds on, the same.
 	CHECK(std::fabs(db(rms(r.left, c, d) / rms(r.left, a, b))) < 0.05);
 	// HALO 0: the ears are one.
@@ -262,7 +262,7 @@ TEST_CASE("the drip law: every hop, a layer's wax falls by accel x ((age + dt)^2
 		if (lastAge >= 0.0 && age > lastAge) {
 			const double before = lastAge;
 			const double expect = lastF * std::exp2(-0.5 * a * ((before + dt) * (before + dt) - before * before));
-			CHECK(f == doctest::Approx(expect).epsilon(1.0e-4));
+			CHECK(f == doctest::Approx(expect).scale(0.0).epsilon(1.0e-4));
 			++checked;
 		}
 		lastF = f;
@@ -270,7 +270,7 @@ TEST_CASE("the drip law: every hop, a layer's wax falls by accel x ((age + dt)^2
 	}
 	CHECK(checked > 50);
 	// THE FALL's TOTAL, from 4 kHz, at the layer's final age.
-	CHECK(lastF * e.binHzForTest() == doctest::Approx(4000.0 * std::exp2(-candle::fallOctaves(a, 1.0, lastAge))).epsilon(0.01));
+	CHECK(lastF * e.binHzForTest() == doctest::Approx(4000.0 * std::exp2(-candle::fallOctaves(a, 1.0, lastAge))).scale(0.0).epsilon(0.01));
 }
 
 TEST_CASE("Melt: the slices still fading sum to the input's power, so the tail is as loud as what melts into it") {
@@ -317,8 +317,14 @@ TEST_CASE("Stop: the tape brakes by 1 - (t/T)^2 to silence, stays stopped while 
 		if (e.stopPhaseForTest(0) == Engine::StopPhase::Brake) {
 			// THE BRAKE's CLOCK started on the light's block's first sample.
 			const double t = static_cast<double>(end - lightAt) / kSampleRate;
-			CHECK(e.stopSpeedForTest(0) == doctest::Approx(candle::brakeSpeed(t, T)).epsilon(1.0e-6));
-			CHECK(e.stopLagForTest(0) == doctest::Approx(candle::brakeLag(t, T) * kSampleRate).epsilon(2.0e-3));
+			CHECK(e.stopSpeedForTest(0) == doctest::Approx(candle::brakeSpeed(t, T)).scale(0.0).epsilon(1.0e-6));
+			// THE LAG, the speed's shortfall summed sample by sample (brakeLag is its integral).
+			double lag = 0.0;
+			for (size_t n = 1; n <= end - lightAt; ++n) {
+				lag += 1.0 - candle::brakeSpeed(static_cast<double>(n) / kSampleRate, T);
+			}
+			CHECK(e.stopLagForTest(0) == doctest::Approx(lag).scale(0.0).epsilon(1.0e-6));
+			CHECK(lag == doctest::Approx(candle::brakeLag(t, T) * kSampleRate).scale(0.0).epsilon(3.0 / (end - lightAt)));
 			++brakes;
 		}
 	}
@@ -335,6 +341,7 @@ TEST_CASE("Stop: the tape brakes by 1 - (t/T)^2 to silence, stays stopped while 
 		REQUIRE(rr[i] == in[i]);
 	}
 	CHECK(e.stopPhaseForTest(0) == Engine::StopPhase::Live);
+	CHECK(e.stopLagForTest(0) == 0.0); // live again: the next brake starts from the input itself
 }
 
 TEST_CASE("the tail: a frozen moment with a finite Wax burns away to exact silence, and the engine lets go") {
@@ -399,10 +406,10 @@ TEST_CASE("Pool: the wax stops falling at Pool's height and rings there; without
 	const Run r = frozen(e, s, 3000.0, 4.0, static_cast<size_t>(0.5 * kSampleRate));
 	// POOLED: the wax's every bin sits at the pool's frequency, to the fraction of a bin.
 	REQUIRE(e.layersForTest(Engine::Kind::Wax) == 1);
-	CHECK(meanHz(e, Engine::Kind::Wax) == doctest::Approx(200.0).epsilon(1.0e-4));
+	CHECK(meanHz(e, Engine::Kind::Wax) == doctest::Approx(200.0).scale(0.0).epsilon(1.0e-4));
 	// AND HEARD THERE: the output is a 200 Hz tone.
 	CHECK(frequencyOf(r.left, static_cast<size_t>(3.0 * kSampleRate), static_cast<size_t>(4.0 * kSampleRate))
-	      == doctest::Approx(200.0).epsilon(0.005));
+	      == doctest::Approx(200.0).scale(0.0).epsilon(0.005));
 	// WITHOUT A POOL the same fall leaves nothing: the layer is spent below the candle.
 	candle::Settings none = s;
 	none.pool = static_cast<float>(candle::kPoolLog2Min);
@@ -434,12 +441,12 @@ TEST_CASE("Smoke: a share of each layer rises by the same law as the wax falls, 
 		smoke += static_cast<double>(e.smokeForTest(layer, k)) * e.smokeForTest(layer, k);
 	}
 	// (THE HOLD keeps both, and both have moved by the same octaves the other way: their geometric mean is 1 kHz.)
-	CHECK(smoke / (wax + smoke) == doctest::Approx(0.8 * candle::kMaxSmokeShare).epsilon(0.02));
+	CHECK(smoke / (wax + smoke) == doctest::Approx(0.8 * candle::kMaxSmokeShare).scale(0.0).epsilon(0.02));
 	const double down = meanHz(e, Engine::Kind::Wax);
 	const double up = meanHz(e, Engine::Kind::Wax, true);
 	CHECK(down < 990.0);
 	CHECK(up > 1010.0);
-	CHECK(std::sqrt(down * up) == doctest::Approx(1000.0).epsilon(0.01));
+	CHECK(std::sqrt(down * up) == doctest::Approx(1000.0).scale(0.0).epsilon(0.01));
 	// SMOKE 0: none carried.
 	candle::Settings clear = s;
 	clear.smoke = 0.0f;
@@ -494,10 +501,34 @@ TEST_CASE("Halo: a drip off to one side reaches the far ear late by the head's t
 		}
 	}
 	CHECK(std::fabs(best - candle::kMaxItdSeconds * std::fabs(side) * kSampleRate) <= 1.5);
-	// DULLER: the far ear through the shadow at 600 Hz, restated.
+	// DULLER: the far ear through the shadow, restated — at 600 Hz, and at 5 kHz where the shadow bites.
 	const double shadow = candle::shadowGainOf(600.0, candle::shadowHzOf(side));
-	CHECK(rms(farEar, a, b) / rms(nearEar, a, b) == doctest::Approx(shadow).epsilon(0.02));
-	CHECK(shadow < 1.0);
+	CHECK(rms(farEar, a, b) / rms(nearEar, a, b) == doctest::Approx(shadow).scale(0.0).epsilon(0.002));
+	{
+		Engine h;
+		const Run hr = frozen(h, s, 5000.0, 2.0, static_cast<size_t>(0.5 * kSampleRate));
+		int hl = -1;
+		for (int l = 0; l < candle::kLayers; ++l) {
+			if (h.kindForTest(l) == Engine::Kind::Wax) {
+				hl = l;
+			}
+		}
+		REQUIRE(hl >= 0);
+		double hp = 0.0;
+		double hs = 0.0;
+		for (int k = 1; k < h.fftSizeForTest() / 2; ++k) {
+			const double m = h.waxForTest(hl, k);
+			hp += m * m;
+			hs += m * m * h.sideForTest(hl, k);
+		}
+		const double hside = hs / hp;
+		const double hshadow = candle::shadowGainOf(5000.0, candle::shadowHzOf(hside));
+		REQUIRE(hshadow < 0.95);
+		const std::vector<float>& hNear = hside > 0.0 ? hr.right : hr.left;
+		const std::vector<float>& hFar = hside > 0.0 ? hr.left : hr.right;
+		// (THE SHADOW's TABLE holds |side| in kShadowSteps - 1 steps: within 3%.)
+		CHECK(rms(hFar, a, b) / rms(hNear, a, b) == doctest::Approx(hshadow).scale(0.0).epsilon(0.03));
+	}
 	// HALO 0: the ears are one, to the bit (the Freeze case above asserts it).
 }
 
@@ -511,13 +542,16 @@ TEST_CASE("Blobs: a clump Blob Size wide breaks off the thickest wax, falls with
 	s.feedHits = false;
 	Engine e;
 	e.prepare(kSampleRate);
-	const size_t frames = static_cast<size_t>(6.0 * kSampleRate);
+	const size_t frames = static_cast<size_t>(20.0 * kSampleRate);
 	const std::vector<float> in = noise(frames, 0.3f);
 	(void) render(e, s, in);
-	// THE RATE: Blobs x kMaxBlobsPerSecond a second, a Bernoulli draw a hop — over ~5.8 s of wax, about 17, within
-	// four standard deviations.
-	const double expected = candle::kMaxBlobsPerSecond * 5.8;
-	CHECK(std::fabs(static_cast<double>(e.blobsForTest()) - expected) < 4.0 * std::sqrt(expected));
+	// THE RATE: Blobs x kMaxBlobsPerSecond draws a second, a Bernoulli draw a hop — over ~19.8 s of wax, about 59,
+	// within three standard deviations; a blob breaks off at a draw when a layer is free for it, so never more blobs
+	// than draws.
+	const double expected = candle::kMaxBlobsPerSecond * 19.8;
+	CHECK(std::fabs(static_cast<double>(e.blobDrawsForTest()) - expected) < 3.0 * std::sqrt(expected));
+	CHECK(e.blobsForTest() <= e.blobDrawsForTest());
+	CHECK(e.blobsForTest() > 0);
 	// EVERY LANDED BLOB SPLATTED into exactly dropletsOf(Splat) droplets (enough layers free, at this rate).
 	REQUIRE(e.splatsForTest() > 5);
 	CHECK(e.dropletsForTest() == e.splatsForTest() * static_cast<uint64_t>(candle::dropletsOf(s.splat)));
@@ -536,4 +570,201 @@ TEST_CASE("Blobs: a clump Blob Size wide breaks off the thickest wax, falls with
 	(void) render(g, calm, in, in, 256, [&](size_t i) { return i >= pressAt && i < pressAt + 2048 ? 1.0f : 0.0f; });
 	CHECK(g.lightsForTest() == 1);
 	CHECK(g.blobsForTest() == 1);
+}
+
+TEST_CASE("the record: Noise 0 is no noise to the bit; Play keeps it turning over silence; off, it stops with the sound") {
+	const size_t frames = static_cast<size_t>(3.0 * kSampleRate);
+	const std::vector<float> in = sine(frames, 440.0, 0.3f, static_cast<size_t>(1.0 * kSampleRate));
+	// NOISE 0: every kind and value the same output, bit for bit.
+	candle::Settings s = allWet(candle::Wick::Melt);
+	s.noise = 0.0f;
+	Engine a;
+	a.prepare(kSampleRate);
+	const Run base = render(a, s, in);
+	for (int kind = 0; kind < static_cast<int>(candle::kNoiseKinds); ++kind) {
+		candle::Settings t = s;
+		t.noiseKind = kind;
+		t.noiseValues.fill(0.9f);
+		Engine b;
+		b.prepare(kSampleRate);
+		const Run r = render(b, t, in);
+		CHECK(r.left == base.left);
+		CHECK(r.right == base.right);
+	}
+	// PLAY: silence in, the record still plays, and the engine holds on.
+	candle::Settings p = allWet(candle::Wick::Melt);
+	p.noise = 1.0f;
+	p.noiseKind = static_cast<int>(candle::NoiseKind::Record);
+	p.play = true;
+	const std::vector<float> quiet(frames, 0.0f);
+	Engine c;
+	c.prepare(kSampleRate);
+	const Run played = render(c, p, quiet);
+	CHECK(rms(played.left, frames / 2, frames) > 1.0e-3);
+	CHECK(c.holdsTail());
+	// OFF: over silence the record stops — exact zero once its run-out is done, and the engine lets go.
+	p.play = false;
+	Engine d;
+	d.prepare(kSampleRate);
+	const Run stopped = render(d, p, quiet);
+	for (size_t i = frames / 2; i < frames; ++i) {
+		REQUIRE(stopped.left[i] == 0.0f);
+	}
+	CHECK_FALSE(d.holdsTail());
+}
+
+TEST_CASE("Crackle: pops at crackleRateOf(age) a second on average, and a scratch every turn, exactly") {
+	candle::Settings s = allWet(candle::Wick::Melt);
+	s.noise = 1.0f;
+	s.noiseKind = static_cast<int>(candle::NoiseKind::Crackle);
+	s.noiseValues[static_cast<size_t>(candle::NoiseKind::Crackle)] = 0.9f;
+	s.play = true;
+	const double seconds = 40.0;
+	const size_t frames = static_cast<size_t>(seconds * kSampleRate);
+	const std::vector<float> quiet(frames, 0.0f);
+	Engine e;
+	e.prepare(kSampleRate);
+	(void) render(e, s, quiet, quiet, 512, [](size_t) { return 0.0f; });
+	// THE SCRATCHES: scratchesOf(0.9) of them, each once a turn — a turn every kTurnSeconds.
+	const int scratches = candle::scratchesOf(0.9);
+	REQUIRE(scratches > 0);
+	const double turns = seconds / candle::kTurnSeconds;
+	CHECK(std::fabs(static_cast<double>(e.scratchHitsForTest()) - scratches * turns) <= scratches + 0.5);
+	// THE POPS: the scratches are pops too; the rest come at crackleRateOf x (0.5 + cluster), the dust's bunching a
+	// walk over 0..1 with mean a half, so on average crackleRateOf — within a third over 40 s (a pop's burst blocks
+	// another for its couple of milliseconds, a share of a percent at this rate).
+	const double random = static_cast<double>(e.popsForTest() - e.scratchHitsForTest());
+	CHECK(random / seconds == doctest::Approx(candle::crackleRateOf(0.9)).scale(0.0).epsilon(0.33));
+	// AN UNWORN RECORD HAS NO SCRATCHES.
+	CHECK(candle::scratchesOf(0.3) == 0);
+	CHECK(candle::scratchesOf(1.0) == candle::kMaxScratches);
+}
+
+TEST_CASE("Cut: the wet through the lacquer band (Butterworth corners at cutHighpassOf and cutLowpassOf) and its squeeze; 0 is none to the bit") {
+	// STOP's TAPE LIVE IS THE INPUT ITSELF, so the wet is the input and Cut's effect on it is all there is.
+	const size_t frames = static_cast<size_t>(1.0 * kSampleRate);
+	const auto through = [&](float cut, double hz, float level) {
+		candle::Settings s = allWet(candle::Wick::Stop);
+		s.cut = cut;
+		Engine e;
+		e.prepare(kSampleRate);
+		const std::vector<float> in = sine(frames, hz, level);
+		const Run r = render(e, s, in);
+		return std::pair<double, double> { rms(r.left, frames / 2, frames), rms(in, frames / 2, frames) };
+	};
+	{
+		candle::Settings s = allWet(candle::Wick::Stop);
+		Engine e;
+		e.prepare(kSampleRate);
+		const std::vector<float> in = sine(frames, 100.0, 0.3f);
+		const Run r = render(e, s, in);
+		CHECK(r.left == in);
+	}
+	// BELOW THE SQUEEZE (a quiet tone), the band alone: a two-pole highpass's |H| at 100 Hz against a 150 Hz corner.
+	const double hp = candle::cutHighpassOf(1.0f);
+	CHECK(hp == doctest::Approx(150.0));
+	const auto [quietOut, quietIn] = through(1.0f, 100.0, 0.01f);
+	// THE BILINEAR PROTOTYPE's ratio of tangents, as the two-pole is built (`fx/wet_highpass.h`).
+	const auto warp = [](double f, double corner) { return std::tan(kPi * f / kSampleRate) / std::tan(kPi * corner / kSampleRate); };
+	const double r2 = warp(100.0, hp) * warp(100.0, hp);
+	CHECK(quietOut / quietIn == doctest::Approx(r2 / std::sqrt(1.0 + r2 * r2)).scale(0.0).epsilon(0.03));
+	// AND THE TOP: a two-pole lowpass's at 8 kHz against a 4 kHz corner.
+	const double lp = candle::cutLowpassOf(1.0f);
+	const auto [topOut, topIn] = through(1.0f, 8000.0, 0.01f);
+	const double q2 = warp(8000.0, lp) * warp(8000.0, lp);
+	CHECK(topOut / topIn == doctest::Approx(1.0 / std::sqrt(1.0 + q2 * q2)).scale(0.0).epsilon(0.05));
+	// THE SQUEEZE: a loud tone in the band is held to (env / thr)^(1 / ratio - 1), env its peak.
+	const auto [loudOut, loudIn] = through(1.0f, 1000.0, 0.5f);
+	const double gain = std::pow(0.5 / candle::cutThresholdOf(1.0f), 1.0 / candle::cutRatioOf(1.0f) - 1.0);
+	CHECK(loudOut / loudIn == doctest::Approx(gain).scale(0.0).epsilon(0.06));
+}
+
+TEST_CASE("Wear: each bin above kWearFromHz fades the more the higher, decayOver(hop, wearSecondsOf(Wear, f)) a hop; 0 is none") {
+	candle::Settings s = allWet(candle::Wick::Freeze);
+	s.wear = 0.7f;
+	Engine e;
+	e.prepare(kSampleRate);
+	std::vector<float> in(4096, 0.0f);
+	(void) render(e, s, in);
+	const double dt = static_cast<double>(e.hopForTest()) / kSampleRate;
+	for (int k = 1; k < e.fftSizeForTest() / 2; k += 7) {
+		const double hz = k * e.binHzForTest();
+		const double t = candle::wearSecondsOf(0.7f, hz);
+		CHECK(e.wearGainForTest(k) == doctest::Approx(t > 0.0 ? candle::decayOver(dt, t) : 1.0).scale(0.0).epsilon(1.0e-6));
+		if (hz <= candle::kWearFromHz) {
+			CHECK(e.wearGainForTest(k) == 1.0f);
+		}
+	}
+	CHECK(e.wearGainForTest(e.fftSizeForTest() / 4) < e.wearGainForTest(e.fftSizeForTest() / 16));
+	s.wear = 0.0f;
+	e.setTarget(s);
+	(void) render(e, s, in);
+	for (int k = 0; k < e.fftSizeForTest() / 2; ++k) {
+		REQUIRE(e.wearGainForTest(k) == 1.0f);
+	}
+}
+
+TEST_CASE("Wow: a held tone's pitch drifts within Wow x kWowCents + Wow^2 x kFlutterCents; at 0 it does not") {
+	candle::Settings s = allWet(candle::Wick::Freeze);
+	s.heat = 0.0f;
+	s.wax = static_cast<float>(candle::kWaxLog2Max);
+	s.wow = 1.0f;
+	Engine e;
+	const Run r = frozen(e, s, 1000.0, 6.0, static_cast<size_t>(0.6 * kSampleRate));
+	double lo = 1.0e9;
+	double hi = 0.0;
+	for (double t = 1.5; t + 0.05 < 6.0; t += 0.05) {
+		const double f = frequencyOf(r.left, static_cast<size_t>(t * kSampleRate), static_cast<size_t>((t + 0.05) * kSampleRate));
+		lo = std::min(lo, f);
+		hi = std::max(hi, f);
+	}
+	const double bound = candle::kWowCents + candle::kFlutterCents;
+	CHECK(1200.0 * std::log2(hi / 1000.0) <= bound + 3.0);
+	CHECK(1200.0 * std::log2(1000.0 / lo) <= bound + 3.0);
+	CHECK(1200.0 * std::log2(hi / lo) > 10.0); // it does drift
+	CHECK(std::fabs(e.wowCentsForTest()) <= bound);
+	s.wow = 0.0f;
+	Engine f;
+	(void) frozen(f, s, 1000.0, 1.0);
+	CHECK(f.wowCentsForTest() == 0.0);
+}
+
+TEST_CASE("Back: the release whips the tape backwards at backSpeed(t, R), then drops straight back in to the input") {
+	Engine e;
+	e.prepare(kSampleRate);
+	candle::Settings s = allWet(candle::Wick::Stop);
+	s.heat = 0.8f;
+	s.back = true;
+	s.restart = -1.0f; // 0.5 s
+	const double T = candle::stopSecondsOf(s.heat);
+	const double R = std::clamp(0.5, candle::kBackMinSeconds, candle::kBackMaxSeconds);
+	const size_t frames = static_cast<size_t>(3.0 * kSampleRate);
+	const std::vector<float> in = sine(frames, 500.0, 0.5f);
+	const size_t lightAt = static_cast<size_t>(0.5 * kSampleRate);
+	const size_t releaseAt = lightAt + static_cast<size_t>((T + 0.3) * kSampleRate);
+	std::vector<float> l = in;
+	std::vector<float> rr = in;
+	const int block = 64;
+	int backs = 0;
+	size_t backFrom = 0;
+	for (size_t i = 0; i < frames; i += block) {
+		s.trig = i >= lightAt && i < releaseAt ? 1.0f : 0.0f;
+		e.setTarget(s);
+		e.processStereo(l.data() + i, rr.data() + i, block);
+		if (e.stopPhaseForTest(0) == Engine::StopPhase::Back) {
+			if (backFrom == 0) {
+				backFrom = i; // the release's block: the backspin's clock started on its first sample
+			}
+			const double t = static_cast<double>(i + block - backFrom) / kSampleRate;
+			CHECK(e.stopSpeedForTest(0) == doctest::Approx(candle::backSpeed(t, R)).scale(0.0).epsilon(1.0e-6));
+			CHECK(e.stopSpeedForTest(0) <= 0.0);
+			++backs;
+		}
+	}
+	CHECK(backs > 100);
+	const size_t back = backFrom + static_cast<size_t>((R + candle::kCutFadeSeconds + 0.01) * kSampleRate);
+	for (size_t i = back; i < frames; ++i) {
+		REQUIRE(l[i] == in[i]);
+	}
+	CHECK(e.stopPhaseForTest(0) == Engine::StopPhase::Live);
 }

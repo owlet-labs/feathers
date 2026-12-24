@@ -1216,6 +1216,53 @@ TEST_CASE("fm rack: a key up releases that voice's joint voice once, at the trav
 	CHECK(v1->samplePosForTest(0) <= 64.0 * 4.0);
 }
 
+TEST_CASE("fm rack: a key struck again on a voice whose key was up, with no note-on reaching the holder, begins its One-shot Sample again from the play point; a key held throughout does not") {
+	// THE ROAD: a mono move that retriggers a voice no longer gated reaches the voice manager's own responders and not `resetVoice`, so the holder sees only the gate: down, up, down.
+	Holder h(2);
+	fs::Settings s;
+	s.kind = static_cast<int>(fs::Kind::Sample);
+	s.level = 0.7f;
+	s.samplePlay = 1; // One-shot
+	const DeviceInstanceId id = h.seat(0, s);
+	feathers::rack::RackBridge* b = fr::laneOf(h.storage, 0)->bridge();
+	REQUIRE(fs::loadSample(b->containerSurfaceOf(id), feathers::test::fixtureSamplePath()).ok);
+	b->drain();
+	fr::kAudioOps.resetVoice(h.storage, 0);
+	fr::kAudioOps.resetVoice(h.storage, 1);
+	std::vector<float> l(64), r(64);
+	feathers::device::NoteContext down;
+	down.pitchSemitones = 60.0f;
+	down.gate = true;
+	feathers::device::NoteContext up = down;
+	up.gate = false;
+	const auto block = [&](const feathers::device::NoteContext& n0, const feathers::device::NoteContext& n1) {
+		fr::kAudioOps.beginPerVoiceBlock(h.storage);
+		fr::kAudioOps.processVoice(h.storage, 0, l.data(), r.data(), 64, n0);
+		fr::kAudioOps.processVoice(h.storage, 1, l.data(), r.data(), 64, n1);
+	};
+	for (int i = 0; i < 8; ++i) {
+		block(down, down);
+	}
+	for (int i = 0; i < 4; ++i) {
+		block(up, down); // voice 0's key is up and its One-shot runs on; voice 1's key stays down
+	}
+	const fmx::Voice* v0 = fr::jointVoiceForTest(h.storage, 0);
+	const fmx::Voice* v1 = fr::jointVoiceForTest(h.storage, 1);
+	REQUIRE(v0 != nullptr);
+	REQUIRE(v1 != nullptr);
+	REQUIRE(v0->sampleReleasedForTest(0));
+	const double before = v0->samplePosForTest(0);
+	REQUIRE(before > 64.0 * 8.0); // still reading, well along
+	const double held = v1->samplePosForTest(0);
+	// THE KEY IS STRUCK AGAIN on voice 0: one block of gate. The read is back at the play point, and the release is cleared.
+	block(down, down);
+	CHECK_FALSE(v0->sampleReleasedForTest(0));
+	CHECK(v0->samplePosForTest(0) <= 64.0 * 4.0 + 1.0); // one block from the start (a frame a host sample at the root)
+	CHECK(v0->samplePosForTest(0) > 0.0);
+	// THE VOICE WHOSE KEY WAS HELD THROUGHOUT is not begun again: its read went on by a block.
+	CHECK(v1->samplePosForTest(0) == doctest::Approx(held + 64.0).epsilon(0.02));
+}
+
 // ---------------------------------------------------------------------------------------------
 // SCENES, ENGINE STAGE: a scene stores an offset from the base in span units, and the lane's engine adds `sum_k weight_k * offset_k * span`
 // as one more offset term. The weights are read through the host outside (here a test array standing in for the root's core cells).

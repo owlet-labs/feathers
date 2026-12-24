@@ -584,6 +584,12 @@ public:
 		c.width = state.width;
 		c.snap = state.snap;
 		const double hz = 440.0 * std::exp2((static_cast<double>(note.pitchSemitones) - 69.0) / 12.0);
+		// A KEY STRUCK ON A VOICE WHOSE KEY WAS UP IS A NEW NOTE, though no note-on reached this holder (`resetVoice` is the new voice's; a mono move that retriggers a voice no longer gated, or a re-used id, reaches
+		// only the voice manager's own roads): the gate rising after a block that saw it fall begins the voice again, so a One-shot (or a Gated sample whose release is latched) starts from the play point
+		// and does not run on, released, until it has run off the file. A key held throughout (a legato move, a glide) is no edge.
+		if (startPending_[voice] == 0 && gv.started() && gateHeld_[voice] == 0 && note.gate) {
+			startPending_[voice] = 1;
+		}
 		if (startPending_[voice] != 0 || !gv.started()) {
 			gv.begin(c, rate_, hz, fmsource::noiseSeedFor(voice, note.pitchSemitones));
 			recordVoiceCost(voice); // what the kernel took at this start

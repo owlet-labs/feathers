@@ -13261,7 +13261,7 @@ TEST_CASE("an Oscillator of kind Sample, One-shot, in the Synth's lane sounds it
 // note's One-shot has run off and its voice has ended, nothing sounds again (an earlier block's tail is fine: then zero, not a restart). And the note itself sounds.
 TEST_CASE("an Oscillator of kind Sample, One-shot, in the Synth's lane is exactly silent before a note (kind set, file loaded, switched on) and after the note's voice has ended, and the note sounds, alone and behind a Bus Utility, in Poly, Mono and Legato") {
 	const SamplerFolder folder;
-	const std::string shortFile = folder.write("lane-rest-short.wav", std::vector<float>(9600, 0.25f)); // 0.2 s = 37.5 blocks: it runs off long after the 6-block key, and a restart on the bus would sound for as long again
+	const std::string shortFile = folder.write("lane-rest-short.wav", std::vector<float>(48000, 0.25f)); // 1 s = 187.5 blocks: it runs off long after the 6-block key (the One-shot holds the voice to its end), and a restart on the bus would sound for as long again
 	for (const int mode : { 0, 1, 2 }) {
 		for (const bool bus : { false, true }) {
 			CAPTURE(mode);
@@ -13271,7 +13271,7 @@ TEST_CASE("an Oscillator of kind Sample, One-shot, in the Synth's lane is exactl
 			none.busUtility = bus;
 			none.device = false;
 			none.staged = true;
-			none.blocks = 140;
+			none.blocks = 260;
 			none.offBlock = 6;
 			LaneSampleScript osc = none;
 			osc.device = true;
@@ -13284,12 +13284,21 @@ TEST_CASE("an Oscillator of kind Sample, One-shot, in the Synth's lane is exactl
 			CHECK(std::all_of(oscPre.begin(), oscPre.end(), [](float v) { return v == 0.0f; }));
 			// THE NOTE SOUNDS, from its start: the file's 0.25 while the key is down (blocks 0..5).
 			CHECK(blockMean(run, 2, 5) == doctest::Approx(0.25).epsilon(0.25));
-			// AND WHEN ITS VOICE HAS ENDED (the 9600 frames end in block 38; the voice's 2 ms edge ends inside 41) NOTHING SOUNDS AGAIN, to the bit: a restart at the rest would sound 38 blocks from there, well into this window.
+			// AND WHEN ITS VOICE HAS ENDED (the 48000 frames end in block 188; the voice's 2 ms edge ends inside 191) NOTHING SOUNDS AGAIN, to the bit: a restart at the rest, which the fan road did behind the Bus Utility, sounds from block 190 on.
 			bool silent = true;
-			for (size_t i = 45 * kSamplerBlock; i < run.size(); ++i) {
+			for (size_t i = 200 * kSamplerBlock; i < run.size(); ++i) {
 				silent = silent && run[i] == 0.0f;
 			}
 			CHECK(silent);
+			double peakAfter = 0.0, peakBefore = 0.0;
+			size_t lastLoud = 0;
+			for (size_t i = 0; i < run.size(); ++i) {
+				if (std::fabs(run[i]) > 1e-6f) {
+					lastLoud = i / kSamplerBlock;
+				}
+				(i < 200 * kSamplerBlock ? peakBefore : peakAfter) = std::max(i < 200 * kSamplerBlock ? peakBefore : peakAfter, static_cast<double>(std::fabs(run[i])));
+			}
+			MESSAGE("mode " << mode << " bus " << bus << ": the note sounds to block " << lastLoud << " (peak " << peakBefore << "), peak after block 200 " << peakAfter << " (bound 0), idle blocks " << oscPre.size() / kSamplerBlock);
 		}
 	}
 }

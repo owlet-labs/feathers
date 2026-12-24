@@ -62,6 +62,13 @@ struct OpsFmSource : wavetable::UserHolder {
 	bool gateHeld = false;
 	/// THE SERIAL OF THE SAMPLE THE VOICE WAS LAST HANDED (alone, outside an FM lane).
 	uint64_t adoptedSerial = 0;
+	/// PULLED FROM A BUS INSTANCE (`pullHandBlocks`): a voice instance of the slot (a lane runs one per note). It holds no sample of its own: it reads its bus instance's, as the Sampler's voices do.
+	bool isVoice = false;
+	/// A VOICE'S SAMPLE: the bus instance's running one, taken at the block's start (`pullHandBlocks`). LIFETIME: owned by the bus instance's holder, which parks a replaced sample for the message
+	/// thread to free (`service`); a voice reads it only inside a block, after the pull of that block, and is pulled again before it renders again.
+	const sampler::SampleData* borrowed = nullptr;
+	/// THE BUS INSTANCE ADOPTED THIS BLOCK, for its voices (`beginSharedBlock`): its own `process` must not adopt again in the block they read the sample in.
+	bool sharedThisBlock = false;
 
 	[[nodiscard]] fmx::Controls controlsOf() const {
 		fmx::Controls c;
@@ -88,7 +95,12 @@ struct OpsFmSource : wavetable::UserHolder {
 		}
 		// THE BLOCK'S START IS THIS INSTANCE'S DRAIN: a sample posted on the message thread is taken here (the one it replaces parked for the message thread to free: `service`), and the voice is
 		// handed its view when the serial moved. Audio thread; nothing allocated.
-		sample.slot.adopt();
+		if (!isVoice) {
+			if (!sharedThisBlock) {
+				sample.slot.adopt();
+			}
+			sharedThisBlock = false;
+		}
 		uint64_t serial = 0;
 		(void)adoptedSample(this, &serial);
 		if (serial != adoptedSerial) {
@@ -200,7 +212,8 @@ std::vector<float> samplePeaksSpan(const void* storage, double lo, double hi, in
 void adoptSample(void* storage) noexcept { asOps(storage).sample.slot.adopt(); }
 
 fmx::SampleView adoptedSample(const void* storage, uint64_t* serial) noexcept {
-	const sampler::SampleData* d = asOps(storage).sample.slot.running();
+	const OpsFmSource& ops = asOps(storage);
+	const sampler::SampleData* d = ops.isVoice ? ops.borrowed : ops.sample.slot.running();
 	if (serial != nullptr) {
 		*serial = d != nullptr ? d->serial : 0;
 	}
@@ -335,7 +348,23 @@ const device::AudioOps kAudioOps {
 	        return ops.state.enabled && ops.state.level > 0.0f && !(ops.state.kind == static_cast<int>(Kind::Sample) && ops.voice.sampleQuiet());
         },
     .setSidechain = nullptr,
+    // A VOICE READS ITS BUS INSTANCE'S SAMPLE, at the block's start, after the bus adopted (`beginSharedBlock`): a lane runs one instance per note, and the file is posted to the slot's own.
+    .pullHandBlocks =
+        [](void* storage, const void* source) {
+	        OpsFmSource& ops = asOps(storage);
+	        if (source != storage) {
+		        ops.isVoice = true; // PULLED FROM A BUS INSTANCE: a lane's voice (`setVoice` alone says nothing: a bench instance is told its voice and has no bus instance to read)
+		        ops.borrowed = asOps(source).sample.slot.running();
+	        }
+        },
     .setVoice = [](void* storage, size_t voice) { asOps(storage).voiceSlot = voice; },
+    // THE BUS INSTANCE, WHILE ITS VOICES RUN: the one place a new sample is adopted, before any voice reads it this block.
+    .beginSharedBlock =
+        [](void* storage, const float*, size_t, int) {
+	        OpsFmSource& ops = asOps(storage);
+	        ops.sample.slot.adopt();
+	        ops.sharedThisBlock = true;
+        },
     // THE MESSAGE THREAD'S BEAT: the samples the audio thread retired are freed here (and at the next post).
     .service = [](void* storage) { asOps(storage).sample.slot.collect(); },
     // **A ONE-SHOT SAMPLE HOLDS ITS VOICE PAST THE KEY** until the read has run off its region and its tail has rung out (`fmx::Voice::sampleHolding`), never at the read's end alone.

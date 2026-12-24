@@ -13065,6 +13065,199 @@ TEST_CASE("a Sampler inside a Chain in the Synth's lane plays two notes at their
 TEST_CASE("a one-shot Sampler in the Synth's lane holds its voice past a short key to the sample's end, and the plugin sleeps only after it") { samplerOneShotOutlivesKey(0); }
 TEST_CASE("a one-shot Sampler inside a Chain in the Synth's lane holds its voice past a short key to the sample's end, and the plugin sleeps only after it") { samplerOneShotOutlivesKey(1); }
 
+namespace {
+
+/// A DC SAMPLE PLAYED IN THE SYNTH'S LANE BY ONE DEVICE, with key 60 down from frame `kOn` to block `offBlock`: the Sampler (`sampler`) or the FM Oscillator in Sample kind (One-shot, Loop off), alone
+/// or behind a default Bus Utility (`busUtility`), in voice mode `mode` (0 Poly, 1 Mono, 2 Legato). Not a device (`device` false): the same run without it, to subtract. `swapFile` is loaded at block
+/// `swapBlock` and the sample is cleared at `clearBlock` (-1: never), the Oscillator's own load road (the card's). The left output.
+struct LaneSampleScript {
+	bool device = true;
+	bool sampler = false;
+	bool busUtility = false;
+	int mode = 1;
+	int blocks = 40;
+	int offBlock = 30;
+	std::string swapFile;
+	int swapBlock = -1;
+	int clearBlock = -1;
+};
+
+std::vector<float> laneSampleRun(const SamplerFolder& folder, const std::string& file, const LaneSampleScript& o) {
+	HostedPlugin host;
+	const clap_plugin* p = host.plugin();
+	const auto* chain = static_cast<const clap_plugin_feathers_test_chain*>(p->get_extension(p, CLAP_EXT_FEATHERS_TEST_CHAIN));
+	REQUIRE(chain != nullptr);
+	EventList events;
+	uint32_t slot = UINT32_MAX;
+	if (o.busUtility) {
+		REQUIRE(chain->add_device(p, feathers::fx::busutil::kTraits.tag) != UINT32_MAX); // at its defaults: it changes nothing
+	}
+	if (o.device) {
+		slot = chain->add_device(p, o.sampler ? smp::kTraits.tag : feathers::fx::fmsource::kTraits.tag);
+		REQUIRE(slot != UINT32_MAX);
+		if (o.sampler) {
+			REQUIRE(chain->set_control(p, slot, "Sampler Mode", 1.0)); // One-shot
+		}
+		else {
+			REQUIRE(chain->set_control(p, slot, "Oscillator Kind", 4.0));        // Sample
+			REQUIRE(chain->set_control(p, slot, "Oscillator Sample Play", 1.0)); // One-shot (Loop is Off at its default)
+		}
+	}
+	p->stop_processing(p);
+	p->deactivate(p);
+	REQUIRE(p->activate(p, kSampleRate, 1, kMaxFrames));
+	REQUIRE(p->start_processing(p));
+	events.pushParam(0, static_cast<clap_id>(feathers::ParamId::VoiceMode), static_cast<double>(o.mode));
+	(void)host.run(kSamplerBlock, events);
+	events.clear();
+	(void)host.run(kSamplerBlock, events);
+	if (o.device) {
+		if (o.sampler) {
+			const std::vector<uint8_t> body = folder.bodyFor(file);
+			REQUIRE(chain->edit_device_body(p, slot, body.data(), body.size()));
+		}
+		else {
+			REQUIRE(feathers::fx::fmsource::loadSample(const_cast<void*>(chain->device_storage(p, slot)), file).ok);
+		}
+	}
+	(void)host.run(kSamplerBlock, events);
+	events.pushNote(CLAP_EVENT_NOTE_ON, kOn, 60, 60, 1.0);
+	std::vector<float> left;
+	for (int b = 0; b < o.blocks; ++b) {
+		if (b == o.offBlock) {
+			events.pushNote(CLAP_EVENT_NOTE_OFF, 0, 60, 60, 0.0);
+		}
+		if (o.device && !o.sampler && b == o.swapBlock) {
+			REQUIRE(feathers::fx::fmsource::loadSample(const_cast<void*>(chain->device_storage(p, slot)), o.swapFile).ok);
+		}
+		if (o.device && !o.sampler && b == o.clearBlock) {
+			feathers::fx::fmsource::clearSample(const_cast<void*>(chain->device_storage(p, slot)));
+		}
+		(void)host.run(kSamplerBlock, events);
+		events.clear();
+		p->on_main_thread(p); // the message thread's beat: what the audio thread retired is freed here
+		left.insert(left.end(), host.left().begin(), host.left().begin() + kSamplerBlock);
+	}
+	return left;
+}
+
+/// THE MEAN OF `d` over blocks [from, to), and the first block whose mean magnitude is above `floor` (-1 none).
+double blockMean(const std::vector<float>& d, int from, int to) {
+	double sum = 0.0;
+	for (size_t i = static_cast<size_t>(from) * kSamplerBlock; i < static_cast<size_t>(to) * kSamplerBlock; ++i) {
+		sum += d[i];
+	}
+	return sum / static_cast<double>((to - from) * static_cast<int>(kSamplerBlock));
+}
+int onsetBlock(const std::vector<float>& d, double floor) {
+	for (size_t b = 0; b * kSamplerBlock + kSamplerBlock <= d.size(); ++b) {
+		double sum = 0.0;
+		for (size_t i = 0; i < kSamplerBlock; ++i) {
+			sum += std::fabs(d[b * kSamplerBlock + i]);
+		}
+		if (sum / kSamplerBlock > floor) {
+			return static_cast<int>(b);
+		}
+	}
+	return -1;
+}
+
+} // namespace
+
+// **A ONE-SHOT SAMPLE IN THE OSCILLATOR SOUNDS WHILE THE KEY IS DOWN, WHEREVER IT SITS IN THE LANE.** Alone, the Oscillator runs in the voice stage; behind a Bus Utility it is a fan-out. Both run a
+// VOICE instance, which has to read the sample the slot's bus instance holds (as the Sampler's voices do): without that, each voice was silent and the sample sounded only on the bus instance,
+// when no voice was left, i.e. after the amp envelope had finished. A DC file, so the level is a number: the Sampler's own run of it is the reference for the level, and the Bus Utility is
+// transparent: the same onset and the same level with it as without.
+TEST_CASE("an Oscillator of kind Sample, One-shot, in the Synth's lane sounds its file from the note's start while the key is down, alone and behind a default Bus Utility, in Poly, Mono and Legato") {
+	const SamplerFolder folder;
+	const std::string dc = folder.write("lane-oneshot-dc.wav", std::vector<float>(96000, 0.25f)); // 2 s: it outlasts the key
+	for (const int mode : { 0, 1, 2 }) {
+		LaneSampleScript base;
+		base.mode = mode;
+		LaneSampleScript none = base;
+		none.device = false;
+		LaneSampleScript sampler = base;
+		sampler.sampler = true;
+		const std::vector<float> baseline = laneSampleRun(folder, dc, none);
+		const std::vector<float> reference = minus(laneSampleRun(folder, dc, sampler), baseline);
+		const double level = blockMean(reference, 6, 26);
+		REQUIRE(level > 0.1); // the reference is there: the Sampler adds the file's 0.25 at the voice's gain
+		const int referenceOnset = onsetBlock(reference, 0.5 * level);
+		REQUIRE(referenceOnset >= 0);
+		std::vector<int> onsets;
+		std::vector<double> means;
+		std::vector<std::vector<float>> runs;
+		for (const bool bus : { false, true }) {
+			CAPTURE(mode);
+			CAPTURE(bus);
+			LaneSampleScript osc = base;
+			osc.busUtility = bus;
+			LaneSampleScript without = none;
+			without.busUtility = bus;
+			const std::vector<float> run = minus(laneSampleRun(folder, dc, osc), laneSampleRun(folder, dc, without));
+			// THE OSCILLATOR ADDS THE FILE'S LEVEL THE KEY LONG: by value against the Sampler's DC, not a rendered difference.
+			const double mean = blockMean(run, 6, 26);
+			CHECK(mean == doctest::Approx(level).epsilon(0.25));
+			// AND FROM THE NOTE'S START: the first sounding block is the Sampler's, give or take one.
+			const int onset = onsetBlock(run, 0.5 * level);
+			CHECK(onset >= 0);
+			CHECK(std::abs(onset - referenceOnset) <= 1);
+			onsets.push_back(onset);
+			means.push_back(mean);
+			runs.push_back(run);
+		}
+		// THE BUS UTILITY IS TRANSPARENT: the same onset block, and the same level block by block. THE TOLERANCES, FROM THE SHARE MATH: behind the utility the Oscillator is a fan-out, which adds
+		// the sound at the note's share e (`runFanDevice`: weight w = e/sum = 1, collapse c = max(w, e) = 1, sound ratio r = e/c = e); alone it is added before the voice's own gain, which is the same
+		// e. With one note and a steady share they are the same product up to float rounding, so a block in the steady stretch (6..26) agrees to 1e-4 of the 0.25 file. The share moves only in the
+		// attack and the release (the voice's 2 ms edges, 96 samples at 48 kHz): the fan ramps its weights linearly across the chunk where the voice gain ramps per sample, so a block holding
+		// an edge may differ by at most the edge's length, 96 of 256 samples of the 0.25 file = 0.09375 (measured 0.0777).
+		CHECK(onsets[0] == onsets[1]);
+		double steadyWorst = 0.0, edgeWorst = 0.0;
+		for (size_t b = 0; b < runs[0].size() / kSamplerBlock; ++b) {
+			CAPTURE(b);
+			const int bi = static_cast<int>(b);
+			const double a = blockMean(runs[0], bi, bi + 1);
+			const double c = blockMean(runs[1], bi, bi + 1);
+			const bool steady = bi >= 6 && bi < 26;
+			(steady ? steadyWorst : edgeWorst) = std::max(steady ? steadyWorst : edgeWorst, std::fabs(a - c));
+			CHECK(std::fabs(a - c) < (steady ? 1e-4 : 0.09375));
+		}
+		MESSAGE("mode " << mode << ": Sampler level " << level << " onset " << referenceOnset << "; Oscillator alone " << means[0] << " onset " << onsets[0] << ", behind the utility " << means[1]
+		        << " onset " << onsets[1] << "; worst steady block difference " << steadyWorst << " (bound 1e-4), worst edge block " << edgeWorst << " (bound 0.09375)");
+		CHECK(means[1] == doctest::Approx(means[0]).epsilon(0.001));
+	}
+}
+
+// A SAMPLE SWAPPED OR CLEARED UNDER VOICES THAT READ IT (the voices borrow the bus instance's sample: LIFETIME, run under ASan): the new file's level takes over, and a cleared sample goes quiet,
+// with the message thread freeing what the audio thread retired between the blocks.
+TEST_CASE("an Oscillator of kind Sample in the Synth's lane keeps sounding through a file swapped under its voices and goes quiet when the sample is cleared, alone and behind a Bus Utility") {
+	const SamplerFolder folder;
+	const std::string quiet = folder.write("lane-oneshot-quiet.wav", std::vector<float>(96000, 0.25f));
+	const std::string loud = folder.write("lane-oneshot-loud.wav", std::vector<float>(96000, 0.5f));
+	for (const bool bus : { false, true }) {
+		CAPTURE(bus);
+		LaneSampleScript none;
+		none.device = false;
+		none.busUtility = bus;
+		none.blocks = 60;
+		none.offBlock = 58;
+		const std::vector<float> baseline = laneSampleRun(folder, quiet, none);
+		LaneSampleScript osc = none;
+		osc.device = true;
+		osc.swapFile = loud;
+		osc.swapBlock = 20;
+		osc.clearBlock = 40;
+		const std::vector<float> run = minus(laneSampleRun(folder, quiet, osc), baseline);
+		const double before = blockMean(run, 8, 18);
+		const double swapped = blockMean(run, 24, 38);
+		const double cleared = blockMean(run, 46, 56);
+		REQUIRE(before > 0.1);
+		MESSAGE("bus " << bus << ": before " << before << ", swapped " << swapped << " (ratio " << swapped / before << ", bound 2 +- 25%), cleared " << cleared << " (bound " << 0.02 * before << ")");
+		CHECK(swapped == doctest::Approx(2.0 * before).epsilon(0.25)); // the new file's 0.5 over the old one's 0.25
+		CHECK(std::fabs(cleared) < 0.02 * before);
+	}
+}
+
 TEST_CASE("what a Sampler inside a Rack in the Synth's lane does with two notes today, measured against the same Sampler at the top") {
 	// A FINDING, NOT A PROMISE: the Rack has no voice stage (its chains fan out), so this records how a Sampler inside one sounds, by the
 	// two pitches' amplitudes in what it adds over the synth alone, beside the same at the top of the lane.

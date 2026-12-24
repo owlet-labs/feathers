@@ -1193,6 +1193,52 @@ TEST_CASE("a Drum in the synth's lane: a HOST choke names its note: it fades tha
 	CHECK(laneDrum(all).fadingForTest() == 2);
 }
 
+namespace {
+
+/// THE USER'S SETUP: the FM engine, Mono, a Drum (One-shot, Voices 4) in the lane. Mono hands the one voice to each new note (a move that retriggers it when its key was let go), whatever the Voice Count.
+void seatMonoFmDrum(SynthRig& rig) {
+	rig.params.setBase(static_cast<clap_id>(feathers::ParamId::OscType), static_cast<double>(feathers::OscType::Fm));
+	rig.params.setBase(static_cast<clap_id>(feathers::ParamId::VoiceMode), static_cast<double>(feathers::VoiceMode::Mono));
+	feathers::DeviceRow row = drumRow(61);
+	row.field[static_cast<size_t>(dd::Param::Voices)] = 2.0f; // "4"
+	rig.chain.device[0].row = row;
+	rig.chain.count = 1;
+	seatWithLane(rig, {});
+}
+
+/// KEY 60 STRUCK, LET GO, AND STRUCK AGAIN while the voice is in its release: the first hit rings, the key is up, the second hit lands on the releasing voice.
+void strikeReleaseStrike(SynthRig& rig, int32_t first, int32_t second) {
+	const int64_t zero = static_cast<int64_t>(rig.synth.samplesRenderedForTest());
+	rig.synth.noteOn(0, 60, first, 1.0);
+	rig.render(zero, zero + 2048, 64, zero);
+	REQUIRE(laneDrum(rig).strikesForTest() == 1u);
+	rig.synth.noteOff(0, 60, first, 0.0);
+	rig.render(zero + 2048, zero + 2048 + 64, 64, zero);
+	REQUIRE(rig.synth.managedVoiceCount() == 1); // the voice is still there, in its release
+	rig.synth.noteOn(0, 60, second, 1.0);
+	rig.render(zero + 2048 + 64, zero + 2048 + 64 + 512, 64, zero);
+}
+
+} // namespace
+
+TEST_CASE("a Drum in the synth's lane, FM engine, Mono: the key struck again on the releasing voice under a new host id leaves the new hit sounding and does not fade either hit") {
+	SynthRig rig;
+	seatMonoFmDrum(rig);
+	strikeReleaseStrike(rig, 1, 2);
+	CHECK(laneDrum(rig).strikesForTest() == 2u);
+	CHECK(laneDrum(rig).fadingForTest() == 0);
+	CHECK(laneDrum(rig).soundingForTest() == 2);
+}
+
+TEST_CASE("a Drum in the synth's lane, FM engine, Mono: the same sequence with no host ids (-1) is unchanged: two hits, none fading") {
+	SynthRig rig;
+	seatMonoFmDrum(rig);
+	strikeReleaseStrike(rig, -1, -1);
+	CHECK(laneDrum(rig).strikesForTest() == 2u);
+	CHECK(laneDrum(rig).fadingForTest() == 0);
+	CHECK(laneDrum(rig).soundingForTest() == 2);
+}
+
 TEST_CASE("an arp upstream of a Drum (in the fx lane before it, or in the strip): every step strikes the drum, stamped at its sample's place in the tick, none dropped as stale (2026-12-23: a step off the tick's start was dropped)") {
 	// THE STEPS ARE THE ARP'S OWN: the held chord at 120 bpm steps every 6000 samples from 0 ("arp in the synth: its steps reach the
 	// voices on their own samples"), and 6000 is not a multiple of the tick, so every step after the first falls inside one.

@@ -317,6 +317,7 @@ private:
 	fx::WetHighpass hp_ {};
 	float hpLog2_ = 0.0f;
 	WetCloud cloud_ {};
+	fx::CentreBalance centre_ {};
 	bool analysing_ = false;
 	int coreOs_ = 1;
 	HalfbandUp upIn_ {};

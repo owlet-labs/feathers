@@ -932,6 +932,7 @@ std::pair<std::vector<float>, std::vector<float>> renderConv(int convMode, float
 	s.mix = 1.0f;
 	s.convMode = convMode;
 	s.convBlend = b;
+	s.balance = static_cast<float>(fv::kBalanceOffLog2); // the convolution's arithmetic, not the centre
 	fv::Featherverb dev;
 	dev.setTarget(s);
 	dev.prepare(48000.0);
@@ -4441,6 +4442,7 @@ TEST_CASE("Featherverb's Dub is the dry whole plus the wet of an input scaled by
 		dub.convMode = conv;
 		dub.mix = 0.5f;
 		dub.dub = true;
+		dub.balance = static_cast<float>(fv::kBalanceOffLog2);
 		fv::Settings wet = dub;
 		wet.dub = false;
 		wet.mix = 1.0f;
@@ -4496,6 +4498,7 @@ TEST_CASE("Featherverb's HP Wet is a 24 dB/oct highpass on the reverb and the co
 		fv::Settings off;
 		off.mix = 1.0f;
 		off.convMode = conv;
+		off.balance = static_cast<float>(fv::kBalanceOffLog2);
 		fv::Settings on = off;
 		on.hpWet = static_cast<float>(std::log2(corner));
 		const auto [wl, wr] = renderSettings(off, x);
@@ -4617,13 +4620,14 @@ constexpr uint64_t kDefaultRenderHash = 5182905286681133464ull;
 #endif
 
 #if FEATHERS_PINNED_PLATFORM
-// THE DEFAULT SOUND, pinned to the bit: the hash of the device's output at its defaults, per convolution mode, as it was
-// before HP Wet, Sub Thru and Dub. The value cases above say what those do; this says that off, they do nothing.
-TEST_CASE("Featherverb's default sound is bit-identical to the pinned render, in the reverb and every convolution mode") {
+// THE SOUND WITH THE NEW CONTROLS OFF, pinned to the bit: the hash of the device's output, per convolution mode, as it
+// was before HP Wet, Sub Thru, Dub and Balance. The value cases say what those do; this says that off, they do nothing.
+TEST_CASE("Featherverb with its wet controls off is bit-identical to the pinned render, in the reverb and every convolution mode") {
 	uint64_t hash = 1469598103934665603ull;
 	for (const int conv : { fv::kConvOff, fv::kConvParallel, fv::kConvSeries, fv::kConvExciter }) {
 		fv::Settings s;
 		s.convMode = conv;
+		s.balance = static_cast<float>(fv::kBalanceOffLog2);
 		fv::Featherverb dev;
 		dev.setTarget(s);
 		dev.prepare(48000.0);
@@ -4650,7 +4654,8 @@ TEST_CASE("Featherverb's default sound is bit-identical to the pinned render, in
 
 TEST_CASE("Featherverb's click picture leans as far as the click's own audio does, band by band") {
 	constexpr size_t kTotal = 48 * 512;
-	const fv::Settings defaults;
+	fv::Settings defaults;
+	defaults.balance = static_cast<float>(fv::kBalanceOffLog2); // the reverb's own lean, which Balance would pay back
 	fv::Settings wet = defaults;
 	wet.mix = 1.0f;
 	fv::Featherverb dev;
@@ -4690,4 +4695,178 @@ TEST_CASE("Featherverb's click picture leans as far as the click's own audio doe
 		leftmost = std::max(leftmost, heardDb);
 	}
 	CHECK(leftmost > 3.0); // the lean is there to be got wrong
+}
+
+//--------------------------------------------------------------------------------------------------//
+// BALANCE: THE SELF-CORRECTING CENTRE                                                              //
+//--------------------------------------------------------------------------------------------------//
+
+namespace {
+
+/// Two unrelated noises, the right one `rightGain` of the left's level.
+struct StereoNoise {
+	uint32_t a = 1u, b = 7u;
+	void fill(std::vector<float>& l, std::vector<float>& r, float leftGain, float rightGain) {
+		const auto next = [](uint32_t& s) {
+			s = s * 1664525u + 1013904223u;
+			return static_cast<float>(s >> 16) / 32768.0f - 1.0f;
+		};
+		for (size_t i = 0; i < l.size(); ++i) {
+			l[i] = 0.2f * leftGain * next(a);
+			r[i] = 0.2f * rightGain * next(b);
+		}
+	}
+};
+
+double energy(const std::vector<float>& x, size_t from, size_t to) {
+	double sum = 0.0;
+	for (size_t i = from; i < to; ++i) {
+		sum += static_cast<double>(x[i]) * x[i];
+	}
+	return sum;
+}
+
+double dbOf(double left, double right) { return 10.0 * std::log10(left / right); }
+
+} // namespace
+
+TEST_CASE("Centre balance pays a lean back: after a stretch on the left the level leans right, and the whole evens out") {
+	constexpr size_t kSecond = 48000;
+	feathers::fx::CentreBalance centre;
+	centre.prepare(48000.0);
+	centre.set(1.0);
+	StereoNoise noise;
+	std::vector<float> l(6 * kSecond), r(6 * kSecond);
+	std::vector<float> a(2 * kSecond), b(2 * kSecond), c(4 * kSecond), d(4 * kSecond);
+	noise.fill(a, b, 1.0f, 0.5f); // 6 dB to the left for two seconds
+	noise.fill(c, d, 1.0f, 1.0f); // then even
+	std::copy(a.begin(), a.end(), l.begin());
+	std::copy(b.begin(), b.end(), r.begin());
+	std::copy(c.begin(), c.end(), l.begin() + 2 * kSecond);
+	std::copy(d.begin(), d.end(), r.begin() + 2 * kSecond);
+	const std::vector<float> inL = l, inR = r;
+	centre.process(l.data(), r.data(), static_cast<int>(l.size()));
+	// Under the lean: most of it taken out, once settled.
+	CHECK(std::fabs(dbOf(energy(l, kSecond, 2 * kSecond), energy(r, kSecond, 2 * kSecond))) < 1.5);
+	// PAID BACK: the input is even from 2 s, what comes out leans right, and that repays most of what the left was
+	// given (not all: the total forgets).
+	CHECK(dbOf(energy(l, 2 * kSecond, 2 * kSecond + kSecond / 2), energy(r, 2 * kSecond, 2 * kSecond + kSecond / 2)) < -0.3);
+	const double debt = energy(l, 0, 2 * kSecond) - energy(r, 0, 2 * kSecond);
+	const double repaid = energy(r, 2 * kSecond, l.size()) - energy(l, 2 * kSecond, l.size());
+	CHECK(debt > 0.0);
+	CHECK(repaid > 0.5 * debt);
+	// And over all of it left and right are nearer than they went in.
+	CHECK(std::fabs(dbOf(energy(l, 0, l.size()), energy(r, 0, r.size())))
+	      < 0.35 * std::fabs(dbOf(energy(inL, 0, inL.size()), energy(inR, 0, inR.size()))));
+	// PER-CHANNEL GAINS, constant power: every sample is its input times a gain, and the two squares sum to 2.
+	for (size_t i = kSecond; i < l.size(); i += 4801) {
+		const double gl = static_cast<double>(l[i]) / inL[i];
+		const double gr = static_cast<double>(r[i]) / inR[i];
+		CHECK(gl * gl + gr * gr == doctest::Approx(2.0).epsilon(0.01));
+	}
+}
+
+TEST_CASE("Centre balance holds its total through a short silence, lets it go over a long one, and off is untouched") {
+	constexpr size_t kSecond = 48000;
+	StereoNoise noise;
+	std::vector<float> l(2 * kSecond), r(2 * kSecond);
+	for (const double silence : { 0.5, 12.0 }) {
+		CAPTURE(silence);
+		feathers::fx::CentreBalance centre;
+		centre.prepare(48000.0);
+		centre.set(1.0);
+		noise.fill(l, r, 1.0f, 0.5f);
+		centre.process(l.data(), r.data(), static_cast<int>(l.size()));
+		std::vector<float> z(static_cast<size_t>(silence * kSecond), 0.0f), y = z;
+		centre.process(z.data(), y.data(), static_cast<int>(z.size()));
+		std::vector<float> a(4800, 0.1f), b(4800, 0.1f);
+		centre.process(a.data(), b.data(), 4800);
+		const double tilt = dbOf(energy(a, 1200, 2400), energy(b, 1200, 2400));
+		if (silence < 1.0) {
+			CHECK(tilt < -2.0); // still owed to the right
+		}
+		else {
+			CHECK(std::fabs(tilt) < 0.2);
+		}
+	}
+	feathers::fx::CentreBalance off;
+	off.prepare(48000.0);
+	off.set(0.0);
+	noise.fill(l, r, 1.0f, 0.25f);
+	const std::vector<float> inL = l, inR = r;
+	off.process(l.data(), r.data(), static_cast<int>(l.size()));
+	CHECK(l == inL);
+	CHECK(r == inR);
+}
+
+TEST_CASE("Centre balance does not depend on where the blocks are cut") {
+	StereoNoise noise;
+	std::vector<float> l(48000), r(48000);
+	noise.fill(l, r, 1.0f, 0.4f);
+	std::vector<float> l2 = l, r2 = r;
+	feathers::fx::CentreBalance whole, cut;
+	for (auto* c : { &whole, &cut }) {
+		c->prepare(48000.0);
+		c->set(0.5);
+	}
+	whole.process(l.data(), r.data(), 48000);
+	const int blocks[] = { 1, 37, 64, 511, 3 };
+	for (int at = 0, k = 0; at < 48000; ++k) {
+		const int n = std::min(blocks[k % 5], 48000 - at);
+		cut.process(l2.data() + at, r2.data() + at, n);
+		at += n;
+	}
+	CHECK(l == l2);
+	CHECK(r == r2);
+}
+
+TEST_CASE("Featherverb's Balance, per engine: the wet's left and right even out over 3 s windows and its width stays") {
+	constexpr size_t kSecond = 48000;
+	constexpr size_t kTotal = 24 * kSecond;
+	CHECK(fv::Settings {}.balance == static_cast<float>(fv::kBalanceDefaultLog2));
+	for (int engine = 0; engine < fv::kModes; ++engine) {
+		CAPTURE(engine);
+		double worst[2] {};
+		double width[2] {}; // side over mid, as heard
+		double spread[2] {}; // side over mid with the two channels level-matched: width, whatever the pan
+		for (int on = 0; on < 2; ++on) {
+			fv::Settings s;
+			s.sizeMode = engine;
+			s.mix = 1.0f;
+			if (on == 0) {
+				s.balance = static_cast<float>(fv::kBalanceOffLog2);
+			}
+			// Plucks, four a second: transients and tails both.
+			std::vector<float> x(kTotal);
+			uint32_t seed = 3u;
+			for (size_t i = 0; i < x.size(); ++i) {
+				seed = seed * 1664525u + 1013904223u;
+				const float env = std::exp(-static_cast<float>(i % (kSecond / 4)) / 1500.0f);
+				x[i] = 0.4f * env * (static_cast<float>(seed >> 16) / 32768.0f - 1.0f);
+			}
+			const auto [l, r] = renderSettings(s, x);
+			// Sliding 3 s windows, a second apart, once the first 6 s have let the loop settle.
+			for (size_t at = 6 * kSecond; at + 3 * kSecond <= kTotal; at += kSecond) {
+				worst[on] = std::max(worst[on], std::fabs(dbOf(energy(l, at, at + 3 * kSecond), energy(r, at, at + 3 * kSecond))));
+			}
+			double mid = 0.0, side = 0.0;
+			for (size_t i = 6 * kSecond; i < kTotal; ++i) {
+				mid += 0.25 * (l[i] + r[i]) * (l[i] + r[i]);
+				side += 0.25 * (l[i] - r[i]) * (l[i] - r[i]);
+			}
+			width[on] = side / mid;
+			double lr = 0.0;
+			for (size_t i = 6 * kSecond; i < kTotal; ++i) {
+				lr += static_cast<double>(l[i]) * r[i];
+			}
+			const double rho = lr / std::sqrt(energy(l, 6 * kSecond, kTotal) * energy(r, 6 * kSecond, kTotal));
+			spread[on] = (1.0 - rho) / (1.0 + rho);
+		}
+		std::printf("balance engine %-8s worst 3 s window L/R: off %5.2f dB, on %5.2f dB; side/mid: off %.3f, on %.3f; level-matched: off %.3f, on %.3f\n",
+		            fv::kSizeModeNames[engine], worst[0], worst[1], width[0], width[1],
+		            spread[0], spread[1]);
+		CHECK(worst[1] <= std::max(0.75, 0.5 * worst[0]));
+		CHECK(spread[1] > 0.9 * spread[0]);
+		CHECK(spread[1] < 1.1 * spread[0]);
+	}
 }

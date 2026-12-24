@@ -22,6 +22,7 @@
 #pragma once
 
 #include "device/registry.h"
+#include "fx/centre_balance.h"
 #include "fx/featherverb/featherverb_cloud.h"
 #include "fx/fx_tenant.h"
 #include "fx/wet_highpass.h"
@@ -125,6 +126,7 @@ enum class Param : int {
 	HpWet,     ///< a highpass on the wet (reverb and convolution), log2(Hz); off at the bottom (`fx/wet_highpass.h`)
 	SubThru,   ///< gives back from the dry what HP Wet took
 	Dub,       ///< Mix becomes the send into the reverb and the convolution; the dry passes whole, the wet at unity
+	Balance,   ///< the wet's self-correcting centre (`fx/centre_balance.h`), log2(seconds); off at the bottom
 
 	kCount,
 };
@@ -228,6 +230,12 @@ inline constexpr float kOwlDecayTrimDb[11] = { 0.0f, -4.6f, -9.3f, -10.7f, -14.1
 inline constexpr float kWetCeiling = 1.0f; // 0 dBFS
 inline constexpr double kWetLimiterReleaseSeconds = 0.1;
 inline constexpr double kWetLookaheadSeconds = 0.0015;
+
+/// **BALANCE: THE TIME OVER WHICH THE WET'S LEFT AND RIGHT EVEN OUT**, log2(seconds) from a quarter of a second to twelve;
+/// the bottom is off (`Unit::LogSeconds`' own "no time at all"). Three seconds by default.
+inline constexpr double kBalanceOffLog2 = -2.0;                  // log2(0.25)
+inline constexpr double kBalanceMaxLog2 = 3.584962500721156;     // log2(12)
+inline constexpr double kBalanceDefaultLog2 = 1.584962500721156; // log2(3)
 
 /// **HPF AND LPF OVER THE WHOLE BAND** (backlog LB 2026-10-04: the LPF and HPF cover the full range).
 /// Each is a corner in Hz, stored as log2(Hz) (`Unit::LogHertz`: equal travel per octave),
@@ -575,6 +583,18 @@ inline constexpr fx::ParamDesc kParamDescs[] = {
      .tooltip = "Mix becomes a SEND into the reverb and the convolution and the dry passes at full level beside it. "
                 "Pull the send down and the tail keeps washing out",
      .shortName = "Dub"},
+    {.key = "featherverb_balance", .name = "Featherverb Balance",
+     .min = kBalanceOffLog2,
+     .max = kBalanceMaxLog2,
+     .def = kBalanceDefaultLog2,
+     .stepped = false,
+     .unit = fx::ParamUnit::LogSeconds,
+     .names = {},
+     .modulatable = true,
+     .offsetsMayLeaveRange = false,
+     .tooltip = "Keeps the reverb centred over time: a stretch that leans to one side is paid back on the other, over "
+                "about this long. Width is left alone. At the bottom, off",
+     .shortName = "Balance"},
 };
 static_assert(std::size(kParamDescs) == static_cast<size_t>(Param::kCount));
 
@@ -601,6 +621,7 @@ struct Settings {
 	float hpWet = static_cast<float>(fx::kWetHighpassLog2Min); ///< log2(Hz); at the bottom, off
 	bool subThru = false;
 	bool dub = false;
+	float balance = static_cast<float>(kBalanceDefaultLog2); ///< log2(seconds); at the bottom, off
 
 	friend bool operator==(const Settings&, const Settings&) = default;
 };

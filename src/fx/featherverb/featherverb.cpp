@@ -108,6 +108,7 @@ Row rowOf(const State& state) {
 	set(Param::HpWet, s.hpWet);
 	set(Param::SubThru, s.subThru ? 1.0f : 0.0f);
 	set(Param::Dub, s.dub ? 1.0f : 0.0f);
+	set(Param::Balance, s.balance);
 	return row;
 }
 
@@ -144,6 +145,7 @@ State stateOf(const Row& row, size_t fieldsPresent) {
 	s.hpWet = read(Param::HpWet);
 	s.subThru = read(Param::SubThru) >= 0.5f;
 	s.dub = read(Param::Dub) >= 0.5f;
+	s.balance = read(Param::Balance);
 	return out;
 }
 
@@ -207,6 +209,7 @@ void Featherverb::prepare(double sampleRate) {
 	limiterGr_.prepare(sampleRate_);
 	aurora_.prepare(sampleRate_);
 	cloud_.prepare(sampleRate_);
+	centre_.prepare(sampleRate_);
 	mixCoeff_ = static_cast<float>(1.0 - std::exp(-1.0 / (kMixSmoothingSeconds * sampleRate_)));
 	convCoeff_ = static_cast<float>(1.0 - std::exp(-1.0 / (kConvGainSeconds * sampleRate_)));
 	// THE CONVOLUTION, sized for the longest IR a file may bring, and its IR made at this rate: the file's,
@@ -277,6 +280,7 @@ void Featherverb::reset() noexcept {
 	// HP WET AND THE PICTURE, holding no past.
 	hp_.reset();
 	cloud_.reset();
+	centre_.reset();
 }
 
 void Featherverb::publish() noexcept {
@@ -755,6 +759,10 @@ void Featherverb::processStereo(float* left, float* right, int frames) noexcept 
 		cloud_.reset();
 	}
 	analysing_ = analysing;
+	// BALANCE, latched for the call. Not on the mono road, which keeps only the left channel.
+	centre_.set(left != right && target_.balance > static_cast<float>(kBalanceOffLog2) + 1.0e-6f
+	                ? std::exp2(static_cast<double>(std::min(target_.balance, static_cast<float>(kBalanceMaxLog2))))
+	                : 0.0);
 	const bool dub = target_.dub;
 	float sendGain[kChunk]; // Dub's share of what goes in: Mix, gliding; 1 without Dub
 	float inGain[kChunk];
@@ -1122,6 +1130,8 @@ void Featherverb::processStereo(float* left, float* right, int frames) noexcept 
 				wetR[k] = hp_.wet(1, wetR[k]);
 			}
 		}
+		// THE CENTRE: what leans is paid back, on the wet as it will be heard (its linked limiter keeps the balance).
+		centre_.process(wetL, wetR, n);
 		// THE WET'S SAFETY CEILING (`kWetCeiling`, `dsp/lookahead_limiter.h`): a stereo-linked LOOKAHEAD limiter, the wet
 		// delayed by `kWetLookaheadSeconds` and the gain ramped across it, so no sample passes the ceiling and none
 		// is squared off on the way (backlog LD). Below the ceiling it is a pure delay. The delay runs whether or not

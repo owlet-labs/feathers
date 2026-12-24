@@ -163,6 +163,11 @@ TEST_CASE("featherverb window: Sub Thru is greyed unless HP Wet filters a dry Mi
 	u.set(P::Dub, 0.0);
 	u.set(P::Mix, 0.0);
 	CHECK_FALSE(subThru());
+	// BALANCE is on the face and reads "off" at its bottom, three seconds by default.
+	REQUIRE(u.shown(P::Balance));
+	CHECK(dynamic_cast<ui::Knob*>(u.at(P::Balance))->printedText() == "3s");
+	u.set(P::Balance, fv::kBalanceOffLog2);
+	CHECK(dynamic_cast<ui::Knob*>(u.at(P::Balance))->printedText() == "off");
 
 	const auto knob = [&](P p) { return dynamic_cast<ui::Knob*>(u.at(p))->enabled(); };
 	for (const int conv : { fv::kConvOff, fv::kConvParallel, fv::kConvOnly }) {

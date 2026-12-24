@@ -482,14 +482,15 @@ FeatherverbExpanded::FeatherverbExpanded(backplane::DeviceHost& host, WidgetRegi
 		return MasterStrip::Slot { cell, w, h };
 	};
 	const float knobH = Knob::columnHeight(kKnobDiameter);
-	master_->setSlots({ slot(fv::Param::HpWet, 70.0f, knobH), slot(fv::Param::SubThru, 68.0f, SwitchChip::kHeight),
-	                    slot(fv::Param::Width, 70.0f, knobH), slot(fv::Param::Mix, 70.0f, knobH) });
+	master_->setSlots({ slot(fv::Param::HpWet, 64.0f, knobH), slot(fv::Param::SubThru, 60.0f, SwitchChip::kHeight),
+	                    slot(fv::Param::Width, 64.0f, knobH), slot(fv::Param::Balance, 64.0f, knobH),
+	                    slot(fv::Param::Mix, 64.0f, knobH) });
 	addChild(master_.get());
 }
 
 FeatherverbExpanded::~FeatherverbExpanded() {
 	// THE STRIP'S CELLS belong to the base, which outlives it: taken out before either goes.
-	for (const fv::Param p : { fv::Param::HpWet, fv::Param::SubThru, fv::Param::Width, fv::Param::Mix }) {
+	for (const fv::Param p : { fv::Param::HpWet, fv::Param::SubThru, fv::Param::Width, fv::Param::Balance, fv::Param::Mix }) {
 		if (visage::Frame* cell = cellOf(static_cast<size_t>(p)); cell != nullptr && cell->parent() == master_.get()) {
 			master_->removeChild(cell);
 		}
@@ -596,10 +597,10 @@ void FeatherverbExpanded::resized() {
 	seat(fv::Param::Dub, kPad + 108.0f, chipY, 56.0f, SwitchChip::kHeight);
 	face(fv::Param::InputGain, kKnobDiameter);
 	seat(fv::Param::InputGain, kPad + 176.0f, kMasterY + 0.5f * (kMasterHeight - knobH), 70.0f, knobH);
-	for (const fv::Param p : { fv::Param::HpWet, fv::Param::Width, fv::Param::Mix }) {
+	for (const fv::Param p : { fv::Param::HpWet, fv::Param::Width, fv::Param::Balance, fv::Param::Mix }) {
 		face(p, kKnobDiameter);
 	}
-	for (const fv::Param p : { fv::Param::HpWet, fv::Param::SubThru, fv::Param::Width, fv::Param::Mix }) {
+	for (const fv::Param p : { fv::Param::HpWet, fv::Param::SubThru, fv::Param::Width, fv::Param::Balance, fv::Param::Mix }) {
 		if (visage::Frame* f = cellOf(static_cast<size_t>(p)); f != nullptr) {
 			f->setVisible(true);
 		}

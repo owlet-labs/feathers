@@ -15,4 +15,7 @@ The **wet cloud** is the hero: what comes back, placed left to right by its bala
 frequency, brighter when louder. While nothing plays it shows what one click would give at these settings. High pass
 and Low pass are lines on it.
 
+**Balance** keeps the reverb centred over time without narrowing it: what has leaned to one side is paid back on the
+other, over about the time set. At the bottom it is off.
+
 **Dub** turns Mix into the send: the dry passes whole, and pulling Mix down lets the tail wash out.

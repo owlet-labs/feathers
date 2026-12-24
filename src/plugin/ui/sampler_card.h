@@ -71,6 +71,11 @@ public:
 		std::function<double()> seam;
 		/// THE PLOT'S TOP BAND IS THE WAVE'S (the FM Oscillator's Sample row): the file's name and Load are frames drawn over the wave, not a band above it.
 		bool labelOverWave = false;
+		/// END STAYS AFTER START UNDER THE HAND (the FM Oscillator's Sample row): a dragged Start stops a `kMinSpan` short of End and a dragged End a `kMinSpan` past Start. An End at or before Start reads as
+		/// the file's end (the engine's law, which stays), so a handle taken across the other would jump the region to the end of the file instead of ending it where the handle is.
+		bool endAfterStart = false;
+		/// THE PLOT PAINTS THE FILE'S NAME AND LOAD itself, behind the markers (so a handle is never under the name): called once a frame after the wave, before the loop band and the markers.
+		std::function<void(visage::Canvas&)> paintOverlay;
 		/// WHAT THE PLOT SAYS UNDER THE POINTER AWAY FROM EVERY MARKER (the tooltip), when it says anything.
 		std::function<std::string()> hint;
 	};
@@ -101,10 +106,13 @@ public:
 	/// TEST SEAMS: drive a marker as a hand does (press, move, release), and whether the loop's markers show.
 	void dragForTest(int marker, float fromX, float toX);
 	[[nodiscard]] bool loopShownForTest() const { return loopShown(); }
+	[[nodiscard]] const std::string& paintOrderForTest() const noexcept { return paintOrder_; }
 
 	static constexpr float kInset = 4.0f;
 	static constexpr float kLabelHeight = 12.0f;
 	static constexpr float kGrabPixels = 7.0f;
+	/// THE LEAST SHARE OF THE FILE BETWEEN START AND END that a hand leaves (`Roads::endAfterStart`).
+	static constexpr double kMinSpan = 0.001;
 
 private:
 	[[nodiscard]] bool loopShown() const;
@@ -121,6 +129,7 @@ private:
 	DeviceControl* loop_;
 	int dragging_ = -1;
 	mutable std::string hint_;
+	std::string paintOrder_; ///< what the last draw painted, in order: w the wave, o the overlay, m the markers (a case reads it)
 };
 
 /// **THE LOAD BUTTON** on the card and in its window (the window holds all the card does): a press opens the file dialog. It edits no

@@ -74,6 +74,12 @@ double SampleStrip::markerFraction(int m) const {
 }
 
 double SampleStrip::valueAt(int m, double f) const {
+	if (roads_.endAfterStart && m == 0) {
+		return std::min(f, std::max(0.0, end_->value() - kMinSpan));
+	}
+	if (roads_.endAfterStart && m == 1) {
+		return std::max(f, std::min(start_->value() + kMinSpan, 1.0));
+	}
 	if (m < 2 || !roads_.loopOfRegion) {
 		return f;
 	}
@@ -209,6 +215,8 @@ void SampleStrip::draw(visage::Canvas& canvas) {
 		canvas.setColor(withAlpha(kMuted, 0.9f));
 		canvas.text("drop a WAV, AIFF or FLAC here, or click to open one", font(kKnobReadoutSize), visage::Font::kCenter, 0.0f, mid - 6.0f, w, 12.0f);
 	}
+	paintOrder_.clear();
+	paintOrder_ += 'w'; // the wave
 	// THE LOOP, while it is on: a band between its two markers.
 	if (loopShown()) {
 		const float l0 = xOf(std::min(markerFraction(2), markerFraction(3)));
@@ -225,7 +233,13 @@ void SampleStrip::draw(visage::Canvas& canvas) {
 		canvas.setColor(withAlpha(kAccent, 0.35f));
 		canvas.rectangle(xOf(s0), top, std::max(1.0f, xOf(s1) - xOf(s0)), wave);
 	}
+	// THE FILE'S NAME AND LOAD (the FM Oscillator's Sample row), painted here so the markers go over them: a handle is never under the name.
+	if (roads_.paintOverlay) {
+		roads_.paintOverlay(canvas);
+		paintOrder_ += 'o';
+	}
 	if (!roads_.pointsNeedFile || !peaks.empty()) {
+		paintOrder_ += 'm';
 		canvas.setColor(kAccent);
 		for (const float x : { x0, x1 }) {
 			canvas.segment(x, top, x, top + wave, 1.2f, true);

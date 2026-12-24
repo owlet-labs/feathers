@@ -316,13 +316,15 @@ const device::AudioOps kAudioOps {
 	        }
 	        asOps(storage).state = stateOf(row, take);
         },
-    // THE NOTE'S PITCH (glide and bend folded in), read every render. On the bus a new gate restarts the one head.
+    // THE NOTE'S PITCH (glide and bend folded in), read every render. A new gate restarts the head.
     .setNoteContext =
         [](void* storage, const device::NoteContext& note) {
 	        OpsSampler& ops = asOps(storage);
 	        ops.notePitch = note.pitchSemitones;
 	        ops.gate = note.gate;
-	        if (!ops.isVoice && note.gate && !ops.lastGate) {
+	        // A GATE RISING after a block that saw it fall is a new note: on the bus the one head restarts, and a VOICE instance that a voice manager's own road re-struck (a legato or mono move onto a voice whose key was up reaches no `reset`) restarts its read,
+	        // which would otherwise run on, or stay run off, until the voice's envelope had ended and a fresh voice took the next note. A fresh voice meets it already pending (`reset`).
+	        if (note.gate && !ops.lastGate) {
 		        ops.startPending = true;
 	        }
 	        ops.lastGate = note.gate;

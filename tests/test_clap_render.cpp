@@ -12880,6 +12880,50 @@ std::vector<float> minus(const std::vector<float>& a, const std::vector<float>& 
 	return d;
 }
 
+/// A SAMPLER ONE-SHOT IN THE SYNTH'S LANE, one voice mode, key 60 struck at frame `kOn`, let go at `offAt`, and struck again at `again` (frames from the first block's start), with host ids 1 and 2 or none: the left output.
+/// (`file` empty: the same run with no Sampler, to subtract.)
+std::vector<float> samplerRestrikeRun(const SamplerFolder& folder, const std::string& file, int mode, bool ids, uint32_t offAt, uint32_t again, int blocks) {
+	HostedPlugin host;
+	const clap_plugin* p = host.plugin();
+	const auto* chain = static_cast<const clap_plugin_feathers_test_chain*>(p->get_extension(p, CLAP_EXT_FEATHERS_TEST_CHAIN));
+	REQUIRE(chain != nullptr);
+	EventList events;
+	if (!file.empty()) {
+		const uint32_t slot = chain->add_device(p, smp::kTraits.tag);
+		REQUIRE(slot != UINT32_MAX);
+		REQUIRE(chain->set_control(p, slot, "Sampler Mode", 1.0)); // One-shot
+		p->stop_processing(p);
+		p->deactivate(p);
+		REQUIRE(p->activate(p, kSampleRate, 1, kMaxFrames));
+		REQUIRE(p->start_processing(p));
+		(void)host.run(kSamplerBlock, events);
+		const std::vector<uint8_t> body = folder.bodyFor(file);
+		REQUIRE(chain->edit_device_body(p, slot, body.data(), body.size()));
+	}
+	events.pushParam(0, static_cast<clap_id>(feathers::ParamId::VoiceMode), static_cast<double>(mode));
+	(void)host.run(kSamplerBlock, events);
+	events.clear();
+	std::vector<float> left;
+	for (int b = 0; b < blocks; ++b) {
+		const uint32_t start = static_cast<uint32_t>(b) * kSamplerBlock;
+		const auto inBlock = [&](uint32_t at) { return at >= start && at < start + kSamplerBlock; };
+		if (inBlock(kOn)) {
+			events.pushNote(CLAP_EVENT_NOTE_ON, kOn - start, 60, ids ? 1 : -1, 1.0);
+		}
+		if (inBlock(offAt)) {
+			events.pushNote(CLAP_EVENT_NOTE_OFF, offAt - start, 60, ids ? 1 : -1, 0.0);
+		}
+		if (inBlock(again)) {
+			events.pushNote(CLAP_EVENT_NOTE_ON, again - start, 60, ids ? 2 : -1, 1.0);
+		}
+		(void)host.run(kSamplerBlock, events);
+		events.clear();
+		left.insert(left.end(), host.left().begin(), host.left().begin() + kSamplerBlock);
+	}
+	return left;
+}
+
+
 /// TWO NOTES (60, root, and 67) IN THE SYNTH'S LANE AT `depth`: each voice's sampler adds the file read at its own pitch, times the
 /// voice's own gain, which a DC file (0.25) measures by value in the same run shape. One buffer in the process for the two voices.
 void samplerTwoVoices(int depth) {
@@ -12978,6 +13022,42 @@ void samplerOneShotOutlivesKey(int depth) {
 }
 
 } // namespace
+
+TEST_CASE("a one-shot Sampler in the Synth's lane struck again while its voice still sounds restarts its read at the play point, in Mono and Legato, with host ids and without, whether the first read is still running or has run off the file (by value against the voice's own gain)") {
+	const SamplerFolder folder;
+	// A SHORT FILE: 6000 frames (an eighth of a second), so the first note's read has run off long before the voice's release is over.
+	constexpr size_t kFileFrames = 6000;
+	std::vector<float> rampFrames(kFileFrames);
+	for (size_t i = 0; i < rampFrames.size(); ++i) {
+		rampFrames[i] = static_cast<float>(i) / static_cast<float>(kFileFrames); // the value IS the frame, 0 .. 1
+	}
+	const std::string ramp = folder.write("ramp.wav", rampFrames);
+	const std::string dc = folder.write("dc.wav", std::vector<float>(kFileFrames, 0.25f));
+	constexpr int kBlocks = 80;
+	struct Strike {
+		uint32_t off, again;
+		bool firstRunning;
+	};
+	// KEY UP AT 1000 AND STRUCK AGAIN AT 3000 (the first read still running) OR AT 12000 (it ran off at 6000).
+	for (const Strike st : { Strike { 1000, 3000, true }, Strike { 1000, 12000, false } }) {
+		for (const int mode : { 1, 2 }) { // MONO AND LEGATO (Poly strikes a second voice: two reads add, so its own heads are the FM case's)
+			for (const bool ids : { true, false }) {
+				CAPTURE(st.again);
+				CAPTURE(mode);
+				CAPTURE(ids);
+				const std::vector<float> none = samplerRestrikeRun(folder, "", mode, ids, st.off, st.again, kBlocks);
+				const std::vector<float> gain = minus(samplerRestrikeRun(folder, dc, mode, ids, st.off, st.again, kBlocks), none); // 0.25 x the voice's gain
+				const std::vector<float> part = minus(samplerRestrikeRun(folder, ramp, mode, ids, st.off, st.again, kBlocks), none); // the ramp's value x the voice's gain
+				// TWO THOUSAND SAMPLES AFTER THE NEW NOTE: restarted, the read is 2000 frames along (the file's frame a sample at the root).
+				const size_t at = st.again + 2000;
+				REQUIRE(at < part.size());
+				REQUIRE(std::fabs(gain[at]) > 1.0e-3f); // not vacuous: the voice sounds there
+				const double heard = static_cast<double>(part[at]) / (static_cast<double>(gain[at]) / 0.25);
+				CHECK(heard == doctest::Approx(2000.0 / static_cast<double>(kFileFrames)).epsilon(0.1));
+			}
+		}
+	}
+}
 
 TEST_CASE("a Sampler in the Synth's lane plays two notes at their own pitches from one sample, by value against each voice's gain") { samplerTwoVoices(0); }
 TEST_CASE("a Sampler inside a Chain in the Synth's lane plays two notes at their own pitches from one sample, by value against each voice's gain") { samplerTwoVoices(1); }
@@ -14981,6 +15061,49 @@ TEST_CASE("the engine re-prepared at a new rate and a larger block (48 kHz/512 t
 	::unsetenv(feathers::fx::plugin::kPathVariable);
 }
 #endif // FEATHERS_VST3_PROBE_PATH
+
+TEST_CASE("an FM Sample one-shot struck again on a voice whose key was let go restarts its read at the play point, in Mono and Legato, with host ids and without") {
+	if (std::getenv("DISPLAY") == nullptr) {
+		MESSAGE("skipped: no DISPLAY - run under scripts/venue-xvfb.sh");
+		return;
+	}
+	feathers::hosting::setHostingEnabled(true);
+	const SamplerFolder folder;
+	const std::string file = middleCSine(folder);
+	for (const int mode : { 1, 2 }) {
+		for (const bool ids : { true, false }) {
+			CAPTURE(mode);
+			CAPTURE(ids);
+			OneShotLoopPlugin r(file);
+			EventList setup;
+			setup.pushParam(0, static_cast<clap_id>(feathers::ParamId::VoiceMode), static_cast<double>(mode));
+			(void)r.host.run(kSamplerBlock, setup);
+			EventList on;
+			on.pushNote(CLAP_EVENT_NOTE_ON, 0, 60, ids ? 1 : -1, 1.0);
+			(void)r.host.run(kSamplerBlock, on);
+			(void)r.runUntilQuiet(19, 1); // 20 blocks: 5120 frames, before the loop (9600)
+			EventList off;
+			off.pushNote(CLAP_EVENT_NOTE_OFF, 0, 60, ids ? 1 : -1, 0.0);
+			(void)r.host.run(kSamplerBlock, off);
+			(void)r.runUntilQuiet(3, 1); // the key is up, the One-shot runs on past 6000 frames and the voice rings
+			double along = 0.0;
+			for (const feathers::fmx::Voice* v : r.reading()) {
+				along = std::max(along, v->sampleHeadForTest(0).frame);
+			}
+			REQUIRE(along > 5600.0); // not vacuous: the first read is well along
+			EventList again;
+			again.pushNote(CLAP_EVENT_NOTE_ON, 0, 60, ids ? 2 : -1, 1.0);
+			(void)r.host.run(kSamplerBlock, again);
+			(void)r.runUntilQuiet(1, 1); // two blocks since the new note: its read is 512 frames along if it began at the play point
+			double least = 1.0e9;
+			for (const feathers::fmx::Voice* v : r.reading()) {
+				least = std::min(least, v->sampleHeadForTest(0).frame);
+			}
+			CHECK(least < 600.0);
+			CHECK(least > 0.0);
+		}
+	}
+}
 
 TEST_CASE("the FM engine through two activates (a latency restart, then a new rate) keeps its FM Rack: the same build serial, a sounding Sample's travel, One-shot hold and key state across the restart, and a CLAP guest in an FM lane the same instance throughout (run under ASan)") {
 	if (std::getenv("DISPLAY") == nullptr) {

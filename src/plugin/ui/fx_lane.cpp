@@ -1371,8 +1371,7 @@ visage::PopupMenu FxLane::addMenuForTest(size_t before, bool after) {
 					(void)bridge_.fxBodies().store(made, arrival.body.data(), arrival.body.size());
 				}
 				else if (made != kNoInstance) {
-					bridge_.setDeviceControl(made, shortcut->view, shortcut->viewValue);
-					bridge_.setDeviceControl(made, shortcut->mode, shortcut->modeValue);
+					applyShortcut(*shortcut, [&](size_t control, float value) { bridge_.setDeviceControl(made, control, value); });
 				}
 			}
 		}

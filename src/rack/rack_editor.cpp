@@ -946,8 +946,7 @@ void RackEditor::showAddMenu(visage::Frame& source, const visage::Bounds& anchor
 		else if (shortcut != nullptr) {
 			// A SHORTCUT IS THE DEVICE, SET UP ON THE WAY IN (`device_shortcuts.h`).
 			if (const DeviceInstanceId made = addDeviceByTag(shortcut->tag); made != kNoInstance) {
-				laneOf(made).setField(made, shortcut->view, shortcut->viewValue);
-				laneOf(made).setField(made, shortcut->mode, shortcut->modeValue);
+				ui::applyShortcut(*shortcut, [&](size_t control, float value) { laneOf(made).setField(made, control, value); });
 			}
 		}
 		else if (id >= 0 && static_cast<size_t>(id) < offered.size()) {

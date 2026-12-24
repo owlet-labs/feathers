@@ -23,7 +23,7 @@ something that bends its neighbours.
 ## Main usage story
 
 1. Add an oscillator to a lane (it makes sound as soon as it is on).
-2. Pick its kind. For a sample, drop a file on the plot or press Load.
+2. Pick its kind (the add menu's "Sampler" is this Oscillator already set to Sample). For a sample, drop a file on the plot or press Load.
 3. Set the part of the file that plays (Start, End: a handle cannot be dragged past the other) and, if wanted, a loop; hear it at the played key. A struck key starts the file again from Start, a re-strike on a voice still ringing included.
 4. Choose how the key treats it: keep it keyed, play every key at one pitch (Fixed), or play the file
    as it is (Raw), then tune it with the pitch cells where they apply.

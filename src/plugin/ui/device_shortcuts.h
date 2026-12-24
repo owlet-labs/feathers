@@ -17,12 +17,16 @@
 
 #pragma once
 
+#include "fx/fmsource/fm_source_types.h"
 #include "rack/parallel_rack.h"
 
 #include <array>
 #include <cstddef>
 
 // ADD-MENU SHORTCUTS: a device the menu offers once, set up on the way in.
+//
+// "Sampler" is the FM Oscillator arriving as a Sample (its Kind written): the one sampler a hand is offered, so the sample plot and its controls are learned once. It is the same
+// device the Oscillator row adds, so the Oscillator's category offers both, and a menu that does not offer the Oscillator offers neither.
 //
 // "Tabs" and "Pads" under Containers are a Rack that arrives already in that view: Tabs is the Tabs view with Parallel routing, Pads the Pads
 // view with Keyed routing. They are not devices of their own (nothing is stored under another tag): picking one adds a Rack and writes its
@@ -36,17 +40,29 @@ struct AddShortcut {
 	const char* tag; ///< the device it adds
 	size_t view;     ///< control index and value of its two settings
 	float viewValue;
-	size_t mode;
+	size_t mode;     ///< `kNoControl` for a shortcut that writes one setting
 	float modeValue;
 };
 
-inline constexpr std::array<AddShortcut, 3> kAddShortcuts { {
+inline constexpr size_t kNoControl = static_cast<size_t>(-1);
+
+/// WRITE A SHORTCUT'S SETTINGS through `set(control, value)`, whatever road the menu adds by: the first always, the second when the shortcut has one.
+template <typename Set>
+void applyShortcut(const AddShortcut& shortcut, Set&& set) {
+	set(shortcut.view, shortcut.viewValue);
+	if (shortcut.mode != kNoControl) {
+		set(shortcut.mode, shortcut.modeValue);
+	}
+}
+
+inline constexpr std::array<AddShortcut, 4> kAddShortcuts { {
 	{ "Tabs", "RACK", static_cast<size_t>(rack::parallel::Param::View), 1.0f, static_cast<size_t>(rack::parallel::Param::Mode),
 	  static_cast<float>(rack::parallel::Mode::Parallel) },
 	{ "Pads", "RACK", static_cast<size_t>(rack::parallel::Param::View), 2.0f, static_cast<size_t>(rack::parallel::Param::Mode),
 	  static_cast<float>(rack::parallel::Mode::Keyed) },
 	{ "List", "RACK", static_cast<size_t>(rack::parallel::Param::View), 3.0f, static_cast<size_t>(rack::parallel::Param::Mode),
 	  static_cast<float>(rack::parallel::Mode::Parallel) },
+	{ "Sampler", "fmsrc", static_cast<size_t>(fx::fmsource::Param::Kind), static_cast<float>(fx::fmsource::Kind::Sample), kNoControl, 0.0f },
 } };
 
 /// The shortcut a menu id names in a menu that offered `offered` devices, or null.

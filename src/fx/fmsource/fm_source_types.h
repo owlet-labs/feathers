@@ -438,6 +438,11 @@ void noteSampleLoadFailure(void* storage, const std::string& line);
 [[nodiscard]] std::string sampleSessionNote(const void* storage);
 /// THE SAMPLE'S PICTURE: its peaks (the Sampler's buckets), empty with none. MESSAGE THREAD, a copy.
 [[nodiscard]] std::vector<float> samplePeaks(const void* storage);
+/// THE SAMPLE'S LENGTH IN SECONDS (0 with none), its serial (0 with none), and the peaks of the span `lo` .. `hi` (fractions of the file) in `columns` buckets, read from the file's own frames:
+/// what the plot draws when it is zoomed past the whole-file buckets. MESSAGE THREAD (the buffers are immutable once published).
+[[nodiscard]] double sampleSeconds(const void* storage);
+[[nodiscard]] uint64_t sampleSerial(const void* storage);
+[[nodiscard]] std::vector<float> samplePeaksSpan(const void* storage, double lo, double hi, int columns);
 /// THE AUDIO THREAD'S: take a posted sample into use (at the drain, before any voice renders: the FM Rack's holder calls it beside the table's), and the sample in use as the voice reads it, with its build
 /// serial (0 with none). Outside an FM lane a sample is silent, as an imported table is.
 void adoptSample(void* storage) noexcept;

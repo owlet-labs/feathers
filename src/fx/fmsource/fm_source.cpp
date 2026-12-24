@@ -161,6 +161,42 @@ std::vector<float> samplePeaks(const void* storage) {
 	return d != nullptr ? d->buffers->peaks : std::vector<float> {};
 }
 
+double sampleSeconds(const void* storage) {
+	const sampler::SampleData* d = asOps(storage).sample.slot.current();
+	return d != nullptr && d->buffers != nullptr && d->buffers->rate > 0.0 ? static_cast<double>(d->buffers->frames) / d->buffers->rate : 0.0;
+}
+
+uint64_t sampleSerial(const void* storage) {
+	const sampler::SampleData* d = asOps(storage).sample.slot.current();
+	return d != nullptr ? d->serial : 0;
+}
+
+std::vector<float> samplePeaksSpan(const void* storage, double lo, double hi, int columns) {
+	std::vector<float> out(static_cast<size_t>(std::max(columns, 0)), 0.0f);
+	const sampler::SampleData* d = asOps(storage).sample.slot.current();
+	if (d == nullptr || d->buffers == nullptr || d->buffers->levels.empty() || columns <= 0 || !(hi > lo)) {
+		return out;
+	}
+	const sampler::SampleLevel& level = d->buffers->levels.front();
+	const double frames = static_cast<double>(d->buffers->frames);
+	for (int c = 0; c < columns; ++c) {
+		const double a = (lo + (hi - lo) * static_cast<double>(c) / static_cast<double>(columns)) * frames;
+		const double b = (lo + (hi - lo) * static_cast<double>(c + 1) / static_cast<double>(columns)) * frames;
+		const size_t from = static_cast<size_t>(std::clamp(std::floor(a), 0.0, frames));
+		const size_t to = std::max(from + 1, static_cast<size_t>(std::clamp(std::ceil(b), 0.0, frames)));
+		float peak = 0.0f;
+		for (size_t i = from; i < to && i < d->buffers->frames; ++i) {
+			for (const std::vector<float>& ch : level.ch) {
+				if (!ch.empty()) {
+					peak = std::max(peak, std::fabs(ch[sampler::kPad + i]));
+				}
+			}
+		}
+		out[static_cast<size_t>(c)] = peak;
+	}
+	return out;
+}
+
 void adoptSample(void* storage) noexcept { asOps(storage).sample.slot.adopt(); }
 
 fmx::SampleView adoptedSample(const void* storage, uint64_t* serial) noexcept {

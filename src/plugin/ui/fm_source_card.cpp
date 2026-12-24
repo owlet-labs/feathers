@@ -179,6 +179,23 @@ FmSourceCard::FmSourceCard(backplane::DeviceHost& host, WidgetRegistry& registry
 		roads.label = [] { return std::string(); }; // the file's name is a frame of the card's, drawn over the wave
 		roads.labelOverWave = true;
 		roads.endAfterStart = true;
+		// THE FADES AS RAMPS AND THE PLOT ZOOMED: the controls the dots edit, the file's length (a fade's width is its time over it), and the span's own peaks.
+		roads.fadeIn = &control(fsrc::Param::SampleFadeIn);
+		roads.fadeOut = &control(fsrc::Param::SampleFadeOut);
+		roads.crossfade = &control(fsrc::Param::SampleCrossfade);
+		roads.seconds = [this] {
+			const void* s = tableStorage();
+			return s != nullptr ? fsrc::sampleSeconds(s) : 0.0;
+		};
+		roads.peaksIn = [this](double lo, double hi, int columns) {
+			const void* s = tableStorage();
+			return s != nullptr ? fsrc::samplePeaksSpan(s, lo, hi, columns) : std::vector<float> {};
+		};
+		roads.serial = [this] {
+			const void* s = tableStorage();
+			return s != nullptr ? fsrc::sampleSerial(s) : uint64_t { 0 };
+		};
+		roads.zoomable = true;
 		roads.paintOverlay = [this](visage::Canvas& canvas) {
 			if (sampleLineFrame_ == nullptr || load_ == nullptr || sampleStrip_ == nullptr || !sampleLineFrame_->isVisible()) {
 				return;

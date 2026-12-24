@@ -4077,6 +4077,148 @@ TEST_CASE("fm card: a modulated plot marker stays at its value, its dot stands a
 	CHECK_FALSE(m.strip->modPlanForTest(0).axes.front().hasDot); // Start is not modulated
 }
 
+namespace {
+
+/// THE VALUE A CONTROL HOLDS NOW, read from the lane (not through the widget under test).
+double fieldNow(MarkerRig& m, fs::Param p) { return static_cast<double>(m.r.f.head.lane(0)->fieldAt(m.r.f.head.source(0), static_cast<size_t>(p))); }
+
+visage::MouseEvent clicks(float x, float y, int count) {
+	visage::MouseEvent e = at(x, y);
+	e.repeat_click_count = count;
+	return e;
+}
+
+} // namespace
+
+TEST_CASE("fm card: where End and Loop End stand on one another a press takes End, and Start before a Loop Start on it") {
+	MarkerRig m("tie.wav");
+	m.r.f.head.setSource(0, fs::Param::SampleLoopStart, 0.0); // the loop's defaults: the whole region
+	m.r.f.head.setSource(0, fs::Param::SampleLoopEnd, 1.0);
+	m.refit();
+	CHECK(m.strip->markerFraction(3) == doctest::Approx(m.strip->markerFraction(1))); // the two stand together
+	CHECK(m.strip->markerAt(m.strip->xOf(0.8)) == 1);
+	CHECK(m.strip->markerAt(m.strip->xOf(0.2)) == 0);
+	// AND A DRAG FROM THERE MOVES END, not the loop's marker.
+	m.strip->dragForTest(1, m.strip->xOf(0.8), m.strip->xOf(0.6));
+	CHECK(fieldNow(m, fs::Param::SampleEnd) == doctest::Approx(0.6).epsilon(0.01));
+	CHECK(fieldNow(m, fs::Param::SampleLoopEnd) == doctest::Approx(1.0));
+}
+
+TEST_CASE("fm card: the fades are ramps with a dot each, at the fade's time over the file's length from Start and back from End, dragged along x; the crossfade's dot stands on the seam window") {
+	MarkerRig m("ramps.wav"); // 4800 frames at 48 kHz: a tenth of a second; Start 0.2, End 0.8, a Forward loop over shares 0.25 .. 0.75 of that
+	constexpr double kSeconds = 0.1;
+	const auto set = [&](fs::Param p, double v) { m.r.f.head.setSource(0, p, v); };
+	set(fs::Param::SampleFadeIn, std::log2(0.02)); // 20 ms: 0.2 of the file
+	set(fs::Param::SampleFadeOut, std::log2(0.01)); // 10 ms: 0.1 of it
+	set(fs::Param::SampleCrossfade, 0.2);
+	m.refit();
+	REQUIRE(m.strip->markerShown(4));
+	REQUIRE(m.strip->markerShown(5));
+	REQUIRE(m.strip->markerShown(6));
+	// WHERE THE DOTS STAND, by their own restatement: Fade In from Start, Fade Out back from End, the seam window's start by the loop's share.
+	CHECK(m.strip->markerCentre(4).x == doctest::Approx(m.strip->xOf(0.2 + 0.02 / kSeconds)).epsilon(1e-4));
+	CHECK(m.strip->markerCentre(5).x == doctest::Approx(m.strip->xOf(0.8 - 0.01 / kSeconds)).epsilon(1e-4));
+	const double l0 = 0.2 + 0.25 * 0.6, l1 = 0.2 + 0.75 * 0.6; // the loop's markers as fractions of the file
+	CHECK(m.strip->markerCentre(6).x == doctest::Approx(m.strip->xOf(l1 - 0.2 * (l1 - l0))).epsilon(1e-4));
+	// DRAGGED ALONG X, a dot writes the time it stands for.
+	m.strip->dragForTest(4, m.strip->markerCentre(4), visage::Point { m.strip->xOf(0.5), m.strip->markerCentre(4).y });
+	CHECK(fieldNow(m, fs::Param::SampleFadeIn) == doctest::Approx(std::log2((0.5 - 0.2) * kSeconds)).epsilon(0.01));
+	m.strip->dragForTest(5, m.strip->markerCentre(5), visage::Point { m.strip->xOf(0.6), m.strip->markerCentre(5).y });
+	CHECK(fieldNow(m, fs::Param::SampleFadeOut) == doctest::Approx(std::log2((0.8 - 0.6) * kSeconds)).epsilon(0.01));
+	m.strip->dragForTest(6, m.strip->markerCentre(6), visage::Point { m.strip->xOf(0.56), m.strip->markerCentre(6).y });
+	CHECK(fieldNow(m, fs::Param::SampleCrossfade) == doctest::Approx((l1 - 0.56) / (l1 - l0)).epsilon(0.01));
+	// A DOT PULLED PAST ITS FLAG IS NOTHING: Fade In at Start is the control's lowest ("none").
+	m.strip->dragForTest(4, m.strip->markerCentre(4), visage::Point { m.strip->xOf(0.1), m.strip->markerCentre(4).y });
+	CHECK(fieldNow(m, fs::Param::SampleFadeIn) == doctest::Approx(-11.0));
+}
+
+TEST_CASE("fm card: the view maps the file onto the plot: x and fraction are each other's inverse inside it, a wheel zooms about the pointer, a horizontal wheel pans, nothing leaves the file or goes below 1/64") {
+	MarkerRig m("zoom.wav");
+	feathers::ui::SampleStrip& s = *m.strip;
+	CHECK_FALSE(s.zoomed());
+	const float left = s.xOf(0.0), right = s.xOf(1.0);
+	s.setView(0.25, 0.75);
+	CHECK(s.zoomed());
+	CHECK(s.xOf(0.25) == doctest::Approx(left).epsilon(1e-4));
+	CHECK(s.xOf(0.75) == doctest::Approx(right).epsilon(1e-4));
+	CHECK(s.xOf(0.5) == doctest::Approx(0.5f * (left + right)).epsilon(1e-4));
+	for (const double f : { 0.3, 0.5, 0.7 }) {
+		CHECK(s.fractionOf(s.xOf(f)) == doctest::Approx(f).epsilon(1e-4));
+	}
+	// A WHEEL ZOOMS ABOUT THE POINTER: the fraction under it stays under it.
+	s.setView(0.0, 1.0);
+	const float x = s.xOf(0.3);
+	s.wheelForTest(x, 0.0f, 1.0f);
+	const auto [lo, hi] = s.view();
+	CHECK(hi - lo == doctest::Approx(0.8).epsilon(1e-6));
+	CHECK(s.fractionOf(x) == doctest::Approx(0.3).epsilon(1e-4));
+	// A HORIZONTAL WHEEL PANS by a share of the view, either way, and stops at the file's edges.
+	s.wheelForTest(x, 5.0f, 0.0f);
+	CHECK(s.view().first < lo); // a positive delta carries the view toward the start
+	for (int i = 0; i < 40; ++i) {
+		s.wheelForTest(x, 5.0f, 0.0f);
+	}
+	CHECK(s.view().first == doctest::Approx(0.0));
+	CHECK(s.view().second - s.view().first == doctest::Approx(0.8).epsilon(1e-6)); // the width is untouched by a pan
+	// ZOOM IN WITHOUT END stops at 1/64; OUT stops at the whole file.
+	for (int i = 0; i < 60; ++i) {
+		s.wheelForTest(x, 0.0f, 1.0f);
+	}
+	CHECK(s.view().second - s.view().first == doctest::Approx(1.0 / 64.0).epsilon(1e-6));
+	for (int i = 0; i < 60; ++i) {
+		s.wheelForTest(x, 0.0f, -1.0f);
+	}
+	CHECK(s.view().first == doctest::Approx(0.0));
+	CHECK(s.view().second == doctest::Approx(1.0));
+}
+
+TEST_CASE("fm card: a handle is dragged in the zoomed plot's own coordinates, past the edge it carries the view along, and a middle-button drag pans") {
+	MarkerRig m("zoomdrag.wav", 0.45, 0.55);
+	feathers::ui::SampleStrip& s = *m.strip;
+	s.setView(0.4, 0.6);
+	// START dragged to the plot's middle in the zoomed view writes the file fraction there, 0.5 (not the middle of the whole plot).
+	s.dragForTest(0, s.xOf(0.45), s.xOf(0.5) - 0.0f);
+	CHECK(fieldNow(m, fs::Param::SampleStart) == doctest::Approx(0.5).epsilon(0.01));
+	m.r.f.head.setSource(0, fs::Param::SampleStart, 0.45);
+	// PAST THE EDGE: the view moves toward where the hand went.
+	const double before = s.view().first;
+	s.dragForTest(0, s.xOf(0.45), -30.0f);
+	CHECK(s.view().first < before);
+	// A MIDDLE-BUTTON DRAG PANS BY WHAT THE HAND MOVED, in the view's own span: dragging right moves the view toward the start.
+	s.setView(0.4, 0.6);
+	const float w = static_cast<float>(s.width()) - 2.0f * feathers::ui::SampleStrip::kInset;
+	visage::MouseEvent down = at(40.0f, 20.0f);
+	down.button_id = visage::kMouseButtonMiddle;
+	s.processMouseDown(down);
+	visage::MouseEvent drag = at(40.0f + 0.5f * w, 20.0f);
+	drag.button_id = visage::kMouseButtonMiddle;
+	s.processMouseDrag(drag);
+	s.processMouseUp(drag);
+	CHECK(s.view().first == doctest::Approx(0.4 - 0.5 * 0.2).epsilon(1e-3)); // half a view to the left
+	CHECK(s.view().second - s.view().first == doctest::Approx(0.2).epsilon(1e-6));
+}
+
+TEST_CASE("fm card: a marker's readout names it and says the control's own text while it is hovered or dragged; a double-click on a handle resets its control, a triple-click opens the typed field") {
+	MarkerRig m("readout.wav");
+	feathers::ui::SampleStrip& s = *m.strip;
+	CHECK(s.readoutForTest().empty());
+	const visage::Point end = s.markerCentre(1);
+	s.processMouseMove(at(end.x, 30.0f));
+	CHECK(s.readoutForTest().rfind("End ", 0) == 0);
+	s.processMouseMove(at(s.xOf(0.5), 30.0f)); // away from every marker
+	CHECK(s.readoutForTest().empty());
+	// DOUBLE-CLICK RESETS (the house rule: double-click resets, triple-click types).
+	s.processMouseDown(clicks(s.markerCentre(0).x, 30.0f, 1));
+	s.processMouseUp(clicks(s.markerCentre(0).x, 30.0f, 1));
+	s.processMouseDown(clicks(s.xOf(0.2), 30.0f, 2));
+	s.processMouseUp(clicks(s.xOf(0.2), 30.0f, 2));
+	CHECK(fieldNow(m, fs::Param::SampleStart) == doctest::Approx(0.0)); // the control's default
+	CHECK_FALSE(s.typeInEditingForTest());
+	s.processMouseDown(clicks(s.xOf(0.0), 30.0f, 3));
+	s.processMouseUp(clicks(s.xOf(0.0), 30.0f, 3));
+	CHECK(s.typeInEditingForTest()); // the third click opens the field
+}
+
 TEST_CASE("fm card: Loop is an index (0 Off, 1 Forward, 2 Ping-pong): the strip shows the loop's markers for 1 and 2 and not for 0, and is told at each change") {
 	SamplePictureRig r;
 	const std::string a = SamplePictureRig::fileIn("fm_redraw_loop", "loop.wav", 3.0);

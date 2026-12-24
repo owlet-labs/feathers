@@ -939,6 +939,28 @@ TEST_CASE("fm source: a Sample row reaches the voice as a Sample slot with the r
 	CHECK_FALSE(fs::slotControlsOf(s).sample.usable());
 }
 
+TEST_CASE("fm source: the sample's length, its serial and the peaks of any span of it come from its own frames: whole, its largest peak is the file's; a half is no louder; none with no sample") {
+	Instance a;
+	CHECK(fs::sampleSeconds(a.storage) == 0.0);
+	CHECK(fs::sampleSerial(a.storage) == 0u);
+	CHECK(fs::samplePeaksSpan(a.storage, 0.0, 1.0, 64) == std::vector<float>(64, 0.0f)); // no sample: columns of nothing
+	REQUIRE(fs::loadSample(a.storage, feathers::test::fixtureSamplePath()).ok);
+	fs::adoptSample(a.storage);
+	uint64_t serial = 0;
+	const feathers::fmx::SampleView v = fs::adoptedSample(a.storage, &serial);
+	REQUIRE(v.usable());
+	CHECK(fs::sampleSeconds(a.storage) == doctest::Approx(v.frames / v.rate));
+	CHECK(fs::sampleSerial(a.storage) == serial);
+	CHECK(serial != 0u);
+	const std::vector<float> whole = fs::samplePeaksSpan(a.storage, 0.0, 1.0, 256);
+	REQUIRE(whole.size() == 256);
+	const std::vector<float> buckets = fs::samplePeaks(a.storage);
+	CHECK(*std::max_element(whole.begin(), whole.end()) == doctest::Approx(*std::max_element(buckets.begin(), buckets.end())));
+	const std::vector<float> half = fs::samplePeaksSpan(a.storage, 0.0, 0.5, 256);
+	CHECK(*std::max_element(half.begin(), half.end()) <= *std::max_element(whole.begin(), whole.end()) + 1.0e-6f);
+	CHECK(*std::max_element(half.begin(), half.end()) > 0.0f); // not vacuous: the first half sounds
+}
+
 // THE SAMPLE KIND AND THE WARP SLOTS: a route reaches a Sample as it reaches a Basic slot; a phase warp stored on a Sample is inert and kept.
 namespace {
 

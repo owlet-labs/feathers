@@ -331,6 +331,20 @@ device::ModDisplay DeviceControl::display() const {
 	// WITH NO PANEL, EVERY SOURCE IS "ELSEWHERE" — so the exception is a host index nothing publishes.
 	out.routedElsewhere =
 	    host_.routedElsewhere(dest, mod_ != nullptr ? mod_->source() : backplane::Source::nobody());
+	// **A DOT COMES ONLY FROM SOMETHING ACTING ON THE CONTROL.** The engine's resolved row is written once a block: before the first one (a plugin not yet processing, an editor open on a deactivated
+	// one) or after a base moved with no block run, it still holds an older base, and every widget drawing `modulated` against `base` drew the difference as modulation. Only a route (the focused
+	// source's, or any other's) or the host's own modulation can make the two differ, so a control with neither reads its base. The host's is the slots a hand or the host has taken (Recent, Pinned,
+	// Anchored): the defaults' slots (Default) have nothing writing to them yet.
+	if (out.amount == 0.0f && !out.routedElsewhere) {
+		const device::HostSlotStatus slot = host_.hostSlotOf(device_, control_);
+		using State = device::HostSlotStatus::State;
+		const bool hostDriven = slot.state == State::Recent || slot.state == State::Pinned || slot.state == State::Anchored;
+		if (!hostDriven) {
+			out.modulated = out.base;
+			out.modulatedR = out.base;
+			out.stereoLive = false;
+		}
+	}
 	return out;
 }
 

@@ -28,6 +28,7 @@
 #include "device/registry.h"
 #include "dsp/fm_sample_view.h"
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstddef>
@@ -112,6 +113,8 @@ enum class Param : int {
 	SampleKeyFollow,
 	/// PLAY STYLE (appended): Keyed (the note sets the pitch, Key Follow the amount), Fixed (the note is ignored; Ratio, Coarse, Fine, Octave and Semitones still apply), Raw (no pitch at all).
 	SamplePlayStyle,
+	/// OFFSET (appended): slides Start, End and the loop's points together by a share of the file (see `sampleOffsetShift`).
+	SampleOffset,
 	kCount,
 };
 
@@ -205,6 +208,7 @@ struct Settings {
 	bool sampleReverse = false;
 	float sampleKeyFollow = 1.0f;
 	int samplePlayStyle = 0; ///< 0 Keyed, 1 Fixed, 2 Raw
+	float sampleOffset = 0.0f; ///< -1 .. 1, a share of the file the region slides by
 	std::array<Warp, kWarpSlots> warp {};
 
 	friend bool operator==(const Settings&, const Settings&) = default;
@@ -411,8 +415,20 @@ inline constexpr device::ParamDesc kParamDescs[] = {
      .unit = device::Unit::Choice, .names = kSamplePlayStyleNames, .modulatable = false,
      .tooltip = "Keyed: the key sets the pitch, by as much as Key Follow says. Fixed: every key plays the sample at the same pitch (the root's), and Ratio, Octave, Semitones, Coarse and Fine still move it. Raw: the file plays as it is, with no pitch at all.",
      .gateControl = kKindControl, .gateMask = kSampleOnly},
+    {.key = "fmsrc_smp_offset", .name = "Oscillator Sample Offset", .min = -1.0, .max = 1.0, .def = 0.0, .stepped = false,
+     .unit = device::Unit::Percent, .names = {}, .modulatable = true,
+     .tooltip = "Slides the whole region, Start, End and the loop's points together, by a share of the file. It stops where the region meets either end of the file: the region keeps its length.",
+     .gateControl = kKindControl, .gateMask = kSampleOnly, .centred = true},
 };
 static_assert(std::size(kParamDescs) == static_cast<size_t>(Param::kCount));
+
+/// **THE SHIFT AN OFFSET MAKES** to Start and End (fractions of the file): the Offset, kept where the region still lies inside the file, so it slides and never shortens. `end` at or before `start` is the
+/// file's end (the region's own law). The same function the voice's controls and the plot's handles ask, so what is drawn is what plays.
+[[nodiscard]] inline double sampleOffsetShift(double start, double end, double offset) noexcept {
+	const double s = std::clamp(start, 0.0, 1.0);
+	const double e = end > s ? std::min(end, 1.0) : 1.0;
+	return std::clamp(offset, -s, std::max(1.0 - e, 0.0));
+}
 
 extern const device::AudioOps kAudioOps;
 
@@ -438,6 +454,11 @@ void noteSampleLoadFailure(void* storage, const std::string& line);
 [[nodiscard]] std::string sampleSessionNote(const void* storage);
 /// THE SAMPLE'S PICTURE: its peaks (the Sampler's buckets), empty with none. MESSAGE THREAD, a copy.
 [[nodiscard]] std::vector<float> samplePeaks(const void* storage);
+/// THE SAMPLE'S LENGTH IN SECONDS (0 with none), its serial (0 with none), and the peaks of the span `lo` .. `hi` (fractions of the file) in `columns` buckets, read from the file's own frames:
+/// what the plot draws when it is zoomed past the whole-file buckets. MESSAGE THREAD (the buffers are immutable once published).
+[[nodiscard]] double sampleSeconds(const void* storage);
+[[nodiscard]] uint64_t sampleSerial(const void* storage);
+[[nodiscard]] std::vector<float> samplePeaksSpan(const void* storage, double lo, double hi, int columns);
 /// THE AUDIO THREAD'S: take a posted sample into use (at the drain, before any voice renders: the FM Rack's holder calls it beside the table's), and the sample in use as the voice reads it, with its build
 /// serial (0 with none). Outside an FM lane a sample is silent, as an imported table is.
 void adoptSample(void* storage) noexcept;

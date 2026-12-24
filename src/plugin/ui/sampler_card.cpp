@@ -19,6 +19,7 @@
 
 #include "device/utf8_path.h"
 #include "fx/sampler/sample_file.h"
+#include "plugin/ui/card_wheel_gate.h"
 #include "plugin/ui/document_portal.h"
 #include "plugin/ui/notify_tray.h"
 #include "plugin/ui/theme.h"
@@ -37,9 +38,173 @@ namespace smp = fx::sampler;
 SampleStrip::SampleStrip(Roads roads, DeviceControl& start, DeviceControl& end, DeviceControl& loopStart, DeviceControl& loopEnd,
                          DeviceControl& loop)
     : roads_(std::move(roads)), start_(&start), end_(&end), loopStart_(&loopStart), loopEnd_(&loopEnd), loop_(&loop) {
-	onMouseDown() = [this](const visage::MouseEvent& e) { press(e.position.x); };
-	onMouseDrag() = [this](const visage::MouseEvent& e) { move(e.position.x); };
-	onMouseUp() = [this](const visage::MouseEvent&) { release(); };
+	for (int m = 0; m < kMarkerCount; ++m) {
+		DeviceControl* control = m < 4 ? &marker(m) : m == 4 ? roads_.fadeIn : m == 5 ? roads_.fadeOut : m == 6 ? roads_.crossfade : roads_.offset;
+		if (control != nullptr) {
+			mods_[static_cast<size_t>(m)] = ModHandle({ ModHandleAxis { control, true, [this, m](double v) { return xOf(fractionOfValue(m, v)); } } });
+		}
+	}
+	onMouseDown() = [this](const visage::MouseEvent& e) { down(e); };
+	onMouseDrag() = [this](const visage::MouseEvent& e) {
+		if (panning_) {
+			const double span = viewHi_ - viewLo_;
+			const float w = std::max(1.0f, static_cast<float>(width()) - 2.0f * kInset);
+			const double lo = panAnchorLo_ - static_cast<double>(e.position.x - panAnchorX_) / static_cast<double>(w) * span;
+			setView(lo, lo + span);
+			return;
+		}
+		if (routing_ >= 0) {
+			mods_[static_cast<size_t>(routing_)].dragRoute(e);
+			redraw();
+			return;
+		}
+		move(e.position.x);
+	};
+	onMouseUp() = [this](const visage::MouseEvent&) {
+		if (panning_) {
+			panning_ = false;
+			return;
+		}
+		if (routing_ >= 0) {
+			(void)mods_[static_cast<size_t>(routing_)].endRoute();
+			routing_ = -1;
+			redraw();
+			return;
+		}
+		release();
+	};
+	onMouseMove() = [this](const visage::MouseEvent& e) {
+		const int now = grabAt(e.position);
+		if (now != hover_) {
+			hover_ = now;
+			redraw();
+		}
+	};
+	onMouseExit() = [this](const visage::MouseEvent&) {
+		if (hover_ != -1) {
+			hover_ = -1;
+			redraw();
+		}
+	};
+	// THE WHEEL IS THE LANE'S UNLESS THE CARD IS FOCUSED (`card_wheel_gate.h`): a plot passing under the pointer must not take a scroll across the lane.
+	onMouseWheel() = [this](const visage::MouseEvent& e) {
+		if (!roads_.zoomable || !cardTakesWheel(*this, e)) {
+			return false;
+		}
+		if (e.wheel_delta_x == 0.0f && e.wheel_delta_y == 0.0f) {
+			return false;
+		}
+		wheel(e.position.x, e.wheel_delta_x, e.wheel_delta_y);
+		return true;
+	};
+}
+
+bool SampleStrip::markerShown(int m) const {
+	if (m >= 4) {
+		DeviceControl* c = m == 4 ? roads_.fadeIn : m == 5 ? roads_.fadeOut : m == 6 ? roads_.crossfade : roads_.offset;
+		if (c == nullptr || !roads_.seconds || roads_.seconds() <= 0.0) { // a file is there when it has a length
+			return false;
+		}
+		if (m == 6) {
+			return loopShown() && static_cast<int>(std::lround(loop_->value())) == 1; // the seam is a Forward loop's
+		}
+		return m != 7 || static_cast<bool>(roads_.shiftOf); // the Offset bar needs the shift it draws
+	}
+	if (m >= 2) {
+		return loopShown();
+	}
+	if (!roads_.pointsNeedFile) {
+		return true;
+	}
+	if (roads_.seconds) {
+		return roads_.seconds() > 0.0; // no file: Start and End are not there
+	}
+	return roads_.peaks && !roads_.peaks().empty();
+}
+
+double SampleStrip::shift() const {
+	return roads_.offset != nullptr && roads_.shiftOf ? roads_.shiftOf(start_->value(), end_->value(), roads_.offset->value()) : 0.0;
+}
+
+float SampleStrip::plotTop() const { return roads_.labelOverWave ? kInset : kLabelHeight + 2.0f; }
+float SampleStrip::plotWave() const { return std::max(1.0f, static_cast<float>(height()) - plotTop() - kInset); }
+
+double SampleStrip::fractionOfValue(int m, double v) const {
+	const double d = shift(); // THE OFFSET'S SHIFT: every place on the plot is the base value's, moved by it
+	const double lo = std::clamp(std::min(start_->value(), end_->value()), 0.0, 1.0) + d;
+	const double hi = std::clamp(std::max(start_->value(), end_->value()), 0.0, 1.0) + d;
+	const double seconds = roads_.seconds ? std::max(roads_.seconds(), 1.0e-9) : 1.0;
+	if (m == 4) {
+		return std::min(lo + std::exp2(v) / seconds, hi); // Fade In: from Start by its time
+	}
+	if (m == 5) {
+		return std::max(hi - std::exp2(v) / seconds, lo); // Fade Out: back from End by its time
+	}
+	if (m == 6) {
+		const double l0 = std::min(markerFraction(2), markerFraction(3));
+		const double l1 = std::max(markerFraction(2), markerFraction(3));
+		return l1 - std::clamp(v, 0.0, 0.5) * (l1 - l0); // the seam window's start
+	}
+	if (m == 7) {
+		// THE OFFSET BAR'S LEFT EDGE at this Offset: the base Start moved by the shift this value would make.
+		return std::clamp(start_->value(), 0.0, 1.0) + (roads_.shiftOf ? roads_.shiftOf(start_->value(), end_->value(), v) : 0.0);
+	}
+	if (m < 2 || !roads_.loopOfRegion) {
+		return std::clamp(v + d, 0.0, 1.0);
+	}
+	const double s = std::clamp(start_->value(), 0.0, 1.0);
+	const double e = end_->value() > s ? std::min(end_->value(), 1.0) : 1.0; // an End at or before Start: the file's end
+	return s + d + std::clamp(v, 0.0, 1.0) * (e - s);
+}
+
+visage::Point SampleStrip::markerCentre(int m) const {
+	const float top = plotTop();
+	const float wave = plotWave();
+	if (m < 4) {
+		return { xOf(markerFraction(m)), top - 1.5f };
+	}
+	if (m == 7) {
+		return { xOf(0.5 * (markerFraction(0) + markerFraction(1))), static_cast<float>(height()) - 3.0f - 0.5f * kBarHeight }; // the bar's middle
+	}
+	return { xOf(markerFraction(m)), top + (m == 6 ? 0.68f : 0.3f) * wave };
+}
+
+void SampleStrip::setView(double lo, double hi) {
+	const double span = std::clamp(hi - lo, kMinView, 1.0);
+	const double from = std::clamp(lo, 0.0, 1.0 - span);
+	if (from != viewLo_ || from + span != viewHi_) {
+		viewLo_ = from;
+		viewHi_ = from + span;
+		redraw();
+	}
+}
+
+void SampleStrip::zoomAbout(double fraction, double factor) {
+	const double span = viewHi_ - viewLo_;
+	const double next = std::clamp(span * factor, kMinView, 1.0);
+	const double at = span > 0.0 ? (fraction - viewLo_) / span : 0.5; // where the fraction stands in the view: it stays there
+	setView(fraction - at * next, fraction - at * next + next);
+}
+
+void SampleStrip::panBy(double fractionDelta) { setView(viewLo_ + fractionDelta, viewHi_ + fractionDelta); }
+
+void SampleStrip::wheel(float x, float deltaX, float deltaY) {
+	if (std::fabs(deltaX) > std::fabs(deltaY)) {
+		panBy(static_cast<double>(deltaX) * -0.08 * (viewHi_ - viewLo_)); // a horizontal wheel (a two-finger swipe) pans a share of the view
+		return;
+	}
+	if (deltaY != 0.0f) {
+		zoomAbout(fractionOf(x), deltaY > 0.0f ? 0.8 : 1.25);
+	}
+}
+
+std::string SampleStrip::readout() const {
+	const int m = dragging_ >= 0 ? dragging_ : hover_;
+	if (m < 0 || !markerShown(m)) {
+		return {};
+	}
+	static constexpr const char* kNames[kMarkerCount] = { "Start", "End", "Loop Start", "Loop End", "Fade In", "Fade Out", "Crossfade", "Offset" };
+	return std::string(kNames[m]) + ' ' + marker(m).text();
 }
 
 bool SampleStrip::loopShown() const { return loop_->value() >= 0.5; }
@@ -49,42 +214,54 @@ DeviceControl& SampleStrip::marker(int m) const {
 	case 0: return *start_;
 	case 1: return *end_;
 	case 2: return *loopStart_;
-	default: return *loopEnd_;
+	case 3: return *loopEnd_;
+	case 4: return *roads_.fadeIn;
+	case 5: return *roads_.fadeOut;
+	case 6: return *roads_.crossfade;
+	default: return *roads_.offset;
 	}
 }
 
 float SampleStrip::xOf(double fraction) const {
 	const float w = std::max(1.0f, static_cast<float>(width()) - 2.0f * kInset);
-	return kInset + static_cast<float>(std::clamp(fraction, 0.0, 1.0)) * w;
+	const double span = std::max(viewHi_ - viewLo_, kMinView);
+	return kInset + static_cast<float>((std::clamp(fraction, 0.0, 1.0) - viewLo_) / span) * w;
 }
 
 double SampleStrip::fractionOf(float x) const {
 	const float w = std::max(1.0f, static_cast<float>(width()) - 2.0f * kInset);
-	return std::clamp(static_cast<double>((x - kInset) / w), 0.0, 1.0);
+	return std::clamp(viewLo_ + static_cast<double>((x - kInset) / w) * (viewHi_ - viewLo_), 0.0, 1.0);
 }
 
-double SampleStrip::markerFraction(int m) const {
-	const double v = marker(m).value();
-	if (m < 2 || !roads_.loopOfRegion) {
-		return v;
-	}
-	const double s = std::clamp(start_->value(), 0.0, 1.0);
-	const double e = end_->value() > s ? std::min(end_->value(), 1.0) : 1.0; // an End at or before Start: the file's end
-	return s + std::clamp(v, 0.0, 1.0) * (e - s);
-}
+double SampleStrip::markerFraction(int m) const { return fractionOfValue(m, marker(m).value()); }
 
 double SampleStrip::valueAt(int m, double f) const {
+	const double d = shift(); // a place on the plot is the base value's, moved by the Offset's shift: the base is the place less the shift
+	if (m >= 4) {
+		const double lo = std::clamp(std::min(start_->value(), end_->value()), 0.0, 1.0) + d;
+		const double hi = std::clamp(std::max(start_->value(), end_->value()), 0.0, 1.0) + d;
+		const double seconds = roads_.seconds ? std::max(roads_.seconds(), 1.0e-9) : 1.0;
+		const device::ParamDesc& desc = marker(m).desc();
+		if (m == 6) {
+			const double l0 = std::min(markerFraction(2), markerFraction(3));
+			const double l1 = std::max(markerFraction(2), markerFraction(3));
+			return l1 > l0 ? std::clamp((l1 - f) / (l1 - l0), 0.0, 0.5) : 0.0;
+		}
+		const double time = (m == 4 ? f - lo : hi - f) * seconds; // the fade's length in seconds: a LogSeconds control holds its log2
+		return time <= std::exp2(desc.min) ? desc.min : std::clamp(std::log2(time), desc.min, desc.max);
+	}
+	const double base = std::clamp(f - d, 0.0, 1.0);
 	if (roads_.endAfterStart && m == 0) {
-		return std::min(f, std::max(0.0, end_->value() - kMinSpan));
+		return std::min(base, std::max(0.0, end_->value() - kMinSpan));
 	}
 	if (roads_.endAfterStart && m == 1) {
-		return std::max(f, std::min(start_->value() + kMinSpan, 1.0));
+		return std::max(base, std::min(start_->value() + kMinSpan, 1.0));
 	}
 	if (m < 2 || !roads_.loopOfRegion) {
-		return f;
+		return base;
 	}
-	const double s = std::clamp(start_->value(), 0.0, 1.0);
-	const double e = end_->value() > s ? std::min(end_->value(), 1.0) : 1.0;
+	const double s = std::clamp(start_->value(), 0.0, 1.0) + d;
+	const double e = (end_->value() > start_->value() ? std::min(end_->value(), 1.0) : 1.0) + d;
 	return e - s > 0.0 ? std::clamp((f - s) / (e - s), 0.0, 1.0) : 0.0;
 }
 
@@ -101,15 +278,14 @@ std::pair<double, double> SampleStrip::seamSpan() const {
 
 int SampleStrip::markerAt(float x) const {
 	int best = -1;
-	float bestDistance = kGrabPixels;
+	float bestDistance = kGrabPixels + 1.0e-3f; // STRICTLY NEARER WINS, so a tie goes to the lower marker: End before a Loop End on it, Start before a Loop Start
 	const int count = loopShown() ? 4 : 2;
-	const bool points = !roads_.pointsNeedFile || (roads_.peaks && !roads_.peaks().empty());
 	for (int m = 0; m < count; ++m) {
-		if (m < 2 && !points) {
+		if (!markerShown(m)) {
 			continue; // no file: Start and End are not there to catch
 		}
 		const float d = std::fabs(x - xOf(markerFraction(m)));
-		if (d <= bestDistance) {
+		if (d < bestDistance) {
 			best = m;
 			bestDistance = d;
 		}
@@ -117,8 +293,39 @@ int SampleStrip::markerAt(float x) const {
 	return best;
 }
 
-void SampleStrip::press(float x) {
-	dragging_ = markerAt(x);
+int SampleStrip::grabAt(visage::Point p) const {
+	// THE OFFSET BAR: the strip along the plot's bottom edge, inside the region and clear of its flags (they are caught by x at any height, this edge included).
+	if (markerShown(7) && p.y >= static_cast<float>(height()) - kBarHeight - 4.0f) {
+		const float a = xOf(std::min(markerFraction(0), markerFraction(1)));
+		const float b = xOf(std::max(markerFraction(0), markerFraction(1)));
+		if (p.x > a + kGrabPixels && p.x < b - kGrabPixels) {
+			return 7;
+		}
+	}
+	// THE DOTS FIRST, by distance on the plot (a dot's reach is its own, short of the flags' height so a press at a flag's cap is the flag's): the nearest within `kDotGrab`.
+	int best = -1;
+	float bestDistance = kDotGrab;
+	for (int m = 4; m < 7; ++m) {
+		if (!markerShown(m)) {
+			continue;
+		}
+		const visage::Point c = markerCentre(m);
+		const float d = std::hypot(p.x - c.x, p.y - c.y);
+		if (d < bestDistance) {
+			best = m;
+			bestDistance = d;
+		}
+	}
+	if (best >= 0) {
+		return best;
+	}
+	return markerAt(p.x);
+}
+
+void SampleStrip::press(float x) { press(visage::Point { x, plotTop() - 1.5f }); } // at a flag's cap, clear of the dots below it
+
+void SampleStrip::press(visage::Point p) {
+	dragging_ = grabAt(p);
 	if (dragging_ < 0) {
 		if (roads_.open) {
 			roads_.open();
@@ -126,12 +333,113 @@ void SampleStrip::press(float x) {
 		return;
 	}
 	marker(dragging_).beginGesture();
-	marker(dragging_).setValue(valueAt(dragging_, fractionOf(x)));
+	if (dragging_ == 7) {
+		// THE OFFSET BAR IS TAKEN, NOT SET: the hand's place on the file and the Offset it held; the move carries the Offset by how far the hand goes.
+		offsetAnchorF_ = fractionOf(p.x);
+		offsetAnchorValue_ = marker(7).value();
+		redraw();
+		return;
+	}
+	marker(dragging_).setValue(valueAt(dragging_, fractionOf(p.x)));
 	redraw();
+}
+
+visage::Bounds SampleStrip::typeInBounds(int m) const {
+	const float w = 64.0f;
+	const float x = std::clamp(markerCentre(m).x - 0.5f * w, 2.0f, std::max(2.0f, static_cast<float>(width()) - w - 2.0f));
+	return visage::Bounds(x, std::max(0.0f, static_cast<float>(height()) - 22.0f), w, 18.0f);
+}
+
+void SampleStrip::down(const visage::MouseEvent& e) {
+	// A MIDDLE PRESS PANS (a zoomed plot's way to move without a handle).
+	if (e.isMiddleButton()) {
+		panning_ = true;
+		panAnchorX_ = e.position.x;
+		panAnchorLo_ = viewLo_;
+		return;
+	}
+	const bool closedField = typeIn_.closeIfOpen(); // a press on the plot while its field is open is the house's click-elsewhere
+	const int m = grabAt(e.position);
+	const int clicks = e.repeatClickCount();
+	if (m >= 0) {
+		ModHandle& mod = mods_[static_cast<size_t>(m)];
+		// A SECONDARY PRESS ASKS ABOUT THE MARKER'S SOURCES AND SETS NOTHING.
+		if (e.shouldTriggerPopup()) {
+			(void)mod.showMenu(*this);
+			return;
+		}
+		// A TRIPLE-CLICK TYPES, a double-click resets (the house's rule, `type_in.h`): the field opens on the value the reset replaced.
+		if (clicks >= 3) {
+			if (!closedField) {
+				(void)typeIn_.open(typeInBounds(m));
+			}
+			return;
+		}
+		if (clicks != 2) {
+			typeIn_.disarm();
+		}
+		// ARMED, A PRESS ON A MARKER ROUTES THE ARMED SOURCE TO IT, by the amount drag a knob takes.
+		const size_t axis = mod.routeAxisFor(e.isAltDown(), e.position, markerCentre(m).x, e.position.y);
+		if (axis != ModHandle::npos) {
+			routing_ = m;
+			mod.beginRoute(axis, e);
+			redraw();
+			return;
+		}
+		if (clicks == 2) {
+			typeIn_.beginReset(marker(m), false);
+			(void)marker(m).resetToDefault();
+			typeIn_.endReset();
+			redraw();
+			return;
+		}
+	}
+	press(e.position);
+}
+
+bool SampleStrip::refresh() {
+	std::array<float, kMarkerCount * 6> now {};
+	for (int m = 0; m < kMarkerCount; ++m) {
+		if (!markerShown(m)) {
+			continue;
+		}
+		const ModHandlePlan plan = mods_[static_cast<size_t>(m)].plan();
+		if (plan.axes.empty()) {
+			continue;
+		}
+		const ModAxisPlan& a = plan.axes.front();
+		const size_t i = static_cast<size_t>(m) * 6;
+		now[i + 0] = a.halo ? a.glow : 0.0f;
+		now[i + 1] = a.hasStroke ? a.strokeLo : -1.0f;
+		now[i + 2] = a.hasStroke ? a.strokeHi : -1.0f;
+		now[i + 3] = a.hasDot ? a.dot : -1.0f;
+		now[i + 4] = a.hasDotR ? a.dotR : -1.0f;
+		now[i + 5] = a.stereo ? 1.0f : 0.0f;
+	}
+	if (now == drawnMods_) {
+		return false;
+	}
+	drawnMods_ = now;
+	redraw();
+	return true;
 }
 
 void SampleStrip::move(float x) {
 	if (dragging_ < 0) {
+		return;
+	}
+	// A HANDLE TAKEN PAST THE PLOT'S EDGE PANS A ZOOMED VIEW, so a handle can be carried further than the view shows.
+	const float w = static_cast<float>(width());
+	if (zoomed() && (x < kInset || x > w - kInset)) {
+		const float over = x < kInset ? x - kInset : x - (w - kInset);
+		panBy(static_cast<double>(over) / static_cast<double>(std::max(1.0f, w - 2.0f * kInset)) * (viewHi_ - viewLo_) * 0.25);
+	}
+	if (dragging_ == 7) {
+		// THE REGION SLIDES BY THE HAND'S TRAVEL, kept where it still lies in the file (the shift's own limits), so a drag past the end writes the limit and not more.
+		const double s = std::clamp(start_->value(), 0.0, 1.0);
+		const double e = end_->value() > s ? std::min(end_->value(), 1.0) : 1.0;
+		marker(7).setValue(std::clamp(offsetAnchorValue_ + (fractionOf(x) - offsetAnchorF_), -s, std::max(1.0 - e, 0.0)));
+		redraw();
 		return;
 	}
 	marker(dragging_).setValue(valueAt(dragging_, fractionOf(x)));
@@ -156,6 +464,17 @@ void SampleStrip::dragForTest(int m, float fromX, float toX) {
 	release();
 }
 
+void SampleStrip::dragForTest(int m, visage::Point from, visage::Point to) {
+	dragging_ = -1;
+	press(from);
+	if (dragging_ != m) {
+		release();
+		return;
+	}
+	move(to.x);
+	release();
+}
+
 void SampleStrip::dropFiles(const std::vector<std::string>& paths) {
 	if (!paths.empty() && roads_.load) {
 		roads_.load(paths.front());
@@ -163,7 +482,7 @@ void SampleStrip::dropFiles(const std::vector<std::string>& paths) {
 }
 
 const char* SampleStrip::tooltipAt(visage::Point local) const {
-	const int m = markerAt(local.x);
+	const int m = grabAt(local);
 	if (m >= 0) {
 		return marker(m).desc().tooltip;
 	}
@@ -175,8 +494,10 @@ const char* SampleStrip::tooltipAt(visage::Point local) const {
 }
 
 void SampleStrip::offeredControls(std::vector<Offered>& out) const {
-	for (DeviceControl* c : { start_, end_, loopStart_, loopEnd_ }) {
-		out.push_back({ c, Road::Gesture });
+	for (DeviceControl* c : { start_, end_, loopStart_, loopEnd_, roads_.fadeIn, roads_.fadeOut, roads_.crossfade, roads_.offset }) {
+		if (c != nullptr) {
+			out.push_back({ c, Road::Gesture });
+		}
 	}
 }
 
@@ -202,14 +523,30 @@ void SampleStrip::draw(visage::Canvas& canvas) {
 	const auto h = static_cast<float>(height());
 	canvas.setColor(withAlpha(kVoid, 0.6f));
 	canvas.roundedRectangle(0.0f, 0.0f, w, h, 3.0f);
-	const float top = roads_.labelOverWave ? kInset : kLabelHeight + 2.0f;
-	const float wave = std::max(1.0f, h - top - kInset);
+	const float top = plotTop();
+	const float wave = plotWave();
 	const float mid = top + 0.5f * wave;
 	const std::vector<float> peaks = roads_.peaks ? roads_.peaks() : std::vector<float> {};
-	const float x0 = xOf(std::min(start_->value(), end_->value()));
-	const float x1 = xOf(std::max(start_->value(), end_->value()));
+	const float x0 = xOf(std::min(markerFraction(0), markerFraction(1))); // THE FLAGS STAND WHERE THE OFFSET PUTS THEM
+	const float x1 = xOf(std::max(markerFraction(0), markerFraction(1)));
+	const float span = std::max(1.0f, w - 2.0f * kInset);
 	if (!peaks.empty()) {
-		drawSamplePeaks(canvas, peaks, kInset, std::max(1.0f, w - 2.0f * kInset), mid, wave, x0, x1);
+		if (zoomed() && roads_.peaksIn) {
+			// ZOOMED: the span's own peaks, one a pixel, kept while the view, the width and the sample stand (a repaint is not a re-read of the file).
+			const int columns = static_cast<int>(span);
+			const uint64_t serial = roads_.serial ? roads_.serial() : 0;
+			if (viewLo_ != zoomLo_ || viewHi_ != zoomHi_ || columns != zoomColumns_ || serial != zoomSerial_) {
+				zoomPeaks_ = roads_.peaksIn(viewLo_, viewHi_, columns);
+				zoomLo_ = viewLo_;
+				zoomHi_ = viewHi_;
+				zoomColumns_ = columns;
+				zoomSerial_ = serial;
+			}
+			drawSamplePeaks(canvas, zoomPeaks_, kInset, span, mid, wave, x0, x1);
+		}
+		else {
+			drawSamplePeaks(canvas, peaks, kInset, span, mid, wave, x0, x1);
+		}
 	}
 	else {
 		canvas.setColor(withAlpha(kMuted, 0.9f));
@@ -233,22 +570,92 @@ void SampleStrip::draw(visage::Canvas& canvas) {
 		canvas.setColor(withAlpha(kAccent, 0.35f));
 		canvas.rectangle(xOf(s0), top, std::max(1.0f, xOf(s1) - xOf(s0)), wave);
 	}
+	// THE FADES AS RAMPS: In rises from Start to its dot, Out falls from its dot to End (the shape the voice multiplies in: a ramp from nothing to the file), drawn under the name and the handles.
+	const bool fades = markerShown(4) && markerShown(5);
+	if (fades) {
+		const float bottom = top + wave;
+		canvas.setColor(withAlpha(kInk, 0.75f));
+		canvas.segment(x0, bottom, markerCentre(4).x, markerCentre(4).y, 1.2f, true);
+		canvas.segment(markerCentre(5).x, markerCentre(5).y, x1, bottom, 1.2f, true);
+	}
+	// THE OFFSET, while it moves the region: a faint line where Start and End stand without it (the ghost, not grabbable), and the bar along the bottom edge that IS the region.
+	if (markerShown(7)) {
+		const double d = shift();
+		if (d != 0.0) {
+			const float g0 = xOf(std::min(start_->value(), end_->value()));
+			const float g1 = xOf(std::max(start_->value(), end_->value()));
+			canvas.setColor(withAlpha(kAccent, 0.3f));
+			for (const float x : { g0, g1 }) {
+				canvas.segment(x, top, x, top + wave, 1.0f, true);
+			}
+		}
+		const float barTop = h - 3.0f - kBarHeight;
+		canvas.setColor(withAlpha(kMuted, 0.25f));
+		canvas.roundedRectangle(kInset, barTop, span, kBarHeight, 2.0f);
+		canvas.setColor(withAlpha(kAccent, dragging_ == 7 ? 0.8f : 0.55f));
+		canvas.roundedRectangle(x0, barTop, std::max(2.0f, x1 - x0), kBarHeight, 2.0f);
+	}
 	// THE FILE'S NAME AND LOAD (the FM Oscillator's Sample row), painted here so the markers go over them: a handle is never under the name.
 	if (roads_.paintOverlay) {
 		roads_.paintOverlay(canvas);
 		paintOrder_ += 'o';
 	}
+	// EACH MARKER'S MODULATION UNDER ITS HANDLE: the halo while a source is armed, and the stroke from the base to the modulated place (the handle stays at the base).
+	for (int m = 0; m < kMarkerCount; ++m) {
+		if (markerShown(m)) {
+			const visage::Point c = markerCentre(m);
+			mods_[static_cast<size_t>(m)].drawUnder(canvas, c.x, c.y, m < 4 ? 3.0f : kDotRadius);
+		}
+	}
 	if (!roads_.pointsNeedFile || !peaks.empty()) {
 		paintOrder_ += 'm';
 		canvas.setColor(kAccent);
 		for (const float x : { x0, x1 }) {
-			canvas.segment(x, top, x, top + wave, 1.2f, true);
-			canvas.rectangle(x - 3.0f, top - 3.0f, 6.0f, 3.0f);
+			if (x >= 0.0f && x <= w) { // a flag outside a zoomed view is not drawn
+				canvas.segment(x, top, x, top + wave, 1.2f, true);
+				canvas.rectangle(x - 3.0f, top - 3.0f, 6.0f, 3.0f);
+			}
+		}
+		// THE DOTS: the fades' and the crossfade's handles, filled in the accent.
+		for (int m = 4; m < kMarkerCount; ++m) {
+			if (markerShown(m)) {
+				const visage::Point c = markerCentre(m);
+				canvas.setColor(kAccent);
+				canvas.circle(c.x - kDotRadius, c.y - kDotRadius, kDotRadius * 2.0f);
+			}
+		}
+	}
+	// AND THE LIVE DOT OVER IT.
+	for (int m = 0; m < kMarkerCount; ++m) {
+		if (markerShown(m)) {
+			const visage::Point c = markerCentre(m);
+			mods_[static_cast<size_t>(m)].drawOver(canvas, c.x, c.y, m < 4 ? 3.0f : kDotRadius);
 		}
 	}
 	canvas.setColor(withAlpha(kInk, 0.85f));
 	canvas.text(roads_.label ? roads_.label() : std::string(), font(kKnobReadoutSize), visage::Font::kLeft, kInset, 1.0f, w - 2.0f * kInset,
 	            kLabelHeight);
+	// THE ZOOM, said where it is read (bottom left): "x4" is a quarter of the file in the plot.
+	if (zoomed()) {
+		const std::string tag = "x" + std::to_string(static_cast<int>(std::lround(1.0 / (viewHi_ - viewLo_))));
+		const float tw = textWidth(tag, font(kKnobReadoutSize)) + 8.0f;
+		canvas.setColor(withAlpha(kVoid, 0.8f));
+		const float ty = h - 14.0f - (markerShown(7) ? kBarHeight + 3.0f : 0.0f); // above the Offset bar when there is one
+		canvas.roundedRectangle(2.0f, ty, tw, 12.0f, 3.0f);
+		canvas.setColor(kAccent);
+		canvas.text(tag, font(kKnobReadoutSize), visage::Font::kCenter, 2.0f, ty, tw, 12.0f);
+	}
+	// THE MARKER'S OWN READING while it is hovered or dragged: its name and the control's own text, over the plot's bottom edge by the handle.
+	if (const std::string reading = readout(); !reading.empty()) {
+		const int m = dragging_ >= 0 ? dragging_ : hover_;
+		const float tw = textWidth(reading, font(kKnobReadoutSize)) + 8.0f;
+		const float x = std::clamp(markerCentre(m).x - 0.5f * tw, 2.0f, std::max(2.0f, w - tw - 2.0f));
+		canvas.setColor(withAlpha(kVoid, 0.88f));
+		const float ry = h - 15.0f - (markerShown(7) ? kBarHeight + 3.0f : 0.0f);
+		canvas.roundedRectangle(x, ry, tw, 13.0f, 3.0f);
+		canvas.setColor(kInk);
+		canvas.text(reading, font(kKnobReadoutSize), visage::Font::kCenter, x, ry, tw, 13.0f);
+	}
 }
 
 //--------------------------------------------------------------------------------------------------//
@@ -405,6 +812,7 @@ bool SamplerCard::updateContent() {
 	}
 	const visage::Bounds b = stripBounds();
 	strip_->setBounds(b.x(), b.y(), b.width(), b.height()); // the scroll moves it; setBounds de-duplicates
+	moved = strip_->refresh() || moved; // a marker's modulation alone repaints the plot
 	if (moved) {
 		strip_->redraw();
 		redraw();
@@ -486,6 +894,7 @@ bool SamplerExpanded::updateContent() {
 	if (s != nullptr) {
 		smp::collect(s);
 	}
+	moved = strip_->refresh() || moved;
 	if (moved) {
 		strip_->redraw();
 	}

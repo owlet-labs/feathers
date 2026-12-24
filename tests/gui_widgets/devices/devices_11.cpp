@@ -2848,3 +2848,37 @@ TEST_CASE("the standalone rack's knobs offer Expose to host too") {
 	CHECK_FALSE(knob.hostMarked());
 }
 
+
+TEST_CASE("a host modulator on a control whose slot is a Default draws its dot once the visit anchors the slot, and a Default nothing drives reads its base") {
+	FilterFixture f;
+	emptyPool(f.bridge);
+	BridgeLookup lookup { f.bridge };
+	hs::SlotHost host { f.bridge.slotPool(), lookup };
+	ui::Knob* knob = filterKnob(*f.card, "filter_cutoff_wide");
+	REQUIRE(knob != nullptr);
+	auto* control = dynamic_cast<ui::DeviceControl*>(knob->control());
+	REQUIRE(control != nullptr);
+	const std::optional<hs::Target> target = f.bridge.slotTargetOf(control->device(), control->control());
+	REQUIRE(target.has_value());
+	// A DEFAULT SLOT, the way the pool fills one from a device's priority list.
+	const std::vector<hs::Candidate> candidates { hs::Candidate { *target, 0, 0, 0 } };
+	REQUIRE(f.bridge.slotPool().fillDefaults(candidates) == 1);
+	(void)visit(f.bridge, host);
+	const hs::SlotIndex slot = control->hostSlot().slot;
+	REQUIRE(f.bridge.slotPool().state(slot) == hs::SlotState::Default);
+
+	// THE ENGINE'S ROW SAYS THE CONTROL MOVED (the host's modulation would have moved it) and NOTHING HAS ANCHORED THE SLOT YET: the display reads the base.
+	feathers::FxChain moved = f.bridge.fxChain();
+	const size_t index = control->control();
+	const float base = moved.device[0].row.field[index];
+	moved.device[0].row.field[index] = base > 0.5f ? base - 0.3f : base + 0.3f;
+	f.bridge.publishModulated(f.bridge.modRack(), moved, feathers::RackPlayheads {}, feathers::mod::TransportClock::unknown());
+	CHECK(control->display().modulated == doctest::Approx(control->display().base));
+
+	// THE HOST'S MODULATOR ARRIVES: a non-zero amount on the slot, which the next visit anchors, and the dot is the engine's reading.
+	f.bridge.slotBus().onHostMod(slot, 0.2f);
+	(void)visit(f.bridge, host);
+	REQUIRE(f.bridge.slotPool().state(slot) == hs::SlotState::Anchored);
+	CHECK(control->display().modulated == doctest::Approx(moved.device[0].row.field[index]));
+	CHECK(control->display().modulated != doctest::Approx(control->display().base));
+}

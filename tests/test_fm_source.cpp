@@ -939,6 +939,64 @@ TEST_CASE("fm source: a Sample row reaches the voice as a Sample slot with the r
 	CHECK_FALSE(fs::slotControlsOf(s).sample.usable());
 }
 
+TEST_CASE("fm source: the sample's length, its serial and the peaks of any span of it come from its own frames: whole, its largest peak is the file's; a half is no louder; none with no sample") {
+	Instance a;
+	CHECK(fs::sampleSeconds(a.storage) == 0.0);
+	CHECK(fs::sampleSerial(a.storage) == 0u);
+	CHECK(fs::samplePeaksSpan(a.storage, 0.0, 1.0, 64) == std::vector<float>(64, 0.0f)); // no sample: columns of nothing
+	REQUIRE(fs::loadSample(a.storage, feathers::test::fixtureSamplePath()).ok);
+	fs::adoptSample(a.storage);
+	uint64_t serial = 0;
+	const feathers::fmx::SampleView v = fs::adoptedSample(a.storage, &serial);
+	REQUIRE(v.usable());
+	CHECK(fs::sampleSeconds(a.storage) == doctest::Approx(v.frames / v.rate));
+	CHECK(fs::sampleSerial(a.storage) == serial);
+	CHECK(serial != 0u);
+	const std::vector<float> whole = fs::samplePeaksSpan(a.storage, 0.0, 1.0, 256);
+	REQUIRE(whole.size() == 256);
+	const std::vector<float> buckets = fs::samplePeaks(a.storage);
+	CHECK(*std::max_element(whole.begin(), whole.end()) == doctest::Approx(*std::max_element(buckets.begin(), buckets.end())));
+	const std::vector<float> half = fs::samplePeaksSpan(a.storage, 0.0, 0.5, 256);
+	CHECK(*std::max_element(half.begin(), half.end()) <= *std::max_element(whole.begin(), whole.end()) + 1.0e-6f);
+	CHECK(*std::max_element(half.begin(), half.end()) > 0.0f); // not vacuous: the first half sounds
+}
+
+TEST_CASE("fm source: an Offset slides Start and End together by its shift, kept where the region lies inside the file: it never shortens the region; an End at or before Start is the file's end") {
+	Instance a;
+	REQUIRE(fs::loadSample(a.storage, feathers::test::fixtureSamplePath()).ok);
+	fs::adoptSample(a.storage);
+	const auto region = [&](float start, float end, float offset) {
+		fs::Settings s;
+		s.kind = static_cast<int>(fs::Kind::Sample);
+		s.sampleStart = start;
+		s.sampleEnd = end;
+		s.sampleOffset = offset;
+		const feathers::fmx::SlotControls c = fs::slotControlsOfOscillator(s, a.storage);
+		const double frames = c.sample.frames;
+		return std::pair { c.sampleStart / frames, c.sampleEnd / frames };
+	};
+	// NO OFFSET IS THE REGION AS IT WAS, bit for bit.
+	CHECK(region(0.2f, 0.8f, 0.0f).first == doctest::Approx(0.2));
+	CHECK(region(0.2f, 0.8f, 0.0f).second == doctest::Approx(0.8));
+	// IN THE FILE: both ends move by the offset.
+	CHECK(region(0.2f, 0.8f, 0.1f).first == doctest::Approx(0.3));
+	CHECK(region(0.2f, 0.8f, 0.1f).second == doctest::Approx(0.9));
+	CHECK(region(0.2f, 0.8f, -0.15f).first == doctest::Approx(0.05));
+	// AT THE FILE'S ENDS THE SHIFT STOPS, the length kept: End reaches 1.0 and no further (Offset 0.5 asks for 0.5, 0.2 is all there is), Start reaches 0.
+	CHECK(region(0.2f, 0.8f, 0.5f).first == doctest::Approx(0.4));
+	CHECK(region(0.2f, 0.8f, 0.5f).second == doctest::Approx(1.0));
+	CHECK(region(0.2f, 0.8f, -0.5f).first == doctest::Approx(0.0));
+	CHECK(region(0.2f, 0.8f, -0.5f).second == doctest::Approx(0.6));
+	// AN END AT OR BEFORE START IS THE FILE'S END: the region 0.5 .. 1.0 can only slide down, and does so with its end made explicit.
+	CHECK(region(0.5f, 0.0f, 0.3f).first == doctest::Approx(0.5));
+	CHECK(region(0.5f, 0.0f, -0.3f).first == doctest::Approx(0.2));
+	CHECK(region(0.5f, 0.0f, -0.3f).second == doctest::Approx(0.7));
+	// THE SHIFT FUNCTION, by its own restatement.
+	CHECK(fs::sampleOffsetShift(0.2, 0.8, 0.5) == doctest::Approx(0.2));
+	CHECK(fs::sampleOffsetShift(0.2, 0.8, -0.5) == doctest::Approx(-0.2));
+	CHECK(fs::sampleOffsetShift(0.2, 0.8, 0.05) == doctest::Approx(0.05));
+}
+
 // THE SAMPLE KIND AND THE WARP SLOTS: a route reaches a Sample as it reaches a Basic slot; a phase warp stored on a Sample is inert and kept.
 namespace {
 

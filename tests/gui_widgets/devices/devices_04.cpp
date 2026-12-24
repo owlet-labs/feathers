@@ -1354,6 +1354,8 @@ TEST_CASE("an open panel's knobs FOLLOW live modulation — the base walk runs f
 	// A KNOB'S CONTROL: the first partial's Fine. (Level is a fader pill in the strip now, and the enable is the header chip.)
 	const size_t control = static_cast<size_t>(fx::harm::Param::Fine);
 	REQUIRE(fx::harm::kDescriptor.params[control].modulatable);
+	// A MODULATED CONTROL IS ONE A SOURCE IS ROUTED TO: a reading that differs from the base with nothing acting on the control is a stale resolved row, which the control's display reports as its base.
+	f.bridge.setRouteAmount(device::Source::core(0), device::Destination::control(f.bridge.fxDeviceAt(slot), control), 0.5f);
 
 	// SETTLED: nothing moved, nothing asked for.
 	(void)mounted->update();

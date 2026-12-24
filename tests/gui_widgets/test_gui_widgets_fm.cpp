@@ -156,7 +156,7 @@ std::set<fs::Param> cardShows(int kind) {
 		// A SAMPLE: its file's controls, a Basic slot's pitch and its stack; no start phase, no shapes.
 		for (const fs::Param p : { fs::Param::StackCount, fs::Param::StackDetune, fs::Param::StackSpread, fs::Param::Level, fs::Param::PitchOct, fs::Param::PitchSemi, fs::Param::Coarse, fs::Param::Fine, fs::Param::RatioNum, fs::Param::RatioDen, fs::Param::SampleRoot, fs::Param::SampleStart, fs::Param::SampleEnd, fs::Param::SampleLoop,
 		                         fs::Param::SamplePlay, fs::Param::SampleLoopStart, fs::Param::SampleLoopEnd, fs::Param::SampleCrossfade, fs::Param::SampleFadeIn, fs::Param::SampleFadeOut,
-		                         fs::Param::SampleSpeed, fs::Param::SampleReverse, fs::Param::SampleKeyFollow, fs::Param::SamplePlayStyle }) {
+		                         fs::Param::SampleSpeed, fs::Param::SampleReverse, fs::Param::SampleKeyFollow, fs::Param::SamplePlayStyle, fs::Param::SampleOffset }) {
 			out.insert(p);
 		}
 	}
@@ -170,11 +170,11 @@ std::set<fs::Param> cardShows(int kind) {
 	return out;
 }
 
-constexpr std::array<fs::Param, 38> kCardParams { fs::Param::Warp1Type, fs::Param::Warp1Amount, fs::Param::Warp1In, fs::Param::Warp2Type, fs::Param::Warp2Amount, fs::Param::Warp2In, fs::Param::Kind, fs::Param::Sine, fs::Param::Triangle, fs::Param::Saw, fs::Param::Square, fs::Param::PitchOct, fs::Param::PitchSemi, fs::Param::Coarse, fs::Param::Fine,
+constexpr std::array<fs::Param, 39> kCardParams { fs::Param::Warp1Type, fs::Param::Warp1Amount, fs::Param::Warp1In, fs::Param::Warp2Type, fs::Param::Warp2Amount, fs::Param::Warp2In, fs::Param::Kind, fs::Param::Sine, fs::Param::Triangle, fs::Param::Saw, fs::Param::Square, fs::Param::PitchOct, fs::Param::PitchSemi, fs::Param::Coarse, fs::Param::Fine,
 	                                               fs::Param::Level, fs::Param::Phase, fs::Param::Color, fs::Param::Octave, fs::Param::RatioNum, fs::Param::RatioDen, fs::Param::StackCount, fs::Param::StackDetune, fs::Param::StackSpread,
 	                                               fs::Param::SampleRoot, fs::Param::SampleStart, fs::Param::SampleEnd, fs::Param::SampleLoop, fs::Param::SamplePlay, fs::Param::SampleLoopStart,
 	                                               fs::Param::SampleLoopEnd, fs::Param::SampleCrossfade, fs::Param::SampleFadeIn, fs::Param::SampleFadeOut, fs::Param::SampleSpeed, fs::Param::SampleReverse,
-	                                               fs::Param::SampleKeyFollow, fs::Param::SamplePlayStyle };
+	                                               fs::Param::SampleKeyFollow, fs::Param::SamplePlayStyle, fs::Param::SampleOffset };
 /// THE KINDS THE CARD CASES WALK (the Wavetable has its own cases): Basic Shapes, Noise, Sub and Sample.
 constexpr std::array<int, 4> kCardKinds { 0, 1, 2, static_cast<int>(fs::Kind::Sample) };
 
@@ -3339,7 +3339,7 @@ TEST_CASE("fm card: a Sample oscillator loads a file on the card's road, names i
 	f.kind(0, 1);
 	card = f.card(0);
 	CHECK_FALSE(card->loadChipForTest()->isVisible());
-	CHECK_FALSE(card->sampleStartForTest()->isVisible());
+	CHECK_FALSE(card->sampleStripForTest()->isVisible());
 	CHECK(fs::hasSample(storage));
 }
 
@@ -3976,6 +3976,323 @@ TEST_CASE("fm card: every plot handle and the plot itself answer a real click an
 	}
 }
 
+namespace {
+
+/// A SAMPLE CARD IN THE RACK'S PLACE, a file loaded, Start .. End and the loop's markers set, ready to be read through its plot.
+struct MarkerRig {
+	visage::ApplicationEditor editor;
+	SamplePictureRig r;
+	feathers::ui::FmSourceCard* card = nullptr;
+	feathers::ui::SampleStrip* strip = nullptr;
+	explicit MarkerRig(const char* name, double start = 0.2, double end = 0.8) {
+		editor.setBounds(0.0f, 0.0f, 400.0f, 700.0f);
+		REQUIRE(r.load(SamplePictureRig::fileIn("fm_markers", name, 3.0)));
+		r.f.head.setSource(0, fs::Param::SampleStart, start);
+		r.f.head.setSource(0, fs::Param::SampleEnd, end);
+		r.f.head.setSource(0, fs::Param::SampleLoop, 1.0);
+		r.f.head.setSource(0, fs::Param::SampleLoopStart, 0.25); // shares of Start .. End, off both ends so no loop marker stands on Start or End
+		r.f.head.setSource(0, fs::Param::SampleLoopEnd, 0.75);
+		refit();
+	}
+	void refit() {
+		card = r.f.card(0);
+		if (card->parent() != &editor) {
+			editor.addChild(card);
+			card->setPlace(-1, feathers::ui::FmLaneSends {});
+			card->setLaneAxis(feathers::ui::FxCard::LaneAxis::Horizontal);
+		}
+		card->setBounds(10.0f, 10.0f, card->laneExtent(feathers::ui::kCardUnitHeight), feathers::ui::kCardUnitHeight);
+		card->resized();
+		(void)card->updateContent();
+		strip = card->sampleStripForTest();
+		REQUIRE(strip != nullptr);
+	}
+	~MarkerRig() {
+		if (card != nullptr && r.card != nullptr && card->parent() == &editor) {
+			editor.removeChild(card);
+		}
+	}
+};
+
+} // namespace
+
+TEST_CASE("fm card: with a source armed a press on a plot marker sets that marker's amount, not its value, and no other marker's; unarmed, the same press sets the value again") {
+	MarkerRig m("armed.wav");
+	FmFixture& f = m.r.f;
+	fr::kContainerOps.setOuterGate(f.head.storage, ParamBridge::outerGateOver(&f.bridge, f.head.id));
+	f.stage.update();
+	const DeviceInstanceId lfo = f.bridge.rackDeviceAt(f.bridge.addRackDevice("LFO"));
+	REQUIRE(lfo != kNoInstance);
+	const device::Source source = device::Source::output(lfo, 0);
+	m.refit();
+	CHECK_FALSE(m.strip->modPlanForTest(1).halo);
+	f.mod.focus(source);
+	f.mod.arm(true);
+	m.refit();
+	CHECK(m.strip->modPlanForTest(1).halo); // the End marker is a destination while a source is armed
+	const float x = m.strip->xOf(0.8); // End
+	m.strip->processMouseDown(at(x, 40.0f));
+	// THE AMOUNT DRAG RUNS ALONG THE MARKER'S OWN AXIS (x on the plot): toward the higher values raises it.
+	m.strip->processMouseDrag(at(x + Knob::kRouteDragRange * 0.25f, 40.0f));
+	m.strip->processMouseUp(at(x + Knob::kRouteDragRange * 0.25f, 40.0f));
+	f.head.lane(0)->drain();
+	const auto amountOf = [&](fs::Param p) { return f.head.lane(0)->routeAmount(source.asOuter(), device::Destination::control(f.head.source(0), static_cast<size_t>(p))); };
+	CHECK(std::abs(amountOf(fs::Param::SampleEnd) - 0.65f) < 1.0e-4f); // the knob's seed, 0.4, and a quarter of its travel up
+	for (const fs::Param other : { fs::Param::SampleStart, fs::Param::SampleLoopStart, fs::Param::SampleLoopEnd }) {
+		CHECK(amountOf(other) == 0.0f);
+	}
+	CHECK(f.head.lane(0)->fieldAt(f.head.source(0), static_cast<size_t>(fs::Param::SampleEnd)) == doctest::Approx(0.8)); // the value did not move
+	f.mod.arm(false);
+	m.refit();
+	// UNARMED, THE SAME PRESS ON ANOTHER PLACE SETS THE VALUE: dragged to 0.6 End goes there, and its amount stays.
+	m.strip->dragForTest(1, x, m.strip->xOf(0.6));
+	CHECK(f.head.lane(0)->fieldAt(f.head.source(0), static_cast<size_t>(fs::Param::SampleEnd)) == doctest::Approx(0.6).epsilon(0.01));
+	CHECK(std::abs(amountOf(fs::Param::SampleEnd) - 0.65f) < 1.0e-4f);
+}
+
+TEST_CASE("fm card: a modulated plot marker stays at its value, its dot stands at the modulated place and its stroke runs from one to the other, in the plot's own x") {
+	MarkerRig m("modulated.wav", 0.1, 0.3);
+	FmFixture& f = m.r.f;
+	rack::InnerChain* lane = fr::laneOf(f.head.storage, 0);
+	lane->prepare(48000.0, 512);
+	const auto end = device::Destination::control(f.head.source(0), static_cast<size_t>(fs::Param::SampleEnd));
+	lane->bridge()->setRouteAmount(device::Source::core(0), end, 0.5f);
+	lane->engine().setMacro(0, 1.0f);
+	std::vector<float> l(512), r(512);
+	for (int i = 0; i < 4; ++i) {
+		lane->process(l.data(), r.data(), 512);
+	}
+	CHECK(m.strip->refresh()); // the modulation alone asks for a repaint
+	CHECK_FALSE(m.strip->refresh());
+	const feathers::ui::ModHandlePlan plan = m.strip->modPlanForTest(1);
+	REQUIRE(plan.axes.size() == 1);
+	const feathers::ui::ModAxisPlan& a = plan.axes.front();
+	REQUIRE(a.hasDot);
+	REQUIRE(a.hasStroke);
+	// BASE 0.3, SOURCE 1 AT AMOUNT 0.5 OVER THE CONTROL'S SPAN OF 1: the modulated End is 0.8.
+	CHECK(std::abs(a.dot - m.strip->xOf(0.8)) < 0.05f);
+	CHECK(std::abs(a.base - m.strip->xOf(0.3)) < 0.05f);
+	CHECK(std::abs(a.strokeLo - m.strip->xOf(0.3)) < 0.05f);
+	CHECK(std::abs(a.strokeHi - m.strip->xOf(0.8)) < 0.05f);
+	CHECK_FALSE(m.strip->modPlanForTest(0).axes.front().hasDot); // Start is not modulated
+}
+
+namespace {
+
+/// THE VALUE A CONTROL HOLDS NOW, read from the lane (not through the widget under test).
+double fieldNow(MarkerRig& m, fs::Param p) { return static_cast<double>(m.r.f.head.lane(0)->fieldAt(m.r.f.head.source(0), static_cast<size_t>(p))); }
+
+visage::MouseEvent clicks(float x, float y, int count) {
+	visage::MouseEvent e = at(x, y);
+	e.repeat_click_count = count;
+	return e;
+}
+
+} // namespace
+
+TEST_CASE("fm card: where End and Loop End stand on one another a press takes End, and Start before a Loop Start on it") {
+	MarkerRig m("tie.wav");
+	m.r.f.head.setSource(0, fs::Param::SampleLoopStart, 0.0); // the loop's defaults: the whole region
+	m.r.f.head.setSource(0, fs::Param::SampleLoopEnd, 1.0);
+	m.refit();
+	CHECK(m.strip->markerFraction(3) == doctest::Approx(m.strip->markerFraction(1))); // the two stand together
+	CHECK(m.strip->markerAt(m.strip->xOf(0.8)) == 1);
+	CHECK(m.strip->markerAt(m.strip->xOf(0.2)) == 0);
+	// AND A DRAG FROM THERE MOVES END, not the loop's marker.
+	m.strip->dragForTest(1, m.strip->xOf(0.8), m.strip->xOf(0.6));
+	CHECK(fieldNow(m, fs::Param::SampleEnd) == doctest::Approx(0.6).epsilon(0.01));
+	CHECK(fieldNow(m, fs::Param::SampleLoopEnd) == doctest::Approx(1.0));
+}
+
+TEST_CASE("fm card: the fades are ramps with a dot each, at the fade's time over the file's length from Start and back from End, dragged along x; the crossfade's dot stands on the seam window") {
+	MarkerRig m("ramps.wav"); // 4800 frames at 48 kHz: a tenth of a second; Start 0.2, End 0.8, a Forward loop over shares 0.25 .. 0.75 of that
+	constexpr double kSeconds = 0.1;
+	const auto set = [&](fs::Param p, double v) { m.r.f.head.setSource(0, p, v); };
+	set(fs::Param::SampleFadeIn, std::log2(0.02)); // 20 ms: 0.2 of the file
+	set(fs::Param::SampleFadeOut, std::log2(0.01)); // 10 ms: 0.1 of it
+	set(fs::Param::SampleCrossfade, 0.2);
+	m.refit();
+	REQUIRE(m.strip->markerShown(4));
+	REQUIRE(m.strip->markerShown(5));
+	REQUIRE(m.strip->markerShown(6));
+	// WHERE THE DOTS STAND, by their own restatement: Fade In from Start, Fade Out back from End, the seam window's start by the loop's share.
+	CHECK(m.strip->markerCentre(4).x == doctest::Approx(m.strip->xOf(0.2 + 0.02 / kSeconds)).epsilon(1e-4));
+	CHECK(m.strip->markerCentre(5).x == doctest::Approx(m.strip->xOf(0.8 - 0.01 / kSeconds)).epsilon(1e-4));
+	const double l0 = 0.2 + 0.25 * 0.6, l1 = 0.2 + 0.75 * 0.6; // the loop's markers as fractions of the file
+	CHECK(m.strip->markerCentre(6).x == doctest::Approx(m.strip->xOf(l1 - 0.2 * (l1 - l0))).epsilon(1e-4));
+	// DRAGGED ALONG X, a dot writes the time it stands for.
+	m.strip->dragForTest(4, m.strip->markerCentre(4), visage::Point { m.strip->xOf(0.5), m.strip->markerCentre(4).y });
+	CHECK(fieldNow(m, fs::Param::SampleFadeIn) == doctest::Approx(std::log2((0.5 - 0.2) * kSeconds)).epsilon(0.01));
+	m.strip->dragForTest(5, m.strip->markerCentre(5), visage::Point { m.strip->xOf(0.6), m.strip->markerCentre(5).y });
+	CHECK(fieldNow(m, fs::Param::SampleFadeOut) == doctest::Approx(std::log2((0.8 - 0.6) * kSeconds)).epsilon(0.01));
+	m.strip->dragForTest(6, m.strip->markerCentre(6), visage::Point { m.strip->xOf(0.56), m.strip->markerCentre(6).y });
+	CHECK(fieldNow(m, fs::Param::SampleCrossfade) == doctest::Approx((l1 - 0.56) / (l1 - l0)).epsilon(0.01));
+	// A DOT PULLED PAST ITS FLAG IS NOTHING: Fade In at Start is the control's lowest ("none").
+	m.strip->dragForTest(4, m.strip->markerCentre(4), visage::Point { m.strip->xOf(0.1), m.strip->markerCentre(4).y });
+	CHECK(fieldNow(m, fs::Param::SampleFadeIn) == doctest::Approx(-11.0));
+}
+
+TEST_CASE("fm card: the view maps the file onto the plot: x and fraction are each other's inverse inside it, a wheel zooms about the pointer, a horizontal wheel pans, nothing leaves the file or goes below 1/64") {
+	MarkerRig m("zoom.wav");
+	feathers::ui::SampleStrip& s = *m.strip;
+	CHECK_FALSE(s.zoomed());
+	const float left = s.xOf(0.0), right = s.xOf(1.0);
+	s.setView(0.25, 0.75);
+	CHECK(s.zoomed());
+	CHECK(s.xOf(0.25) == doctest::Approx(left).epsilon(1e-4));
+	CHECK(s.xOf(0.75) == doctest::Approx(right).epsilon(1e-4));
+	CHECK(s.xOf(0.5) == doctest::Approx(0.5f * (left + right)).epsilon(1e-4));
+	for (const double f : { 0.3, 0.5, 0.7 }) {
+		CHECK(s.fractionOf(s.xOf(f)) == doctest::Approx(f).epsilon(1e-4));
+	}
+	// A WHEEL ZOOMS ABOUT THE POINTER: the fraction under it stays under it.
+	s.setView(0.0, 1.0);
+	const float x = s.xOf(0.3);
+	s.wheelForTest(x, 0.0f, 1.0f);
+	const auto [lo, hi] = s.view();
+	CHECK(hi - lo == doctest::Approx(0.8).epsilon(1e-6));
+	CHECK(s.fractionOf(x) == doctest::Approx(0.3).epsilon(1e-4));
+	// A HORIZONTAL WHEEL PANS by a share of the view, either way, and stops at the file's edges.
+	s.wheelForTest(x, 5.0f, 0.0f);
+	CHECK(s.view().first < lo); // a positive delta carries the view toward the start
+	for (int i = 0; i < 40; ++i) {
+		s.wheelForTest(x, 5.0f, 0.0f);
+	}
+	CHECK(s.view().first == doctest::Approx(0.0));
+	CHECK(s.view().second - s.view().first == doctest::Approx(0.8).epsilon(1e-6)); // the width is untouched by a pan
+	// ZOOM IN WITHOUT END stops at 1/64; OUT stops at the whole file.
+	for (int i = 0; i < 60; ++i) {
+		s.wheelForTest(x, 0.0f, 1.0f);
+	}
+	CHECK(s.view().second - s.view().first == doctest::Approx(1.0 / 64.0).epsilon(1e-6));
+	for (int i = 0; i < 60; ++i) {
+		s.wheelForTest(x, 0.0f, -1.0f);
+	}
+	CHECK(s.view().first == doctest::Approx(0.0));
+	CHECK(s.view().second == doctest::Approx(1.0));
+}
+
+TEST_CASE("fm card: a handle is dragged in the zoomed plot's own coordinates, past the edge it carries the view along, and a middle-button drag pans") {
+	MarkerRig m("zoomdrag.wav", 0.45, 0.55);
+	feathers::ui::SampleStrip& s = *m.strip;
+	s.setView(0.4, 0.6);
+	// START dragged to the plot's middle in the zoomed view writes the file fraction there, 0.5 (not the middle of the whole plot).
+	s.dragForTest(0, s.xOf(0.45), s.xOf(0.5) - 0.0f);
+	CHECK(fieldNow(m, fs::Param::SampleStart) == doctest::Approx(0.5).epsilon(0.01));
+	m.r.f.head.setSource(0, fs::Param::SampleStart, 0.45);
+	// PAST THE EDGE: the view moves toward where the hand went.
+	const double before = s.view().first;
+	s.dragForTest(0, s.xOf(0.45), -30.0f);
+	CHECK(s.view().first < before);
+	// A MIDDLE-BUTTON DRAG PANS BY WHAT THE HAND MOVED, in the view's own span: dragging right moves the view toward the start.
+	s.setView(0.4, 0.6);
+	const float w = static_cast<float>(s.width()) - 2.0f * feathers::ui::SampleStrip::kInset;
+	visage::MouseEvent down = at(40.0f, 20.0f);
+	down.button_id = visage::kMouseButtonMiddle;
+	s.processMouseDown(down);
+	visage::MouseEvent drag = at(40.0f + 0.5f * w, 20.0f);
+	drag.button_id = visage::kMouseButtonMiddle;
+	s.processMouseDrag(drag);
+	s.processMouseUp(drag);
+	CHECK(s.view().first == doctest::Approx(0.4 - 0.5 * 0.2).epsilon(1e-3)); // half a view to the left
+	CHECK(s.view().second - s.view().first == doctest::Approx(0.2).epsilon(1e-6));
+}
+
+TEST_CASE("fm card: a marker's readout names it and says the control's own text while it is hovered or dragged; a double-click on a handle resets its control, a triple-click opens the typed field") {
+	MarkerRig m("readout.wav");
+	feathers::ui::SampleStrip& s = *m.strip;
+	CHECK(s.readoutForTest().empty());
+	const visage::Point end = s.markerCentre(1);
+	s.processMouseMove(at(end.x, 30.0f));
+	CHECK(s.readoutForTest().rfind("End ", 0) == 0);
+	s.processMouseMove(at(s.xOf(0.5), 12.0f)); // away from every marker
+	CHECK(s.readoutForTest().empty());
+	// DOUBLE-CLICK RESETS (the house rule: double-click resets, triple-click types).
+	s.processMouseDown(clicks(s.markerCentre(0).x, 30.0f, 1));
+	s.processMouseUp(clicks(s.markerCentre(0).x, 30.0f, 1));
+	s.processMouseDown(clicks(s.xOf(0.2), 30.0f, 2));
+	s.processMouseUp(clicks(s.xOf(0.2), 30.0f, 2));
+	CHECK(fieldNow(m, fs::Param::SampleStart) == doctest::Approx(0.0)); // the control's default
+	CHECK_FALSE(s.typeInEditingForTest());
+	s.processMouseDown(clicks(s.xOf(0.0), 30.0f, 3));
+	s.processMouseUp(clicks(s.xOf(0.0), 30.0f, 3));
+	CHECK(s.typeInEditingForTest()); // the third click opens the field
+}
+
+TEST_CASE("fm card: with an Offset the flags and dots stand where the offset puts them, a handle written there writes its base, and the bar slides the region and stops at the file's ends") {
+	MarkerRig m("offset.wav"); // Start 0.2, End 0.8
+	feathers::ui::SampleStrip& s = *m.strip;
+	m.r.f.head.setSource(0, fs::Param::SampleOffset, 0.1);
+	m.refit();
+	// THE FLAGS STAND AT BASE PLUS THE SHIFT (0.1, inside the file): Start 0.3, End 0.9.
+	CHECK(s.markerFraction(0) == doctest::Approx(0.3).epsilon(1e-6));
+	CHECK(s.markerFraction(1) == doctest::Approx(0.9).epsilon(1e-6));
+	CHECK(s.shift() == doctest::Approx(0.1).epsilon(1e-6));
+	// DRAGGED, START WRITES ITS BASE: the place 0.4 less the shift 0.1.
+	s.dragForTest(0, s.xOf(0.3), s.xOf(0.4));
+	CHECK(fieldNow(m, fs::Param::SampleStart) == doctest::Approx(0.3).epsilon(0.01));
+	m.r.f.head.setSource(0, fs::Param::SampleStart, 0.2);
+	m.refit();
+	// THE BAR SLIDES THE REGION BY THE HAND'S TRAVEL: 0.05 of the file to the right adds 0.05 to the Offset.
+	const visage::Point centre = s.markerCentre(7);
+	REQUIRE(s.grabAt(centre) == 7);
+	s.dragForTest(7, centre, visage::Point { s.xOf(s.fractionOf(centre.x) + 0.05), centre.y });
+	CHECK(fieldNow(m, fs::Param::SampleOffset) == doctest::Approx(0.15).epsilon(0.02));
+	// AT THE FILE'S END IT STOPS: End 0.8 can go no further than 1.0, so the Offset is at most 0.2; at the start, at most -0.2 (Start 0.2).
+	s.dragForTest(7, s.markerCentre(7), visage::Point { s.xOf(1.0) + 30.0f, s.markerCentre(7).y });
+	CHECK(fieldNow(m, fs::Param::SampleOffset) == doctest::Approx(0.2).epsilon(1e-4));
+	m.refit();
+	s.dragForTest(7, s.markerCentre(7), visage::Point { -30.0f, s.markerCentre(7).y });
+	CHECK(fieldNow(m, fs::Param::SampleOffset) == doctest::Approx(-0.2).epsilon(1e-4));
+	// A DOUBLE-CLICK ON THE BAR RESETS IT.
+	m.refit();
+	s.processMouseDown(clicks(s.markerCentre(7).x, s.markerCentre(7).y, 1));
+	s.processMouseUp(clicks(s.markerCentre(7).x, s.markerCentre(7).y, 1));
+	s.processMouseDown(clicks(s.markerCentre(7).x, s.markerCentre(7).y, 2));
+	s.processMouseUp(clicks(s.markerCentre(7).x, s.markerCentre(7).y, 2));
+	CHECK(fieldNow(m, fs::Param::SampleOffset) == doctest::Approx(0.0).epsilon(1e-4));
+}
+
+TEST_CASE("fm card: on a card whose lane has not run no plot marker draws a modulation dot (a control nothing acts on reads its base), and a routed one still does once it runs") {
+	MarkerRig m("undrawn.wav", 0.2, 0.8); // set through the host and never processed: the engine's resolved row still holds the defaults
+	m.r.f.head.setSource(0, fs::Param::SampleFadeIn, std::log2(0.02));
+	m.r.f.head.setSource(0, fs::Param::SampleOffset, 0.1);
+	m.refit();
+	for (int i = 0; i < feathers::ui::SampleStrip::kMarkerCount; ++i) {
+		CAPTURE(i);
+		if (!m.strip->markerShown(i)) {
+			continue;
+		}
+		const feathers::ui::ModHandlePlan plan = m.strip->modPlanForTest(i);
+		REQUIRE(plan.axes.size() == 1);
+		CHECK_FALSE(plan.axes.front().hasDot);
+		CHECK_FALSE(plan.axes.front().hasStroke);
+	}
+	CHECK_FALSE(m.strip->refresh()); // and nothing for the plot to repaint
+	// THE CONTROL'S OWN READING IS ITS BASE: the display says no modulation.
+	CHECK(m.strip->markerFraction(1) == doctest::Approx(0.9).epsilon(1e-6)); // End 0.8 + the 0.1 shift
+	// A ROUTED MARKER STILL DRAWS ITS DOT once the lane has run (the existing modulated-marker case holds the geometry).
+	rack::InnerChain* lane = fr::laneOf(m.r.f.head.storage, 0);
+	lane->prepare(48000.0, 512);
+	lane->bridge()->setRouteAmount(device::Source::core(0), device::Destination::control(m.r.f.head.source(0), static_cast<size_t>(fs::Param::SampleEnd)), 0.2f);
+	lane->engine().setMacro(0, 1.0f);
+	std::vector<float> l(512), r(512);
+	for (int i = 0; i < 4; ++i) {
+		lane->process(l.data(), r.data(), 512);
+	}
+	CHECK(m.strip->modPlanForTest(1).axes.front().hasDot);
+}
+
+TEST_CASE("fm card: the file's name and Load float below the flags' caps, not over them") {
+	MarkerRig m("floating.wav");
+	feathers::ui::FmSampleLine* line = m.card->sampleLineFrameForTest();
+	feathers::ui::FmSampleChip* chip = m.card->loadChipForTest();
+	REQUIRE((line != nullptr && chip != nullptr));
+	// THE CAPS STAND AT THE PLOT'S VERY TOP (kInset - 3 .. kInset); the floating frames start below them, at the plot's coordinates.
+	CHECK(line->y() - m.strip->y() >= feathers::ui::SampleStrip::kInset);
+	CHECK(chip->y() - m.strip->y() >= feathers::ui::SampleStrip::kInset);
+}
+
 TEST_CASE("fm card: Loop is an index (0 Off, 1 Forward, 2 Ping-pong): the strip shows the loop's markers for 1 and 2 and not for 0, and is told at each change") {
 	SamplePictureRig r;
 	const std::string a = SamplePictureRig::fileIn("fm_redraw_loop", "loop.wav", 3.0);
@@ -4126,45 +4443,38 @@ TEST_CASE("fm card: every Sample control has a tooltip, and its card frame is a 
 	}
 }
 
-namespace {
-std::string tipOf(const feathers::ui::ValueBox* b) {
-	const char* t = b->tooltipAt(visage::Point {});
-	return t != nullptr ? std::string(t) : std::string();
-}
-} // namespace
-
-TEST_CASE("fm card: a Sample oscillator's loop controls are live with the loop: Loop Start and Loop End (boxes and handles) while Loop is on, the Crossfade only for Forward; greyed, saying why") {
+TEST_CASE("fm card: a Sample oscillator's loop handles follow its Loop: Loop Start and Loop End stand on the plot while Loop is on, the Crossfade's dot only for Forward; no box stands for any of the plot's controls, and each is the plot's") {
 	FmFixture f;
 	f.kind(0, static_cast<int>(fs::Kind::Sample) + 1);
 	feathers::ui::FmSourceCard* card = f.card(0);
+	REQUIRE(card->loadSampleFile(feathers::test::fixtureSamplePath()));
 	using P = fs::Param;
 	for (const int mode : { 0, 1, 2 }) {
 		CAPTURE(mode);
 		f.head.setSource(0, P::SampleLoop, mode);
 		card = f.card(0);
 		(void)card->updateContent();
-		feathers::ui::ValueBox* ls = card->sampleValueBoxForTest(P::SampleLoopStart);
-		feathers::ui::ValueBox* le = card->sampleValueBoxForTest(P::SampleLoopEnd);
-		feathers::ui::ValueBox* xf = card->sampleValueBoxForTest(P::SampleCrossfade);
-		REQUIRE(ls != nullptr);
-		REQUIRE(le != nullptr);
-		REQUIRE(xf != nullptr);
-		CHECK(ls->enabled() == (mode != 0));
-		CHECK(le->enabled() == (mode != 0));
-		CHECK(xf->enabled() == (mode == 1));
-		CHECK(card->sampleStripForTest()->loopShownForTest() == (mode != 0)); // the handles show exactly when their boxes are live
-		CHECK((tipOf(ls).find("Loop is Off") != std::string::npos) == (mode == 0));
-		CHECK((tipOf(xf).find("Loop is Off") != std::string::npos) == (mode == 0));
-		CHECK((tipOf(xf).find("no seam") != std::string::npos) == (mode == 2));
-		// ALWAYS LIVE: the fades, Speed, Key Follow and Play (and Reverse).
-		for (const P p : { P::SampleFadeIn, P::SampleFadeOut, P::SampleSpeed, P::SampleKeyFollow, P::SampleStart, P::SampleEnd }) {
-			CAPTURE(fs::kParamDescs[static_cast<size_t>(p)].key);
-			CHECK(card->sampleValueBoxForTest(p)->enabled());
-		}
+		feathers::ui::SampleStrip* plot = card->sampleStripForTest();
+		REQUIRE(plot != nullptr);
+		CHECK(plot->markerShown(2) == (mode != 0));
+		CHECK(plot->markerShown(3) == (mode != 0));
+		CHECK(plot->markerShown(6) == (mode == 1)); // a Ping-pong turns round at its ends: no seam to fade
+		CHECK(plot->markerShown(0));
+		CHECK(plot->markerShown(1));
+		CHECK(plot->markerShown(4));
+		CHECK(plot->markerShown(5));
+		// THE LOOP'S OWN CONTROL IS ON THE FACE: all three choices, the one in force picked.
+		CHECK(static_cast<int>(std::lround(card->sampleLoopForTest()->control()->value())) == mode);
+	}
+	// NO BOX STANDS FOR A PLOT CONTROL: the card's frame for each is the plot.
+	for (const P p : { P::SampleStart, P::SampleEnd, P::SampleLoopStart, P::SampleLoopEnd, P::SampleCrossfade, P::SampleFadeIn, P::SampleFadeOut, P::SampleOffset }) {
+		CAPTURE(std::string(fs::kParamDescs[static_cast<size_t>(p)].key));
+		CHECK(card->sampleBoxForTest(p) == nullptr);
+		CHECK(card->widgetForTest(p) == card->sampleStripForTest());
 	}
 }
 
-TEST_CASE("fm card: a Sample oscillator's point and fade boxes stand under their handles, never over one another nor past the plot; folded, the card shows a mini wave") {
+TEST_CASE("fm card: a Sample oscillator's handles stand on the plot, never past it; folded, the card shows a mini wave") {
 	FmFixture f;
 	f.kind(0, static_cast<int>(fs::Kind::Sample) + 1);
 	f.head.lane(0)->drain();
@@ -4186,29 +4496,16 @@ TEST_CASE("fm card: a Sample oscillator's point and fade boxes stand under their
 		card = f.card(0);
 		(void)card->updateContent();
 		feathers::ui::SampleStrip* plot = card->sampleStripForTest();
-		const visage::Bounds pb = plot->bounds();
-		for (const auto& [row, markers] : { std::pair { std::vector<P> { P::SampleStart, P::SampleLoopStart, P::SampleLoopEnd, P::SampleEnd }, std::vector<int> { 0, 2, 3, 1 } },
-		                                    std::pair { std::vector<P> { P::SampleFadeIn, P::SampleCrossfade, P::SampleFadeOut }, std::vector<int> { 0, 3, 1 } } }) {
-			float lastRight = -1.0e9f;
-			for (size_t i = 0; i < row.size(); ++i) {
-				CAPTURE(fs::kParamDescs[static_cast<size_t>(row[i])].key);
-				const visage::Bounds b = card->sampleValueBoxForTest(row[i])->bounds();
-				CHECK(b.x() >= pb.x() - 0.01f);
-				CHECK(b.x() + b.width() <= pb.x() + pb.width() + 0.01f);
-				CHECK(b.x() >= lastRight + 0.0f); // never over the one before it
-				lastRight = b.x() + b.width();
+		for (int m = 0; m < 7; ++m) {
+			CAPTURE(m);
+			if (!plot->markerShown(m)) {
+				continue;
 			}
-		}
-		// THE FIRST SETTING SPREADS THE HANDLES A QUARTER OF THE PLOT APART: every box on its handle, to within what the clamp may move it. The handles stand (W - 2 inset) / 4 apart,
-		// a box and its gap need floor((W - 3 gap) / 4) + gap, so each step pushes at most 2 inset / 4 + gap / 4 and three steps add up to 3 (2 + gap / 4): 8.25 px at the card's gap of 3.
-		if (st.start == 0.125) {
-			// (the fades' row is the one that tells a box on its handle from a row split evenly: its three boxes stand a half and a quarter of the plot apart)
-			for (const auto& [p, m] : { std::pair { P::SampleStart, 0 }, std::pair { P::SampleLoopStart, 2 }, std::pair { P::SampleLoopEnd, 3 }, std::pair { P::SampleEnd, 1 },
-			                            std::pair { P::SampleFadeIn, 0 }, std::pair { P::SampleCrossfade, 3 }, std::pair { P::SampleFadeOut, 1 } }) {
-				CAPTURE(m);
-				const visage::Bounds b = card->sampleValueBoxForTest(p)->bounds();
-				CHECK(std::fabs(b.x() + 0.5f * b.width() - (pb.x() + plot->xOf(plot->markerFraction(m)))) < 8.5f);
-			}
+			const visage::Point c = plot->markerCentre(m);
+			CHECK(c.x >= 0.0f);
+			CHECK(c.x <= static_cast<float>(plot->width()));
+			CHECK(c.y >= -1.0f);
+			CHECK(c.y <= static_cast<float>(plot->height()));
 		}
 	}
 	// FOLDED: the mini wave, under the head, with the file's peaks.
@@ -4229,8 +4526,7 @@ namespace {
 std::vector<visage::Frame*> sampleFrames(const feathers::ui::FmSourceCard& card) {
 	std::vector<visage::Frame*> out { card.sampleStripForTest(), card.sampleRootForTest(), card.sampleLoopForTest(), card.widgetForTest(fs::Param::Level), card.widgetForTest(fs::Param::Poly),
 		                              card.sampleLineFrameForTest() };
-	for (const fs::Param p : { fs::Param::SampleStart, fs::Param::SampleEnd, fs::Param::SamplePlay, fs::Param::SampleLoopStart, fs::Param::SampleLoopEnd, fs::Param::SampleCrossfade,
-	                           fs::Param::SampleFadeIn, fs::Param::SampleFadeOut, fs::Param::SampleSpeed, fs::Param::SampleReverse, fs::Param::SampleKeyFollow }) {
+	for (const fs::Param p : { fs::Param::SamplePlay, fs::Param::SampleSpeed, fs::Param::SampleReverse, fs::Param::SampleKeyFollow }) {
 		out.push_back(card.sampleBoxForTest(p));
 	}
 	std::vector<visage::Frame*> shown;
@@ -4246,7 +4542,7 @@ bool overlaps(const visage::Bounds& a, const visage::Bounds& b) {
 }
 } // namespace
 
-TEST_CASE("fm card: a Sample oscillator's card at the lane's widths and in the rack: every Sample frame inside the card, none over another; the plot is shorter in a row of cards; with no file the plot is still a drop target") {
+TEST_CASE("fm card: a Sample oscillator's card at the lane's widths and in the rack: every Sample frame inside the card, none over another; the plot is shorter in a row of cards (54 px, 64 in a column); with no file the plot is still a drop target") {
 	for (const auto& [w, h] : { std::pair { 866.0f, 534.0f }, std::pair { 375.0f, 538.0f } }) {
 		CAPTURE(w);
 		FmFixture f(w, h);
@@ -4258,7 +4554,7 @@ TEST_CASE("fm card: a Sample oscillator's card at the lane's widths and in the r
 		card = f.card(0);
 		(void)card->updateContent();
 		const std::vector<visage::Frame*> frames = sampleFrames(*card);
-		REQUIRE(frames.size() >= 14);
+		REQUIRE(frames.size() >= 10);
 		for (size_t i = 0; i < frames.size(); ++i) {
 			const visage::Bounds b = frames[i]->bounds();
 			CAPTURE(i);
@@ -4276,7 +4572,7 @@ TEST_CASE("fm card: a Sample oscillator's card at the lane's widths and in the r
 			}
 		}
 		// THE PLOT'S HEIGHT BY THE LANE: 64 in a column of cards, 32 in a row (the FM stage's lanes, and a rack's), where the unit's height holds the card.
-		CHECK(card->sampleStripForTest()->height() == doctest::Approx(card->laneAxis() == feathers::ui::FxCard::LaneAxis::Horizontal ? 32.0f : 64.0f));
+		CHECK(card->sampleStripForTest()->height() == doctest::Approx(card->laneAxis() == feathers::ui::FxCard::LaneAxis::Horizontal ? 54.0f : 64.0f));
 		// (f) NO FILE: the plot is shown and takes a drop, which loads by the card's road.
 		CHECK(card->sampleStripForTest()->isVisible());
 		CHECK(card->sampleStripForTest()->peaksForTest().empty());
@@ -4297,7 +4593,7 @@ TEST_CASE("fm card: a Sample oscillator's card at the lane's widths and in the r
 	card->setLaneAxis(feathers::ui::FxCard::LaneAxis::Horizontal);
 	card->setBounds(0.0f, 0.0f, card->laneExtent(feathers::ui::kCardUnitHeight), feathers::ui::kCardUnitHeight);
 	card->resized();
-	CHECK(card->sampleStripForTest()->height() == doctest::Approx(32.0f));
+	CHECK(card->sampleStripForTest()->height() == doctest::Approx(54.0f));
 	f.card(0); // back on the stage's road
 }
 
@@ -4344,10 +4640,13 @@ TEST_CASE("fm card: captures of a Sample oscillator's card: open with a file in 
 		int stack = 1; ///< the stack's part count
 		double start = 0.1;
 		double end = 0.9;
+		double offset = 0.0;
+		double fadeIn = -11.0;
+		double fadeOut = -8.97;
 	};
-	for (const Shot s : { Shot { "fm_sample_loop_off", true, 0, false, false }, Shot { "fm_sample_loop_forward", true, 1, false, false }, Shot { "fm_sample_loop_pingpong", true, 2, false, false },
+	for (const Shot& s : { Shot { "fm_sample_loop_off", true, 0, false, false }, Shot { "fm_sample_loop_forward", true, 1, false, false }, Shot { "fm_sample_loop_pingpong", true, 2, false, false },
 	                      Shot { "fm_sample_folded", true, 1, true, false }, Shot { "fm_sample_rack", true, 1, false, true }, Shot { "fm_sample_nofile", false, 0, false, false },
-	                      Shot { "fm_sample_rack_raw", true, 1, false, true, 2 }, Shot { "fm_sample_rack_fixed", true, 1, false, true, 1 }, Shot { "fm_sample_rack_keyed_stack4", true, 1, false, true, 0, 4 }, Shot { "fm_sample_rack_handles_at_edges", true, 0, false, true, 0, 1, 0.0, 1.0 } }) {
+	                      Shot { "fm_sample_rack_raw", true, 1, false, true, 2 }, Shot { "fm_sample_rack_fixed", true, 1, false, true, 1 }, Shot { "fm_sample_rack_keyed_stack4", true, 1, false, true, 0, 4 }, Shot { "fm_sample_rack_handles_at_edges", true, 0, false, true, 0, 1, 0.0, 1.0 }, Shot { "fm_sample_rack_ramps_offset", true, 1, false, true, 0, 1, 0.2, 0.7, 0.1, -6.0, -6.5 } }) {
 		visage::ApplicationEditor editor;
 		const float w = 320.0f, h = 640.0f;
 		const float scale = std::getenv("CAP_SCALE") != nullptr ? static_cast<float>(std::atof(std::getenv("CAP_SCALE"))) : 1.0f;
@@ -4372,12 +4671,24 @@ TEST_CASE("fm card: captures of a Sample oscillator's card: open with a file in 
 		}
 		f.head.setSource(0, fs::Param::SampleStart, s.start);
 		f.head.setSource(0, fs::Param::SampleEnd, s.end);
+		f.head.setSource(0, fs::Param::SampleOffset, s.offset);
+		f.head.setSource(0, fs::Param::SampleFadeIn, s.fadeIn);
+		f.head.setSource(0, fs::Param::SampleFadeOut, s.fadeOut);
 		f.head.setSource(0, fs::Param::SampleLoop, s.loop);
 		f.head.setSource(0, fs::Param::SamplePlayStyle, s.style);
 		f.head.setSource(0, fs::Param::StackCount, s.stack);
 		f.head.setSource(0, fs::Param::SampleLoopStart, 0.3);
 		f.head.setSource(0, fs::Param::SampleLoopEnd, 0.7);
 		f.head.setSource(0, fs::Param::SampleCrossfade, 0.2); // a seam drawn for Forward, none for Ping-pong
+		{
+			// THE LANE RUNS A FEW BLOCKS, so each control's modulated reading has caught up with what was just set (an unrun lane still holds the defaults, which a plot's handles would draw as modulation dots).
+			rack::InnerChain* lane = fr::laneOf(f.head.storage, 0);
+			lane->prepare(48000.0, 512);
+			std::vector<float> l(512), r(512);
+			for (int i = 0; i < 4; ++i) {
+				lane->process(l.data(), r.data(), 512);
+			}
+		}
 		card = f.card(0);
 		visage::Frame* home = card->parent();
 		editor.addChild(card);
@@ -4450,12 +4761,13 @@ TEST_CASE("fm card: a Sample oscillator's Load is live where a file dialog is, w
 	CHECK(plot->seamSpan().second - plot->seamSpan().first == 0.0);
 }
 
-TEST_CASE("fm card: a Sample oscillator's box captions are drawn whole: Loop at its longest value in the rack at 1x and 1.75x, and the loop's and fades' captions at the lane's narrow width") {
+TEST_CASE("fm card: a Sample oscillator's box captions are drawn whole: Loop's labels fit in the rack at 1x and 1.75x, Speed and Key Follow at the lane's narrow width") {
 	using P = fs::Param;
 	const auto whole = [](const feathers::ui::ValueBox* b) {
 		const std::optional<feathers::ui::LabelFace> face = b->labelFaceAt(visage::Point {});
 		return face.has_value() && !face->cut;
 	};
+	(void)whole;
 	for (const float scale : { 1.0f, 1.75f }) {
 		CAPTURE(scale);
 		// THE RACK (a row of cards, 240 wide): Loop at Ping-pong.
@@ -4469,8 +4781,8 @@ TEST_CASE("fm card: a Sample oscillator's box captions are drawn whole: Loop at 
 		card->setDpiScale(scale);
 		card->resized();
 		(void)card->updateContent();
-		CHECK(whole(card->sampleLoopForTest()));
-		for (const P p : { P::SampleStart, P::SampleLoopStart, P::SampleLoopEnd, P::SampleEnd, P::SampleFadeIn, P::SampleCrossfade, P::SampleFadeOut, P::SampleSpeed, P::SampleKeyFollow }) {
+		CHECK(card->sampleLoopForTest()->labelsFit()); // Loop at Ping-pong: the longest of its three labels fits its cell
+		for (const P p : { P::SampleSpeed, P::SampleKeyFollow }) {
 			CAPTURE(std::string(fs::kParamDescs[static_cast<size_t>(p)].key));
 			CHECK(whole(card->sampleValueBoxForTest(p)));
 		}
@@ -4482,11 +4794,11 @@ TEST_CASE("fm card: a Sample oscillator's box captions are drawn whole: Loop at 
 	f.head.setSource(0, P::SampleLoop, 2.0);
 	feathers::ui::FmSourceCard* card = f.card(0);
 	(void)card->updateContent();
-	for (const P p : { P::SampleLoopEnd, P::SampleCrossfade, P::SampleLoopStart, P::SampleFadeOut }) {
+	for (const P p : { P::SampleSpeed, P::SampleKeyFollow }) {
 		CAPTURE(std::string(fs::kParamDescs[static_cast<size_t>(p)].key));
 		CHECK(whole(card->sampleValueBoxForTest(p)));
 	}
-	CHECK(whole(card->sampleLoopForTest()));
+	CHECK(card->sampleLoopForTest()->labelsFit());
 }
 
 #include "fx/sampler/sample_holder.h"

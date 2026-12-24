@@ -25,9 +25,14 @@
 #include "plugin/ui/file_dialog.h"
 #include "plugin/ui/generic_card.h"
 #include "plugin/ui/generic_expanded.h"
+#include "plugin/ui/mod_handle.h"
+#include "plugin/ui/type_in.h"
 #include "plugin/ui/tooltip.h"
 
 #include <visage/ui.h>
+
+#include <array>
+#include <cstdint>
 
 #include <functional>
 #include <utility>
@@ -78,6 +83,20 @@ public:
 		std::function<void(visage::Canvas&)> paintOverlay;
 		/// WHAT THE PLOT SAYS UNDER THE POINTER AWAY FROM EVERY MARKER (the tooltip), when it says anything.
 		std::function<std::string()> hint;
+		/// **THE FADES AS RAMPS** (the FM Oscillator's Sample row): Fade In rises from Start to a dot, Fade Out falls from a dot to End, and the Crossfade is a dot on the loop's seam window; each dot is
+		/// dragged along x and is a modulation target like the flags. Null where the device has none. `seconds` is the file's length (0 with none): a fade's width on the plot is its time over it.
+		DeviceControl* fadeIn = nullptr;
+		DeviceControl* fadeOut = nullptr;
+		DeviceControl* crossfade = nullptr;
+		std::function<double()> seconds;
+		/// **ZOOM** (the FM Oscillator's Sample row): the peaks of a span of the file (fractions `lo` .. `hi`) in `columns` buckets, and the sample's serial (a swap invalidates what was cached).
+		std::function<std::vector<float>(double lo, double hi, int columns)> peaksIn;
+		std::function<uint64_t()> serial;
+		bool zoomable = false;
+		/// **THE OFFSET** (the FM Oscillator's Sample row): the control that slides the region, and the shift it makes of the live Start, End and Offset (the device's own function, so the plot draws what plays).
+		/// The bar along the plot's bottom edge IS the region: dragging it writes the Offset; the flags and dots stand at their effective places, a ghost line marks the base.
+		DeviceControl* offset = nullptr;
+		std::function<double(double start, double end, double offset)> shiftOf;
 	};
 	SampleStrip(Roads roads, DeviceControl& start, DeviceControl& end, DeviceControl& loopStart, DeviceControl& loopEnd, DeviceControl& loop);
 
@@ -89,9 +108,32 @@ public:
 	/// OVER A MARKER, ITS CONTROL'S OWN DECLARATION; elsewhere nothing (a picture says nothing at a point).
 	const char* tooltipAt(visage::Point local) const override;
 
-	/// WHICH MARKER A PRESS AT `x` CATCHES (0 Start, 1 End, 2 Loop Start, 3 Loop End), or -1: the nearest within reach, the loop's
-	/// only while Loop is on.
+	/// WHICH FLAG A PRESS AT `x` CATCHES (0 Start, 1 End, 2 Loop Start, 3 Loop End), or -1: the nearest within reach, the loop's only while Loop is on. ON A TIE THE LOWER ONE WINS, so End is taken
+	/// before a Loop End standing on it (the loop's default), and Start before a Loop Start.
 	[[nodiscard]] int markerAt(float x) const;
+	/// WHICH MARKER A PRESS AT `p` CATCHES, the fade and crossfade dots (4 Fade In, 5 Fade Out, 6 Crossfade) first, by distance on the plot, then the flags by x; -1 for none.
+	static constexpr int kMarkerCount = 8;
+	[[nodiscard]] int grabAt(visage::Point p) const;
+	/// THE SHIFT THE OFFSET MAKES NOW (0 with none), in fractions of the file.
+	[[nodiscard]] double shift() const;
+	/// WHERE MARKER `m`'S HANDLE IS DRAWN (the flags' cap, a dot's centre), in the plot's frame.
+	[[nodiscard]] visage::Point markerCentre(int m) const;
+	[[nodiscard]] bool markerShown(int m) const;
+	/// **THE VIEW**: the span of the file the plot shows, as fractions `lo` .. `hi` (0 .. 1 whole). The wheel zooms about the pointer, a horizontal wheel, a middle-button drag and a handle dragged past the edge pan.
+	/// Per view: nothing here is patch state.
+	[[nodiscard]] std::pair<double, double> view() const { return { viewLo_, viewHi_ }; }
+	[[nodiscard]] bool zoomed() const { return viewHi_ - viewLo_ < 0.9999; }
+	void setView(double lo, double hi);
+	void zoomAbout(double fraction, double factor);
+	void panBy(double fractionDelta);
+	static constexpr double kMinView = 1.0 / 64.0;
+	/// A WHEEL AS THE HAND TURNS IT, for a case (a real wheel reaches it through the card's gate, which a headless case has not focused).
+	void wheelForTest(float x, float deltaX, float deltaY) { wheel(x, deltaX, deltaY); }
+	/// THE MARKER'S READOUT TEXT NOW (what the bubble says while it is hovered or dragged), "" when none.
+	[[nodiscard]] std::string readoutForTest() const { return readout(); }
+	[[nodiscard]] TextField* typeInFieldForTest() const { return typeIn_.field(); }
+	[[nodiscard]] bool typeInEditingForTest() const { return typeIn_.editing(); }
+	void dragForTest(int marker, visage::Point from, visage::Point to);
 	/// THE X A FRACTION OF THE FILE IS DRAWN AT, and back.
 	[[nodiscard]] float xOf(double fraction) const;
 	[[nodiscard]] double fractionOf(float x) const;
@@ -107,8 +149,15 @@ public:
 	void dragForTest(int marker, float fromX, float toX);
 	[[nodiscard]] bool loopShownForTest() const { return loopShown(); }
 	[[nodiscard]] const std::string& paintOrderForTest() const noexcept { return paintOrder_; }
+	/// **EVERY MARKER IS A MODULATION TARGET** (`ModHandle`): armed, a press on a marker routes the armed source to it (the knob's own road), a right click asks about its sources, a modulated one draws its
+	/// amount stroke and live dot. `modPlanForTest` is what marker `m` will paint; `refresh` repaints when any plan moved (the modulation alone is a reason), true when it did.
+	[[nodiscard]] ModHandlePlan modPlanForTest(int m) const { return mods_[static_cast<size_t>(m)].plan(); }
+	bool refresh();
 
 	static constexpr float kInset = 4.0f;
+	static constexpr float kDotRadius = 3.5f;
+	static constexpr float kDotGrab = 6.0f; ///< a dot is taken within this many pixels of its centre
+	static constexpr float kBarHeight = 5.0f; ///< the Offset bar, along the plot's bottom edge
 	static constexpr float kLabelHeight = 12.0f;
 	static constexpr float kGrabPixels = 7.0f;
 	/// THE LEAST SHARE OF THE FILE BETWEEN START AND END that a hand leaves (`Roads::endAfterStart`).
@@ -118,8 +167,18 @@ private:
 	[[nodiscard]] bool loopShown() const;
 	[[nodiscard]] DeviceControl& marker(int m) const;
 	void press(float x);
+	void press(visage::Point p);
+	void wheel(float x, float deltaX, float deltaY);
+	[[nodiscard]] std::string readout() const;
+	[[nodiscard]] float plotTop() const;
+	[[nodiscard]] float plotWave() const;
+	[[nodiscard]] visage::Bounds typeInBounds(int m) const;
+	/// A PRESS AS THE HAND MAKES IT: a secondary press asks about the marker's sources, an armed one routes the armed source, any other is `press(x)`.
+	void down(const visage::MouseEvent& e);
 	void move(float x);
 	void release();
+	/// A CONTROL VALUE TO A FRACTION OF THE FILE (the loop's are shares of Start .. End when the strip says so): the markers' own map.
+	[[nodiscard]] double fractionOfValue(int m, double value) const;
 
 	Roads roads_;
 	DeviceControl* start_;
@@ -129,6 +188,22 @@ private:
 	DeviceControl* loop_;
 	int dragging_ = -1;
 	mutable std::string hint_;
+	std::array<ModHandle, kMarkerCount> mods_;
+	double viewLo_ = 0.0;
+	double viewHi_ = 1.0;
+	bool panning_ = false;
+	float panAnchorX_ = 0.0f;
+	double panAnchorLo_ = 0.0;
+	double offsetAnchorF_ = 0.0;     ///< where the hand took the Offset bar, as a fraction of the file, and the Offset it held
+	double offsetAnchorValue_ = 0.0;
+	int hover_ = -1;
+	TypeIn typeIn_ { *this };
+	mutable std::vector<float> zoomPeaks_; ///< the span's peaks, kept while the view, the width and the sample stand
+	mutable double zoomLo_ = -1.0, zoomHi_ = -1.0;
+	mutable int zoomColumns_ = 0;
+	mutable uint64_t zoomSerial_ = ~0ull;
+	int routing_ = -1; ///< the marker whose amount is being dragged (an armed press), else -1
+	std::array<float, kMarkerCount * 6> drawnMods_ {};
 	std::string paintOrder_; ///< what the last draw painted, in order: w the wave, o the overlay, m the markers (a case reads it)
 };
 

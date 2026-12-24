@@ -4621,10 +4621,13 @@ TEST_CASE("fm card: captures of a Sample oscillator's card: open with a file in 
 		int stack = 1; ///< the stack's part count
 		double start = 0.1;
 		double end = 0.9;
+		double offset = 0.0;
+		double fadeIn = -11.0;
+		double fadeOut = -8.97;
 	};
-	for (const Shot s : { Shot { "fm_sample_loop_off", true, 0, false, false }, Shot { "fm_sample_loop_forward", true, 1, false, false }, Shot { "fm_sample_loop_pingpong", true, 2, false, false },
+	for (const Shot& s : { Shot { "fm_sample_loop_off", true, 0, false, false }, Shot { "fm_sample_loop_forward", true, 1, false, false }, Shot { "fm_sample_loop_pingpong", true, 2, false, false },
 	                      Shot { "fm_sample_folded", true, 1, true, false }, Shot { "fm_sample_rack", true, 1, false, true }, Shot { "fm_sample_nofile", false, 0, false, false },
-	                      Shot { "fm_sample_rack_raw", true, 1, false, true, 2 }, Shot { "fm_sample_rack_fixed", true, 1, false, true, 1 }, Shot { "fm_sample_rack_keyed_stack4", true, 1, false, true, 0, 4 }, Shot { "fm_sample_rack_handles_at_edges", true, 0, false, true, 0, 1, 0.0, 1.0 } }) {
+	                      Shot { "fm_sample_rack_raw", true, 1, false, true, 2 }, Shot { "fm_sample_rack_fixed", true, 1, false, true, 1 }, Shot { "fm_sample_rack_keyed_stack4", true, 1, false, true, 0, 4 }, Shot { "fm_sample_rack_handles_at_edges", true, 0, false, true, 0, 1, 0.0, 1.0 }, Shot { "fm_sample_rack_ramps_offset", true, 1, false, true, 0, 1, 0.2, 0.7, 0.1, -6.0, -6.5 } }) {
 		visage::ApplicationEditor editor;
 		const float w = 320.0f, h = 640.0f;
 		const float scale = std::getenv("CAP_SCALE") != nullptr ? static_cast<float>(std::atof(std::getenv("CAP_SCALE"))) : 1.0f;
@@ -4649,12 +4652,24 @@ TEST_CASE("fm card: captures of a Sample oscillator's card: open with a file in 
 		}
 		f.head.setSource(0, fs::Param::SampleStart, s.start);
 		f.head.setSource(0, fs::Param::SampleEnd, s.end);
+		f.head.setSource(0, fs::Param::SampleOffset, s.offset);
+		f.head.setSource(0, fs::Param::SampleFadeIn, s.fadeIn);
+		f.head.setSource(0, fs::Param::SampleFadeOut, s.fadeOut);
 		f.head.setSource(0, fs::Param::SampleLoop, s.loop);
 		f.head.setSource(0, fs::Param::SamplePlayStyle, s.style);
 		f.head.setSource(0, fs::Param::StackCount, s.stack);
 		f.head.setSource(0, fs::Param::SampleLoopStart, 0.3);
 		f.head.setSource(0, fs::Param::SampleLoopEnd, 0.7);
 		f.head.setSource(0, fs::Param::SampleCrossfade, 0.2); // a seam drawn for Forward, none for Ping-pong
+		{
+			// THE LANE RUNS A FEW BLOCKS, so each control's modulated reading has caught up with what was just set (an unrun lane still holds the defaults, which a plot's handles would draw as modulation dots).
+			rack::InnerChain* lane = fr::laneOf(f.head.storage, 0);
+			lane->prepare(48000.0, 512);
+			std::vector<float> l(512), r(512);
+			for (int i = 0; i < 4; ++i) {
+				lane->process(l.data(), r.data(), 512);
+			}
+		}
 		card = f.card(0);
 		visage::Frame* home = card->parent();
 		editor.addChild(card);

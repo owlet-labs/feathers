@@ -178,6 +178,7 @@ void Candle::prepare(double sampleRate) {
 	minHitSamples_ = static_cast<uint64_t>(std::max(1L, std::lround(kMinHitSeconds * sampleRate_)));
 	impactStep_ = std::pow(10.0, -3.0 / (kImpactSeconds * sampleRate_));
 	presenceUp_ = 1.0 - std::exp(-1.0 / (kNoiseFollowSmooth * sampleRate_));
+	bandMixStep_ = 1.0 / std::max(1.0, kBandBlendSeconds * sampleRate_);
 	{
 		const auto coef = [&](double hz) {
 			const double g = std::tan(kPi * std::min(hz, 0.45 * sampleRate_) / sampleRate_);
@@ -268,6 +269,7 @@ void Candle::reset() noexcept {
 	serial_ = 0;
 	bands_ = {};
 	stopBandCount_ = 1;
+	bandMix_ = 0.0;
 	stopAt_ = itdAt_ = 0;
 	splitLow_ = {};
 	splitHigh_ = {};
@@ -1238,8 +1240,14 @@ void Candle::stopSample(float xl, float xr, bool mono, double& outL, double& out
 		return std::array<float, 3> { v2, v1, v - k * v1 - v2 }; // low, band, high
 	};
 	const bool allLive = std::all_of(bands_.begin(), bands_.end(), [](const Band& b) { return b.phase == StopPhase::Live; });
+	// THE BANDS' SUM IS AN ALLPASS OF THE INPUT: the tape blends to it as a stop starts (the bands then near live, so
+	// the two nearly one) and back to the input itself once every band is live, so neither end jumps the waveform.
+	bandMix_ = allLive ? std::max(0.0, bandMix_ - bandMixStep_) : std::min(1.0, bandMix_ + bandMixStep_);
 	if (allLive) {
-		stopBandCount_ = target_.drip > 0.0f ? kStopBands : 1;
+		if (stopBandCount_ == 1) {
+			bandMix_ = 0.0; // one band: its sum is the input itself, nothing to blend from
+		}
+		stopBandCount_ = target_.drip > 0.0f || bandMix_ > 0.0 ? kStopBands : 1;
 	}
 	for (int c = 0; c < channels; ++c) {
 		if (stopBandCount_ == 1) {
@@ -1276,9 +1284,30 @@ void Candle::stopSample(float xl, float xr, bool mono, double& outL, double& out
 			}
 			const double in = band[0][static_cast<size_t>(b)];
 			bands_[static_cast<size_t>(b)].rms += (in * in - bands_[static_cast<size_t>(b)].rms) * 0.001;
+			bands_[static_cast<size_t>(b)].haloIn = 0.0;
+			if (!mono) {
+				// THE HEAD's LINES KEEP THE RECENT PAST, so a stop's Halo has a past to delay into.
+				itdL_[static_cast<size_t>(b) * static_cast<size_t>(itdLen_) + static_cast<size_t>(itdAt_)] = band[0][static_cast<size_t>(b)];
+				itdR_[static_cast<size_t>(b) * static_cast<size_t>(itdLen_) + static_cast<size_t>(itdAt_)] = band[1][static_cast<size_t>(b)];
+				bands_[static_cast<size_t>(b)].shadowL = band[0][static_cast<size_t>(b)];
+				bands_[static_cast<size_t>(b)].shadowR = band[1][static_cast<size_t>(b)];
+			}
 		}
 		outL = xl;
 		outR = mono ? xl : xr;
+		if (bandMix_ > 0.0 && stopBandCount_ > 1) {
+			for (int c = 0; c < channels; ++c) {
+				double sum = 0.0;
+				for (int b = 0; b < kStopBands; ++b) {
+					sum += band[static_cast<size_t>(c)][static_cast<size_t>(b)];
+				}
+				double& o = c == 0 ? outL : outR;
+				o += bandMix_ * (sum - o);
+			}
+			if (mono) {
+				outR = outL;
+			}
+		}
 		stopAt_ = (stopAt_ + 1) % stopLen_;
 		itdAt_ = (itdAt_ + 1) % itdLen_;
 		return;
@@ -1379,11 +1408,13 @@ void Candle::stopSample(float xl, float xr, bool mono, double& outL, double& out
 				bd.rms += (in * in - bd.rms) * 0.001;
 			}
 			double y;
+			const bool fading = bd.phase == StopPhase::Fade;
 			if (live) {
 				y = in;
 			}
-			else if (bd.phase == StopPhase::Fade) {
-				y = (1.0 - bd.fade) * bd.fadeFrom * read(tape(b, c), bd.lag) + bd.fade * in;
+			else if (fading) {
+				// THE TAPE's SHARE, through Halo below; the input's joins after it, so the last step to live is no jump.
+				y = fadeTapeOf(bd.fade) * bd.fadeFrom * read(tape(b, c), bd.lag);
 			}
 			else {
 				y = gain == 0.0 ? 0.0 : gain * read(tape(b, c), bd.lag);
@@ -1404,7 +1435,8 @@ void Candle::stopSample(float xl, float xr, bool mono, double& outL, double& out
 					std::vector<float>& line = c == 0 ? itdL_ : itdR_;
 					float* l = line.data() + static_cast<size_t>(b) * static_cast<size_t>(itdLen_);
 					l[itdAt_] = static_cast<float>(y);
-					const double d = kMaxItdSeconds * std::fabs(bd.side) * sampleRate_;
+					const double ease = bd.haloIn * bd.haloIn * (3.0 - 2.0 * bd.haloIn);
+					const double d = kMaxItdSeconds * std::fabs(bd.side) * sampleRate_ * ease;
 					const auto di = static_cast<int>(d);
 					const double fr = d - di;
 					const float a0 = l[(itdAt_ - di + itdLen_) % itdLen_];
@@ -1416,10 +1448,24 @@ void Candle::stopSample(float xl, float xr, bool mono, double& outL, double& out
 					if (std::fabs(sh) < kSnap) {
 						sh = 0.0f;
 					}
-					y = sh;
+					y = late + ease * (static_cast<double>(sh) - late);
 				}
 			}
+			if (fading && !live) {
+				y += fadeInputOf(bd.fade) * in;
+			}
 			(c == 0 ? outL : outR) += y;
+		}
+		bd.haloIn = live ? 0.0 : std::min(1.0, bd.haloIn + dt / kHaloInSeconds);
+	}
+	if (bandMix_ < 1.0 && stopBandCount_ > 1) {
+		// A STOP's FIRST MOMENTS: the input itself still blending out for the bands' sum.
+		for (int c = 0; c < channels; ++c) {
+			double sum = 0.0;
+			for (int b = 0; b < kStopBands; ++b) {
+				sum += band[static_cast<size_t>(c)][static_cast<size_t>(b)];
+			}
+			(c == 0 ? outL : outR) += (1.0 - bandMix_) * (static_cast<double>(x[c]) - sum);
 		}
 	}
 	if (impact_ > 0.0) {

@@ -147,6 +147,7 @@ private:
 		double side = 0.0;     ///< Halo's place, -1..1
 		float shadowL = 0.0f;  ///< the far ear's shadow, per channel
 		float shadowR = 0.0f;
+		double haloIn = 0.0;   ///< Halo eased in from a stop's start, 0..1 over kHaloInSeconds
 		double rms = 0.0;      ///< its input's level, followed, for a splat
 		double backFrom = 0.0; ///< the speed it had when the backspin took it
 		double level = 0.0;    ///< the backspin's level, eased toward its speed
@@ -249,6 +250,8 @@ private:
 	// THE STOP WICK.
 	std::array<Band, kStopBands> bands_ {};
 	int stopBandCount_ = 1;
+	double bandMix_ = 0.0; ///< the live tape: 0 the input itself, 1 the bands' sum (Drip up)
+	double bandMixStep_ = 1.0;
 	std::vector<float> stopBuf_;   ///< kStopBands x 2 channels x stopLen_
 	int stopLen_ = 1;
 	int stopAt_ = 0;

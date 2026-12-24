@@ -854,6 +854,49 @@ TEST_CASE("Back: the release whips the tape backwards at backSpeed(t, R), then s
 	CHECK(e.stopPhaseForTest(0) == Engine::StopPhase::Live);
 }
 
+TEST_CASE("Stop and Back with Drip and Halo up: from the light to the input again, no step the tone could not make") {
+	// A 500 Hz sine of 0.5, its bands braking at their own times and placed round the head. Its steepest step a sample
+	// is 2 pi 500 x 0.5 / 48000 (0.033) at full speed; the crossfade's equal-power sum is at most sqrt 2 of the tone, and
+	// Back reads kBackSpeed x as fast. A jump — Halo let go of at the last step, the bands' allpassed sum switched to the
+	// input itself, a band split started cold — steps by up to the tone's swing.
+	const double tone = 2.0 * std::numbers::pi * 500.0 * 0.5 / kSampleRate;
+	for (const bool back : { false, true }) {
+		CAPTURE(back);
+		Engine e;
+		e.prepare(kSampleRate);
+		candle::Settings s = allWet(candle::Wick::Stop);
+		s.drip = 1.0f;
+		s.halo = 1.0f;
+		s.back = back;
+		s.stopTime = -1.0f; // 0.5 s
+		s.restart = -1.0f;  // 0.5 s
+		const size_t frames = static_cast<size_t>(5.0 * kSampleRate);
+		const std::vector<float> in = sine(frames, 500.0, 0.5f);
+		const size_t lightAt = static_cast<size_t>(0.5 * kSampleRate);
+		const size_t releaseAt = static_cast<size_t>(2.5 * kSampleRate);
+		std::vector<float> l = in;
+		std::vector<float> rr = in;
+		const int block = 64;
+		for (size_t i = 0; i < frames; i += block) {
+			s.trig = i >= lightAt && i < releaseAt ? 1.0f : 0.0f;
+			e.setTarget(s);
+			e.processStereo(l.data() + i, rr.data() + i, block);
+		}
+		REQUIRE(e.stopBandsForTest() == candle::kStopBands);
+		const double bound = (back ? candle::kBackSpeed : 1.0) * std::sqrt(2.0) * tone * 1.15;
+		double worst = 0.0;
+		for (size_t i = lightAt - 4800; i < frames; ++i) {
+			worst = std::max({ worst, std::fabs(static_cast<double>(l[i]) - l[i - 1]), std::fabs(static_cast<double>(rr[i]) - rr[i - 1]) });
+		}
+		CHECK(worst < bound);
+		// AND IT IS THE INPUT ITSELF AGAIN, to the bit, by the end.
+		for (size_t i = frames - 4800; i < frames; ++i) {
+			REQUIRE(l[i] == in[i]);
+			REQUIRE(rr[i] == in[i]);
+		}
+	}
+}
+
 TEST_CASE("the noise's tone: each Filter and Grit kind its own unbounded value, swept there and back; every value's 0 is none to the bit") {
 	// THE SWEEP: 0 at 0, 1 at 1, 0 at 2, the same each way, never off an end.
 	CHECK(candle::sweepOf(0.0f) == 0.0);

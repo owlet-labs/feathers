@@ -331,6 +331,9 @@ inline constexpr double kImpactGain = 0.5;
 /// through the head's shadow, a lowpass closing from kShadowTopHz by kShadowOctaves x |s|. A drip swings
 /// kSwingPerOctave of the way round for every octave it falls.
 inline constexpr double kMaxItdSeconds = 0.00066;
+/// A STOPPING BAND's HALO EASES IN over this from the stop's start, its far ear's delay and shadow growing from none,
+/// so the brake's first moment does not jump that ear.
+inline constexpr double kHaloInSeconds = 0.05;
 inline constexpr double kShadowTopHz = 18000.0;
 inline constexpr double kShadowOctaves = 3.0;
 inline constexpr double kSwingPerOctave = 0.15;
@@ -347,10 +350,16 @@ inline constexpr int kShadowSteps = 32;
 
 /// STOP: the tape brakes from speed 1 to 0 over T, speed 1 - (t / T)^2 — it hangs, then plunges — so it falls
 /// t^3 / (3 T^2) behind the input; Stop Time is T, kStopShortestSeconds to kStopLongestSeconds, even in octaves. Its level follows its speed, as a tape head's does. It spins back up over R by the law reversed, speed
-/// 1 - (1 - t / R)^2, then crossfades onto the input over kRestartFadeSeconds.
+/// 1 - (1 - t / R)^2, then crossfades onto the input over kRestartFadeSeconds — at equal power, tape by cos and input by
+/// sin of a quarter turn, since the tape is that far behind and the two are different moments of the sound. With Drip up
+/// the stopping tape is the bands' sum (an allpass of the input): the tape blends to it over kBandBlendSeconds as a
+/// stop starts and back to the input itself once every band is live, so neither end jumps the waveform.
 inline constexpr double kStopLongestSeconds = 4.0;
 inline constexpr double kStopShortestSeconds = 0.08;
-inline constexpr double kRestartFadeSeconds = 0.02;
+inline constexpr double kRestartFadeSeconds = 0.15;
+inline constexpr double kBandBlendSeconds = 0.03;
+[[nodiscard]] inline double fadeTapeOf(double fade) noexcept { return std::cos(1.5707963267948966 * std::clamp(fade, 0.0, 1.0)); }
+[[nodiscard]] inline double fadeInputOf(double fade) noexcept { return std::sin(1.5707963267948966 * std::clamp(fade, 0.0, 1.0)); }
 inline constexpr double kCutFadeSeconds = 0.005;
 inline constexpr double kStopTimeLog2Min = -3.643856189774724; // log2(0.08)
 inline constexpr double kStopTimeLog2Max = 2.0;                 // log2(4)

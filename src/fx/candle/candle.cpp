@@ -172,6 +172,17 @@ void Candle::prepare(double sampleRate) {
 	minHitSamples_ = static_cast<uint64_t>(std::max(1L, std::lround(kMinHitSeconds * sampleRate_)));
 	impactStep_ = std::pow(10.0, -3.0 / (kImpactSeconds * sampleRate_));
 	presenceUp_ = 1.0 - std::exp(-1.0 / (0.02 * sampleRate_));
+	{
+		const auto coef = [&](double hz) {
+			const double g = std::tan(kPi * std::min(hz, 0.45 * sampleRate_) / sampleRate_);
+			const double a1 = 1.0 / (1.0 + g * (g + 1.4142135623730951));
+			return std::array<float, 3> { static_cast<float>(a1), static_cast<float>(g * a1), static_cast<float>(g * g * a1) };
+		};
+		dustCoef_ = coef(kDustBandHz);
+		popCoef_ = coef(kPopHz);
+		playCoef_ = coef(kPlaybackFreshHz);
+		playHighStep_ = 1.0 - std::exp(-kTwoPi * kPlaybackLowHz / sampleRate_);
+	}
 	presenceDown_ = 1.0 - std::exp(-1.0 / (0.3 * sampleRate_));
 	cutAttack_ = 1.0 - std::exp(-1.0 / (0.003 * sampleRate_));
 	cutRelease_ = 1.0 - std::exp(-1.0 / (0.08 * sampleRate_));
@@ -277,7 +288,11 @@ void Candle::reset() noexcept {
 	rumbleA_ = rumbleB_ = humPhase_ = 0.0;
 	burstLeft_ = 0;
 	noiseL_ = 0.0;
-	clicks_ = scratchHits_ = spits_ = 0;
+	clicks_ = scratchHits_ = spits_ = pops_ = 0;
+	dustBand_ = popLow_ = playLow_ = {};
+	playHigh_ = {};
+	popLeft_ = 0;
+	popEnv_ = 0.0;
 	cutHp_ = cutLp_ = {};
 	cutEnv_ = 0.0;
 	cutWasOn_ = false;
@@ -314,7 +329,8 @@ bool Candle::holdsTail() const noexcept {
 			return true;
 		}
 	}
-	if (olaLive_ > 0 || impact_ > 0.0 || (presence_ > 0.0 && target_.noise > 0.0f)) {
+	// PLAY IS A RECORD THAT KEEPS TURNING: it sustains by design, so it stays awake while Noise is up.
+	if (olaLive_ > 0 || impact_ > 0.0 || (presence_ > 0.0 && target_.noise > 0.0f) || popLeft_ > 0) {
 		return true;
 	}
 	for (const Click& c : clickVoices_) {
@@ -767,6 +783,14 @@ void Candle::latch() noexcept {
 		};
 		cutHpCoef_ = coef(cutHighpassOf(target_.cut));
 		cutLpCoef_ = coef(cutLowpassOf(target_.cut));
+	}
+	// THE PLAYBACK's TOP, duller as the record ages (Crackle's value, or Record's).
+	{
+		const auto kind = static_cast<NoiseKind>(std::clamp(target_.noiseKind, 0, static_cast<int>(kNoiseKinds) - 1));
+		const double age = std::clamp(static_cast<double>(target_.noiseValues[static_cast<size_t>(kind)]), 0.0, 1.0);
+		const double g = std::tan(kPi * std::min(playbackHzOf(age), 0.45 * sampleRate_) / sampleRate_);
+		const double a1 = 1.0 / (1.0 + g * (g + 1.4142135623730951));
+		playCoef_ = { static_cast<float>(a1), static_cast<float>(g * a1), static_cast<float>(g * g * a1) };
 	}
 	flickerTick();
 	mix_.set(std::clamp(target_.mix, 0.0f, 1.0f));
@@ -1482,7 +1506,7 @@ void Candle::processFrames(float* left, float* right, int frames, bool mono) noe
 		}
 		// THE RECORD TURNS, and plays while the candle burns: the input sounding, wax still out, or a tape not live.
 		turn_ = std::fmod(turn_ + speed / (kTurnSeconds * sampleRate_), 1.0);
-		const bool burning = std::fabs(xl) > 1.0e-4f || std::fabs(xr) > 1.0e-4f || olaLive_ > 0
+		const bool burning = target_.play || std::fabs(xl) > 1.0e-4f || std::fabs(xr) > 1.0e-4f || olaLive_ > 0
 		                     || (stop && bands_[0].phase != StopPhase::Live);
 		presence_ += ((burning ? 1.0 : 0.0) - presence_) * (burning ? presenceUp_ : presenceDown_);
 		if (presence_ < 1.0e-3 && !burning) {
@@ -1598,6 +1622,18 @@ void Candle::startClick(double size, double hz, double seconds, double place, do
 	++clicks_;
 }
 
+void Candle::startPop(double size, double place) noexcept {
+	// A POP: a burst of noise kPopMinSeconds to kPopMaxSeconds long, falling 60 dB over it, at its place.
+	const double seconds = kPopMinSeconds + (kPopMaxSeconds - kPopMinSeconds) * noiseUnit();
+	popLeft_ = std::max<int64_t>(1, static_cast<int64_t>(seconds * sampleRate_));
+	popFall_ = std::pow(10.0, -3.0 / static_cast<double>(popLeft_));
+	popEnv_ = size;
+	const double p = std::clamp(place, -1.0, 1.0);
+	popL_ = std::sqrt(1.0 - p);
+	popR_ = std::sqrt(1.0 + p);
+	++pops_;
+}
+
 void Candle::noiseSample(double speed, double& outL, double& outR) noexcept {
 	// THE RECORD's NOISE, one sample, at `speed` of the platter (1 but in Stop). Each kind as `CONCEPT.md` says.
 	outL = outR = 0.0;
@@ -1626,20 +1662,22 @@ void Candle::noiseSample(double speed, double& outL, double& outR) noexcept {
 		const double density = 1.0 + kFlickerDensity * flare;
 		const double before = turn_ - speed / (kTurnSeconds * sampleRate_);
 		if (wc > 0.0) {
-			// DUST: Poisson clicks, bunched where the dust clusters, sized by a heavy tail; the big ones are pops.
-			const double rate = crackleRateOf(age) * (0.4 + 1.2 * cluster_) * density * speed;
-			if (noiseUnit() < rate / sampleRate_) {
-				const double size = clickSizeOf(noiseUnit(), crackleShapeOf(age));
-				if (size >= kPopSize) {
-					startClick(size * amount * wc, 120.0 + 480.0 * noiseUnit(), 0.003 + 0.006 * noiseUnit(),
-					           2.0 * noiseUnit() - 1.0, kTwoPi * noiseUnit());
-				}
-				else {
-					startClick(size * amount * wc, 2000.0 * std::exp2(2.2 * noiseUnit()), 0.0001 + 0.0005 * noiseUnit(),
-					           2.0 * noiseUnit() - 1.0, kTwoPi * noiseUnit());
-				}
+			// THE DUST BED: a dense frying of near-impulses, bunched where the dust clusters, mostly in both sides at once.
+			double dl = 0.0;
+			double dr = 0.0;
+			const double dust = dustRateOf(age) * (0.4 + 1.2 * cluster_) * density * speed;
+			if (noiseUnit() < dust / sampleRate_) {
+				const double a = kDustLevel * (0.3 + 0.7 * noiseUnit()) * (noiseUnit() < 0.5 ? -1.0 : 1.0);
+				const double where = noiseUnit();
+				dl = where < 0.95 ? a : 0.0;
+				dr = where > 0.05 ? a * (0.75 + 0.25 * noiseUnit()) : 0.0;
 			}
-			// SCRATCHES: a click every turn at the scratch's own place on the record, a little changed each time.
+			// THE POPS: sparse, heavy-tailed in size, each a short fading burst of noise.
+			const double pops = crackleRateOf(age) * (0.5 + cluster_) * density * speed;
+			if (popLeft_ <= 0 && noiseUnit() < pops / sampleRate_) {
+				startPop(clickSizeOf(noiseUnit(), crackleShapeOf(age)), 0.25 * (2.0 * noiseUnit() - 1.0));
+			}
+			// SCRATCHES: a pop every turn at the scratch's own place on the record, a little changed each time.
 			const int scratches = scratchesOf(age);
 			for (int j = 0; j < scratches; ++j) {
 				const double at = scratchAt_[static_cast<size_t>(j)];
@@ -1647,11 +1685,31 @@ void Candle::noiseSample(double speed, double& outL, double& outR) noexcept {
 				const double a0 = turn_ - std::floor(turn_);
 				const bool crossed = b0 <= a0 ? (at > b0 && at <= a0) : (at > b0 || at <= a0);
 				if (crossed) {
-					startClick(scratchSize_[static_cast<size_t>(j)] * (0.85 + 0.3 * noiseUnit()) * amount * wc,
-					           1500.0 + 1500.0 * noiseUnit(), 0.001, 0.6 * (2.0 * at - 1.0), kTwoPi * noiseUnit());
+					startPop(scratchSize_[static_cast<size_t>(j)] * 2.0 * (0.85 + 0.3 * noiseUnit()), 0.6 * (2.0 * at - 1.0));
 					++scratchHits_;
 				}
 			}
+			double pl = 0.0;
+			double pr = 0.0;
+			if (popLeft_ > 0) {
+				const double x = popEnv_ * noiseGauss();
+				pl = x * popL_;
+				pr = x * popR_;
+				popEnv_ *= popFall_;
+				--popLeft_;
+			}
+			// THROUGH THEIR BANDS, then the playback chain: highpass, then the cartridge's dull top.
+			const double gain = amount * wc;
+			const auto chain = [&](size_t c, double d, double p) {
+				const float band = svfRun(dustBand_[c].ic1, dustBand_[c].ic2, dustCoef_, static_cast<float>(d))[1] * 1.41421356f;
+				const float low = svfRun(popLow_[c].ic1, popLow_[c].ic2, popCoef_, static_cast<float>(p))[0];
+				const double sum = static_cast<double>(band) + low;
+				playHigh_[c] += (sum - playHigh_[c]) * playHighStep_;
+				const double high = sum - playHigh_[c];
+				return static_cast<double>(svfRun(playLow_[c].ic1, playLow_[c].ic2, playCoef_, static_cast<float>(high))[0]);
+			};
+			outL += gain * chain(0, dl, pl);
+			outR += gain * chain(1, dr, pr);
 		}
 		const double breath = 1.0 + 0.15 * std::sin(kTwoPi * turn_);
 		if (wh > 0.0) {

@@ -94,6 +94,7 @@ public:
 	[[nodiscard]] int stopBandsForTest() const noexcept { return stopBandCount_; }
 	[[nodiscard]] uint64_t framesForTest() const noexcept { return framesRun_; }
 	[[nodiscard]] uint64_t clicksForTest() const noexcept { return clicks_; }
+	[[nodiscard]] uint64_t popsForTest() const noexcept { return pops_; }
 	[[nodiscard]] uint64_t scratchHitsForTest() const noexcept { return scratchHits_; }
 	[[nodiscard]] uint64_t spitsForTest() const noexcept { return spits_; }
 	[[nodiscard]] double flameForTest() const noexcept { return flame_; }
@@ -171,6 +172,7 @@ private:
 	void flickerTick() noexcept;
 	void noiseSample(double speed, double& outL, double& outR) noexcept;
 	void startClick(double size, double hz, double seconds, double place, double phase) noexcept;
+	void startPop(double size, double place) noexcept;
 	void cutSample(double& l, double& r) noexcept;
 	[[nodiscard]] double noiseUnit() noexcept;
 	[[nodiscard]] double noiseGauss() noexcept;
@@ -276,6 +278,16 @@ private:
 	int nextClick_ = 0;
 	std::array<double, kMaxScratches> scratchAt_ {};
 	std::array<double, kMaxScratches> scratchSize_ {};
+	// THE CRACKLE: the dust's band, the pops' burst and lowpass, the playback chain.
+	std::array<Svf, 2> dustBand_ {}, popLow_ {}, playLow_ {};
+	std::array<double, 2> playHigh_ {};
+	std::array<float, 3> dustCoef_ {}, popCoef_ {}, playCoef_ {};
+	double playHighStep_ = 0.0;
+	int64_t popLeft_ = 0;
+	double popEnv_ = 0.0;
+	double popFall_ = 1.0;
+	double popL_ = 1.0, popR_ = 1.0;
+	uint64_t pops_ = 0;
 	std::array<double, 2> pinkA_ {}, pinkB_ {}, pinkC_ {}, hissLow_ {}, hissLow2_ {}, hissLift_ {};
 	double hissScale_ = 1.0;
 	double rumbleA_ = 0.0, rumbleB_ = 0.0;

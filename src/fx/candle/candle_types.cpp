@@ -69,6 +69,7 @@ Row rowOf(const State& state) {
 	put(Param::Halo, s.halo);
 	put(Param::Flicker, s.flicker);
 	put(Param::Noise, s.noise);
+	put(Param::Play, s.play ? 1.0f : 0.0f);
 	put(Param::NoiseKind, static_cast<float>(s.noiseKind));
 	for (size_t k = 0; k < kNoiseKinds; ++k) {
 		row[static_cast<size_t>(Param::NoiseCrackle) + k] = s.noiseValues[k];
@@ -114,6 +115,7 @@ State stateOf(const Row& row, size_t fieldsPresent) {
 	s.halo = read(Param::Halo);
 	s.flicker = read(Param::Flicker);
 	s.noise = read(Param::Noise);
+	s.play = read(Param::Play) >= 0.5f;
 	s.noiseKind = std::clamp(readInt(Param::NoiseKind), 0, static_cast<int>(kNoiseKinds) - 1);
 	for (size_t k = 0; k < kNoiseKinds; ++k) {
 		s.noiseValues[k] = read(static_cast<Param>(static_cast<int>(Param::NoiseCrackle) + static_cast<int>(k)));

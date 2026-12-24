@@ -73,6 +73,7 @@ enum class Param : int {
 	Halo,     ///< 0..1: how far around the head the drips (or the bands) scatter
 	Flicker,  ///< 0..1: how much the flame flickers — the wax's speed and level, and the noise's density, follow it
 	Noise,    ///< 0..1: how loud the record's noise is; 0 none
+	Play,     ///< Off/On: the record plays all the time, whatever comes in
 	NoiseKind,    ///< what the noise is (`NoiseKind`), a mode cell: each kind keeps its own value below
 	NoiseCrackle, ///< each kind's own value, 0..1: Crackle the record's age, Hiss its tone, Rumble its hum,
 	NoiseHiss,    ///< Sputter the wick's wetness, Record the record's age
@@ -289,16 +290,38 @@ inline constexpr double kBlobStopShare = 0.3;
 
 /// THE RECORD: 33 1/3 rpm, a turn every 1.8 s.
 inline constexpr double kTurnSeconds = 1.8;
-/// CRACKLE: clicks a second from kCrackleRateMin (a fresh record) to kCrackleRateMax (a worn one), each a Pareto size
-/// of index from kCrackleShapeFresh to kCrackleShapeWorn (lower: more big pops), above kCrackleFloor; a click this
-/// big or more is a pop. A worn record (age past half) adds up to kMaxScratches scratches, each a click every turn.
-inline constexpr double kCrackleRateMin = 6.0;
-inline constexpr double kCrackleRateMax = 140.0;
+/// CRACKLE IS TWO LAYERS AND A PLAYBACK CHAIN, as a record is heard:
+///   THE DUST BED — a dense frying of tiny ticks, kDustRateMin to kDustRateMax a second by the record's age, each a
+///   single near-impulse of about kDustLevel through a band around kDustBandHz, so they blur into a texture rather than
+///   being heard one by one;
+///   THE POPS — sparse, kCrackleRateMin to kCrackleRateMax a second, each a Pareto size of index kCrackleShapeFresh to
+///   kCrackleShapeWorn (lower: more big ones) over kCrackleFloor: a burst of noise a fraction of a millisecond to a
+///   couple long, fading, through a lowpass at kPopHz, so it thumps rather than ticks;
+///   THE PLAYBACK — both through a highpass at kPlaybackLowHz and a lowpass from kPlaybackFreshHz (a fresh record) to
+///   kPlaybackWornHz (a worn one): the cartridge and the preamp, dull and warm.
+/// A worn record (age past half) adds up to kMaxScratches scratches, each a pop every turn.
+inline constexpr double kDustRateMin = 300.0;
+inline constexpr double kDustRateMax = 2500.0;
+inline constexpr double kDustLevel = 0.03;
+inline constexpr double kDustBandHz = 3000.0;
+inline constexpr double kCrackleRateMin = 0.4;
+inline constexpr double kCrackleRateMax = 9.0;
 inline constexpr double kCrackleShapeFresh = 2.4;
 inline constexpr double kCrackleShapeWorn = 1.5;
-inline constexpr double kCrackleFloor = 0.004;
-inline constexpr double kCrackleCap = 0.5;
-inline constexpr double kPopSize = 0.06;
+inline constexpr double kCrackleFloor = 0.03;
+inline constexpr double kCrackleCap = 0.6;
+inline constexpr double kPopHz = 2500.0;
+inline constexpr double kPopMinSeconds = 0.0004;
+inline constexpr double kPopMaxSeconds = 0.0025;
+inline constexpr double kPlaybackLowHz = 40.0;
+inline constexpr double kPlaybackFreshHz = 9000.0;
+inline constexpr double kPlaybackWornHz = 5000.0;
+[[nodiscard]] inline double dustRateOf(double age) noexcept {
+	return kDustRateMin * std::pow(kDustRateMax / kDustRateMin, std::clamp(age, 0.0, 1.0));
+}
+[[nodiscard]] inline double playbackHzOf(double age) noexcept {
+	return kPlaybackFreshHz * std::pow(kPlaybackWornHz / kPlaybackFreshHz, std::clamp(age, 0.0, 1.0));
+}
 inline constexpr int kMaxScratches = 4;
 inline constexpr int kClickVoices = 12;
 [[nodiscard]] inline double crackleRateOf(double age) noexcept {
@@ -504,6 +527,11 @@ inline constexpr fx::ParamDesc kParamDescs[] = {
 	 .modulatable = true, .offsetsMayLeaveRange = false,
 	 .tooltip = "How loud the record's noise is. It plays while the candle burns, and stops when the sound and the wax do",
 	 .shortName = "Noise"},
+	{.key = "candle_play", .name = "Candle Play",
+	 .min = 0.0, .max = 1.0, .def = 0.0, .stepped = true, .unit = fx::ParamUnit::Choice, .names = kOffOnNames,
+	 .modulatable = false, .offsetsMayLeaveRange = false,
+	 .tooltip = "The record plays all the time, whatever comes in. Off, it plays while the candle burns — while sound "
+	            "comes in or wax is still out — and stops when they do", .shortName = "Play"},
 	{.key = "candle_noise_kind", .name = "Candle Noise Kind",
 	 .min = 0.0, .max = static_cast<double>(kNoiseKinds - 1), .def = 0.0, .stepped = true, .unit = fx::ParamUnit::Choice,
 	 .names = kNoiseKindNames, .modulatable = true, .offsetsMayLeaveRange = false,
@@ -602,6 +630,7 @@ struct Settings {
 	float halo = 0.4f;
 	float flicker = 0.0f;
 	float noise = 0.0f;
+	bool play = false;
 	int noiseKind = 0;
 	std::array<float, kNoiseKinds> noiseValues { 0.3f, 0.5f, 0.3f, 0.4f, 0.4f }; ///< by `NoiseKind`
 	float cut = 0.0f;

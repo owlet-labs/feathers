@@ -86,6 +86,11 @@ public:
 	/// EVERY LIGHT ASKED FOR (a feed's or the Trig's, before a hop gathers them), and the sample of the last.
 	[[nodiscard]] uint64_t asksForTest() const noexcept { return asks_; }
 	[[nodiscard]] double blobShareForTest() const noexcept { return blobShare_; }
+	/// THE LAST BLOB's POWER WHEN IT BROKE OFF AND WHEN IT LANDED, the octaves it fell, and its droplets' least lift.
+	[[nodiscard]] double lastBreakPowerForTest() const noexcept { return lastBreakPower_; }
+	[[nodiscard]] double lastSplatPowerForTest() const noexcept { return lastSplatPower_; }
+	[[nodiscard]] double lastSplatFallenForTest() const noexcept { return lastSplatFallen_; }
+	[[nodiscard]] double lastLiftMinForTest() const noexcept { return lastLiftMin_; }
 	[[nodiscard]] uint64_t lastAskAtForTest() const noexcept { return lastAskAt_; }
 	[[nodiscard]] uint64_t hitsForTest() const noexcept { return hits_; }
 	[[nodiscard]] uint64_t blobsForTest() const noexcept { return blobCount_; }
@@ -137,6 +142,7 @@ private:
 		bool smoke = false;    ///< it carries smoke
 		double place = 0.0;    ///< a droplet's place on the turning pool, 0..1 of a turn
 		bool letGo = false;    ///< a held layer a later light let go: it fades over kHoldLetGoSeconds
+		double fallen = 0.0;   ///< a blob's octaves fallen since it broke off, the power's mean
 	};
 	/// A CLICK OF THE RECORD's: a decaying sinusoid, z rotating and shrinking by c each sample, its imaginary part heard.
 	struct Click {
@@ -312,10 +318,12 @@ private:
 	double flutter_ = 0.0;
 	double wowCents_ = 0.0;
 	double presence_ = 0.0;       ///< the noise's share of Noise: the wet's follower, smoothed
-	double follow_ = 0.0;         ///< the wet's peak follower, falling by kNoiseRelease
+	double follow_ = 0.0;         ///< the wet's follower, Attack up and Decay down
 	double presenceUp_ = 1.0;
 	double presenceDown_ = 1.0;
 	double followUp_ = 1.0; ///< Attack's step a sample
+	double followRef_ = kNoiseFollowFloor; ///< the wet's recent peak, the noise's whole
+	double refFall_ = 1.0;
 	double cluster_ = 0.5;        ///< where the dust bunches
 	double clusterTarget_ = 0.5;
 	std::array<Click, kClickVoices> clickVoices_ {};
@@ -387,6 +395,7 @@ private:
 	mod::TrigEdge trigEdge_ {};
 	bool trigRose_ = false;
 	uint64_t asks_ = 0;
+	double lastBreakPower_ = 0.0, lastSplatPower_ = 0.0, lastSplatFallen_ = 0.0, lastLiftMin_ = 0.0;
 	double blobShare_ = 0.0;    ///< this hop's blob chance over the steady rate (`blobShareOf`)
 	double blobLevelWas_ = 0.0; ///< the input's slow level at the last hop
 	uint64_t lastAskAt_ = 0;

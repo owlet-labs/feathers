@@ -9702,7 +9702,7 @@ TEST_CASE("Candle's picture moves: a drip falls at the engine's fall for the rin
 	CHECK(ripples == 1);
 	// AND IT TOOK THE FALL's TIME: from y0 to the pool at 2 octaves a second (to within a step).
 	// (the ripple fades within kRippleSeconds)
-	for (int i = 0; i < 40; ++i) {
+	for (int i = 0; i * dt <= ui::CandleView::kRippleSeconds + dt; ++i) {
 		view.stepMotion(dt);
 	}
 	ripples = 0;

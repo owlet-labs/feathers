@@ -53,10 +53,10 @@ middle.
   ages the record from a little dust to a worn, scratched plate), Hiss (the groove's surface noise; its value its
   tone, dark to bright), Rumble (the motor and the platter, low and breathing with the turn; its value how much hum),
   Sputter (the wick spitting: short bright crackles in bursts with the flicker; its value how wet the wick is), or
-  Record (all four together, its value the record's age). The noise follows the candle: it is as loud as the louder
-  of the sound coming in and the wax (in Stop, the sound going onto the tape), up to the whole of Noise from about
-  -12 dBFS, rising by **Attack** and falling by **Decay** (in one cell with Play), so a quiet tail carries quiet noise
-  and it fades out as the tail does; in Stop it slows and stops with the platter. **Play** keeps it whole
+  Record (all four together, its value the record's age). The noise follows the wet: the wax as it would sound with
+  every fader up (in Stop, the sound going onto the tape; with every candle fader down, the sound coming in), against
+  the wet's own recent peak — so a quiet wet excites it as fully as a loud one — rising by **Attack** and falling by
+  **Decay** (in one cell with Play), whole at the wet's height and fading out as its tail does; in Stop it slows and stops with the platter. **Play** keeps it whole
   over silence.
 - **The tone**: Filter (Open, or a Low, Band, High or Phone filter, each its own sweeping value) and Grit (Warm, Fuzz,
   Crush or Decimate, each its own sweeping value), and what they shape — On: the noise alone, or All, the whole wet,

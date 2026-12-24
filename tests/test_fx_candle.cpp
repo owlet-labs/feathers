@@ -567,9 +567,12 @@ TEST_CASE("Blobs: a clump Blob Size wide breaks off the thickest wax, falls with
 	CHECK(std::fabs(static_cast<double>(e.blobDrawsForTest()) - expected) < 3.0 * std::sqrt(expected));
 	CHECK(e.blobsForTest() <= e.blobDrawsForTest());
 	CHECK(e.blobsForTest() > 0);
-	// EVERY LANDED BLOB SPLATTED into exactly dropletsOf(Splat) droplets (enough layers free, at this rate).
+	// EVERY LANDED BLOB SPLATTED into dropletsOf(Splat) droplets, never more — fewer only when the layers are all
+	// taken (a droplet rings for kDropletSeconds, so at this rate a few find none free): nine in ten and more.
 	REQUIRE(e.splatsForTest() > 5);
-	CHECK(e.dropletsForTest() == e.splatsForTest() * static_cast<uint64_t>(candle::dropletsOf(s.splat)));
+	const uint64_t most = e.splatsForTest() * static_cast<uint64_t>(candle::dropletsOf(s.splat));
+	CHECK(e.dropletsForTest() <= most);
+	CHECK(static_cast<double>(e.dropletsForTest()) >= 0.9 * static_cast<double>(most));
 	// THE LAW: none in silence, a quarter at a quarter of kBlobFull, the whole from kBlobFull; a rise adds its share,
 	// held to kBlobShareMax.
 	CHECK(candle::blobShareOf(0.0, 0.0) == 0.0);
@@ -623,6 +626,30 @@ TEST_CASE("Blobs: a clump Blob Size wide breaks off the thickest wax, falls with
 	CHECK(g.blobsForTest() == 1);
 }
 
+TEST_CASE("a splat: the blob lands with the power it broke off with, and its droplets bounce back up kRebound of its fall") {
+	// ONE BLOB, KNOCKED OFF BY A LIGHT in Melt, a pool at 200 Hz so it lands well down from where it broke.
+	candle::Settings s = allWet(candle::Wick::Melt);
+	s.heat = 0.6f;
+	s.blobs = 0.0f;
+	s.splat = 1.0f;
+	s.blobSize = 0.3f;
+	s.pool = static_cast<float>(std::log2(200.0));
+	const size_t frames = static_cast<size_t>(6.0 * kSampleRate);
+	const std::vector<float> in = sine(frames, 2000.0, 0.3f);
+	Engine e;
+	e.prepare(kSampleRate);
+	const size_t pressAt = static_cast<size_t>(1.0 * kSampleRate);
+	(void) render(e, s, in, in, 256, [&](size_t i) { return i >= pressAt && i < pressAt + 2048 ? 1.0f : 0.0f; });
+	REQUIRE(e.blobsForTest() == 1);
+	REQUIRE(e.splatsForTest() == 1);
+	// KEPT: what reached the pool is what broke off — the moves keep power, and a clump does not fade as it falls.
+	CHECK(e.lastSplatPowerForTest() == doctest::Approx(e.lastBreakPowerForTest()).scale(0.0).epsilon(0.02));
+	// IT FELL from 2 kHz to the pool, about 3.3 octaves; every droplet back up at least kReboundMin x kRebound of that.
+	MESSAGE("fell " << e.lastSplatFallenForTest() << " octaves, least lift " << std::log2(e.lastLiftMinForTest()) << " octaves");
+	CHECK(e.lastSplatFallenForTest() == doctest::Approx(std::log2(2000.0 / 200.0)).scale(0.0).epsilon(0.1));
+	CHECK(std::log2(e.lastLiftMinForTest()) >= candle::kReboundMin * candle::kRebound * e.lastSplatFallenForTest() - 1.0e-9);
+}
+
 TEST_CASE("the record: Noise 0 is no noise to the bit; Play keeps it turning over silence; off, it stops with the sound") {
 	const size_t frames = static_cast<size_t>(3.0 * kSampleRate);
 	const std::vector<float> in = sine(frames, 440.0, 0.3f, static_cast<size_t>(1.0 * kSampleRate));
@@ -664,7 +691,7 @@ TEST_CASE("the record: Noise 0 is no noise to the bit; Play keeps it turning ove
 	CHECK_FALSE(d.holdsTail());
 }
 
-TEST_CASE("the noise follows the wet: a share min(1, peak / kNoiseFollowFull) of Noise, falling with it by kNoiseRelease") {
+TEST_CASE("the noise follows the wet against its own recent peak: whole at the wet's height however quiet, falling with it") {
 	// STOP, TAPE LIVE: the wet is the input itself, so the follower's peak is the sine's.
 	const auto presenceAt = [](float level, double seconds) {
 		candle::Settings s = allWet(candle::Wick::Stop);
@@ -676,11 +703,14 @@ TEST_CASE("the noise follows the wet: a share min(1, peak / kNoiseFollowFull) of
 		(void) render(e, s, sine(frames, 440.0, level));
 		return e.presenceForTest();
 	};
-	for (const float level : { 0.01f, 0.05f, 0.2f }) {
-		CHECK(presenceAt(level, 0.5) == doctest::Approx(level / candle::kNoiseFollowFull).scale(0.0).epsilon(0.01));
+	// A QUIET WET EXCITES IT AS FULLY AS A LOUD ONE: at its own height, the whole of Noise; under the floor, a share.
+	for (const float level : { 0.05f, 0.2f, 0.5f }) {
+		CAPTURE(level);
+		CHECK(presenceAt(level, 0.5) == doctest::Approx(1.0).scale(0.0).epsilon(0.01));
 	}
-	CHECK(presenceAt(0.5f, 0.5) == doctest::Approx(1.0).scale(0.0)); // above full, the whole of Noise
-	// THE SOUND STOPS: the follower falls by kNoiseRelease, so the noise is gone, exactly, when the share is kNoiseOff.
+	CHECK(presenceAt(0.01f, 0.5) == doctest::Approx(0.01 / candle::kNoiseFollowFloor).scale(0.0).epsilon(0.02));
+	// THE SOUND STOPS: the follower falls by Decay and the reference by kNoiseRefSeconds, so the share falls as
+	// exp(-t (1/decay - 1/ref)) and the noise is gone, exactly, when it is kNoiseOff.
 	const size_t frames = static_cast<size_t>(4.0 * kSampleRate);
 	const size_t onFor = static_cast<size_t>(1.0 * kSampleRate);
 	const float level = 0.2f;
@@ -702,7 +732,7 @@ TEST_CASE("the noise follows the wet: a share min(1, peak / kNoiseFollowFull) of
 		}
 	}
 	const double gone = static_cast<double>(lastNoise - onFor) / kSampleRate;
-	const double expected = candle::kNoiseRelease * std::log(level / (candle::kNoiseFollowFull * candle::kNoiseOff));
+	const double expected = std::log(1.0 / candle::kNoiseOff) / (1.0 / candle::kNoiseRelease - 1.0 / candle::kNoiseRefSeconds);
 	MESSAGE("noise gone " << gone << " s after the sound, the law " << expected << " s");
 	CHECK(gone == doctest::Approx(expected).scale(0.0).epsilon(0.05));
 	CHECK(gone < 1.0); // no hold
@@ -717,12 +747,20 @@ TEST_CASE("the noise follows the wet: a share min(1, peak / kNoiseFollowFull) of
 	const Run melt = render(c, m, sine(mframes, 440.0, 0.3f, onFor));
 	CHECK(rms(melt.left, mframes - 2400, mframes) > 0.01); // the wax burns on
 	CHECK(c.presenceForTest() > 0.3);
+	// AND NOT THE DRY: Freeze with nothing caught has no wet, so a sound coming in wakes no noise.
+	candle::Settings fz = allWet(candle::Wick::Freeze);
+	fz.noise = 1.0f;
+	fz.noiseKind = static_cast<int>(candle::NoiseKind::Hiss);
+	Engine z;
+	z.prepare(kSampleRate);
+	(void) render(z, fz, sine(onFor, 440.0, 0.3f));
+	CHECK(z.presenceForTest() == 0.0);
 }
 
 TEST_CASE("the noise's follower: Attack rises and Decay falls as time constants; Attack's bottom is at once") {
 	// STOP, TAPE LIVE: the follower hears the input itself. A level of 0.2 for a second, then silence: the share rises
-	// to 0.2 / kNoiseFollowFull by 1 - exp(-t / attack) and falls by exp(-t / decay) (the presence's smoothing, 5 ms,
-	// is a percent or so of either at these times).
+	// to the whole (the reference is the level itself) by 1 - exp(-t / attack), and falls by exp(-t / decay) over the
+	// reference's own fall, exp(-t / kNoiseRefSeconds) (the presence's smoothing, 5 ms, is a percent or so of either).
 	const auto presenceAt = [](float attackLog2, float decayLog2, double seconds) {
 		candle::Settings s = allWet(candle::Wick::Stop);
 		s.noise = 1.0f;
@@ -737,13 +775,14 @@ TEST_CASE("the noise's follower: Attack rises and Decay falls as time constants;
 		(void) render(e, s, in);
 		return e.presenceForTest();
 	};
-	const double full = 0.2 / candle::kNoiseFollowFull;
+	const double full = 1.0;
+	const double r = candle::kNoiseRefSeconds;
 	const float tenth = static_cast<float>(std::log2(0.1));
 	const float half = -1.0f;
 	CHECK(presenceAt(tenth, half, 0.1) == doctest::Approx(full * (1.0 - std::exp(-1.0))).scale(0.0).epsilon(0.05));
 	CHECK(presenceAt(tenth, half, 0.3) == doctest::Approx(full * (1.0 - std::exp(-3.0))).scale(0.0).epsilon(0.02));
-	CHECK(presenceAt(tenth, half, 1.5) == doctest::Approx(full * std::exp(-1.0)).scale(0.0).epsilon(0.05));
-	CHECK(presenceAt(tenth, 1.0f, 1.5) == doctest::Approx(full * std::exp(-0.25)).scale(0.0).epsilon(0.05)); // 2 s decay
+	CHECK(presenceAt(tenth, half, 1.5) == doctest::Approx(full * std::exp(-0.5 / 0.5 + 0.5 / r)).scale(0.0).epsilon(0.05));
+	CHECK(presenceAt(tenth, 1.0f, 1.5) == doctest::Approx(full * std::exp(-0.5 / 2.0 + 0.5 / r)).scale(0.0).epsilon(0.05)); // 2 s decay
 	// AT ATTACK's BOTTOM, AT ONCE: a hundredth of a second in, the whole share.
 	CHECK(presenceAt(static_cast<float>(candle::kNoiseAttackLog2Min), half, 0.05) == doctest::Approx(full).scale(0.0).epsilon(0.01));
 }

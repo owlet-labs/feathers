@@ -45,9 +45,8 @@ constexpr float kLowestFlame = 6.0f;
 constexpr std::array<float, 3> kPoolRings { 1.15f, 1.45f, CandleView::kPoolSpread };
 /// WHERE A SPLAT LANDS: on the pool at the candle's foot, just outside its wall, as a multiple of its radius.
 constexpr float kSplatRing = 1.06f;
-/// A SPLAT's BURST: for its first refreshes a spray thrown up and out and a ring spreading on the pool.
+/// A SPLAT's BURST: for its first refreshes a ring spreading on the pool.
 constexpr int kBurstLife = 14;
-constexpr int kSprayLines = 7;
 /// THE MERIDIANS, six round the candle, turned by `rotation()`; those at the front (sin > 0) bright, the back dim.
 constexpr int kMeridianCount = 6;
 /// THE RINGS AN OCTAVE: kRings over the axis's octaves.
@@ -568,7 +567,8 @@ void CandleView::stepMotion(float dt) {
 			if (pool) {
 				for (Ripple& rp : ripples_) {
 					if (!rp.on) {
-						rp = { true, centreX() + radiusX() * std::cos(d.angle + rotation()), 0.0f };
+						const float a = d.angle + rotation();
+						rp = { true, centreX() + radiusX() * kSplatRing * std::cos(a), 0.0f, a, d.ring };
 						break;
 					}
 				}
@@ -816,8 +816,8 @@ void CandleView::drawPool(visage::Canvas& canvas) const {
 	canvas.setColor(withAlpha(warmAt(0.9f), alpha));
 	canvas.segment(cx + rx * kPoolRings[0] * std::cos(a), py + ry * kPoolRings[0] * std::sin(a),
 	               cx + rx * kPoolRings[2] * std::cos(a), py + ry * kPoolRings[2] * std::sin(a), 1.2f, true);
-	// THE SPLATS, where the candle meets the pool: each lands just outside the wall with a burst — a spray thrown up and
-	// out and a ring spreading on the pool — then leaves a mark that rides round with the turn and fades. One round the
+	// THE SPLATS, where the candle meets the pool: each lands just outside the wall with a ring spreading on the pool,
+	// then leaves a mark that rides round with the turn and fades. One round the
 	// back is behind the candle: dim.
 	for (const Mark& m : model_.marks) {
 		if (m.age >= kMarkLife) {
@@ -831,16 +831,6 @@ void CandleView::drawPool(visage::Canvas& canvas) const {
 		if (m.age < kBurstLife) {
 			const float t = static_cast<float>(m.age + 1) / static_cast<float>(kBurstLife); // 0..1 through the burst
 			const float burst = (1.0f - t) * shade * (0.5f + 0.5f * m.level);
-			// THE SPRAY: lines from the landing, up and out, longer the louder, flying outward as the burst goes on.
-			const float reach = (6.0f + 22.0f * m.level) * std::sqrt(t);
-			canvas.setColor(withAlpha(hot, 0.9f * burst));
-			for (int i = 0; i < kSprayLines; ++i) {
-				const float u = (static_cast<float>(i) + 0.5f) / static_cast<float>(kSprayLines) - 0.5f; // -0.5..0.5
-				const float dir = -0.5f * kPi + 2.2f * u; // centred straight up, fanned
-				const float r0 = 0.35f * reach;
-				canvas.segment(p.x + r0 * std::cos(dir), p.y + r0 * std::sin(dir), p.x + reach * std::cos(dir),
-				               p.y + reach * std::sin(dir), 1.2f, true);
-			}
 			// THE RING on the pool, spreading.
 			const float ring = (3.0f + 12.0f * m.level) * t;
 			canvas.setColor(withAlpha(hot, 0.7f * burst));
@@ -897,15 +887,31 @@ void CandleView::drawRipples(visage::Canvas& canvas) const {
 	if (!handleShown(Pool)) {
 		return;
 	}
+	// IT LANDS JUST OUTSIDE THE CANDLE's WALL, where the candle meets the pool: a flash, then two rings opening out one
+	// after the other, in its own ring's colour; one round the back is behind the candle, dim.
 	const float py = poolY(controlOf(Pool).value());
 	for (const Ripple& rp : ripples_) {
 		if (!rp.on) {
 			continue;
 		}
+		const float y = py + radiusY() * kSplatRing * std::sin(rp.angle);
+		const float shade = std::sin(rp.angle) >= 0.0f ? 1.0f : 0.3f;
+		const uint32_t colour = ringColour(rp.ring);
 		const float u = rp.age / kRippleSeconds;
-		const float r = 2.0f + 9.0f * u;
-		canvas.setColor(withAlpha(ringColour(0), 0.8f * (1.0f - u)));
-		ellipseArc(canvas, rp.x, py, r, r * kTilt * 2.0f, 0.0f, kTwoPi, 14, 0.8f, false);
+		if (u < 0.2f) {
+			const float f = 1.0f - u / 0.2f;
+			canvas.setColor(withAlpha(warmAt(0.95f), shade * f));
+			wireDiamond(canvas, rp.x, y, 3.0f + 3.0f * (1.0f - f), 1.2f);
+		}
+		for (int k = 0; k < 2; ++k) {
+			const float v = (u - 0.25f * static_cast<float>(k)) / (1.0f - 0.25f * static_cast<float>(k));
+			if (v <= 0.0f) {
+				continue;
+			}
+			const float r = 3.0f + 22.0f * std::sqrt(v);
+			canvas.setColor(withAlpha(colour, shade * 0.9f * (1.0f - v)));
+			ellipseArc(canvas, rp.x, y, r, r * kTilt * 2.0f, 0.0f, kTwoPi, 20, k == 0 ? 1.4f : 1.0f, false);
+		}
 	}
 }
 

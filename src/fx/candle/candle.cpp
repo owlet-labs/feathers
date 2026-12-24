@@ -180,6 +180,7 @@ void Candle::prepare(double sampleRate) {
 	impactStep_ = std::pow(10.0, -3.0 / (kImpactSeconds * sampleRate_));
 	presenceUp_ = 1.0 - std::exp(-1.0 / (kNoiseFollowSmooth * sampleRate_));
 	bandMixStep_ = 1.0 / std::max(1.0, kBandBlendSeconds * sampleRate_);
+	refFall_ = std::exp(-1.0 / (kNoiseRefSeconds * sampleRate_));
 	{
 		const auto coef = [&](double hz) {
 			const double g = std::tan(kPi * std::min(hz, 0.45 * sampleRate_) / sampleRate_);
@@ -300,6 +301,7 @@ void Candle::reset() noexcept {
 	gust_ = flame_ = flameFrom_ = flameStep_ = 0.0;
 	turn_ = warp_ = warpTarget_ = flutter_ = wowCents_ = 0.0;
 	presence_ = follow_ = 0.0;
+	followRef_ = kNoiseFollowFloor;
 	cluster_ = clusterTarget_ = 0.5;
 	clickVoices_ = {};
 	nextClick_ = 0;
@@ -622,6 +624,7 @@ void Candle::breakBlob(bool forced) noexcept {
 		e_[s] = 0.0f;
 	}
 	b.power = power;
+	lastBreakPower_ = power;
 	++blobCount_;
 	(void)forced;
 }
@@ -646,6 +649,9 @@ void Candle::moveLayer(int index, double accel, double dt) noexcept {
 		const Wick w = static_cast<Wick>(std::clamp(target_.wick, 0, static_cast<int>(kWicks) - 1));
 		const Wick heard = w == Wick::Stop ? Wick::Freeze : w;
 		wax = waxHolds(target_.wax) && heard == Wick::Freeze ? 0.0 : waxSecondsOf(heard, target_.wax);
+		if (l.kind == Kind::Blob) {
+			wax = 0.0; // A CLUMP KEEPS ITS LEVEL as it falls: it gives it all to its splat
+		}
 		if (l.letGo) {
 			wax = wax > 0.0 ? std::min(wax, kHoldLetGoSeconds) : kHoldLetGoSeconds;
 		}
@@ -665,6 +671,8 @@ void Candle::moveLayer(int index, double accel, double dt) noexcept {
 	double power = 0.0;
 	double running = 0.0;
 	double peak = 0.0;
+	double fallP = 0.0;
+	double fallOct = 0.0;
 	const auto move = [&](std::vector<float>& e, std::vector<float>& f, std::vector<float>& u, bool up, double fade) {
 		if (still) {
 			for (int k = 0; k < bins_; ++k) {
@@ -723,6 +731,10 @@ void Candle::moveLayer(int index, double accel, double dt) noexcept {
 			put(j0, 1.0 - w1);
 			put(j0 + 1, w1);
 			running += moved ? p : 0.0;
+			if (!up) {
+				fallP += p;
+				fallOct += p * octs;
+			}
 			// THE PICTURE's RINGS: how much of each ring's wax is running, and how fast (octaves this hop).
 			{
 				const auto ring = static_cast<size_t>(binRing_[static_cast<size_t>(k)]);
@@ -755,6 +767,9 @@ void Candle::moveLayer(int index, double accel, double dt) noexcept {
 	l.power = power;
 	l.running = running;
 	l.age += dt;
+	if (blob && fallP > 0.0) {
+		l.fallen += fallOct / fallP;
+	}
 	if (peak < kLayerFloor && l.kind != Kind::Blob) {
 		l = Layer {};
 	}
@@ -785,6 +800,9 @@ void Candle::splat(int index) noexcept {
 	for (int k = 0; k < bins_; ++k) {
 		level += static_cast<double>(e_[at(index, k)]) * e_[at(index, k)];
 	}
+	lastSplatPower_ = level;
+	lastSplatFallen_ = b.fallen;
+	lastLiftMin_ = 1.0e9;
 	level = std::sqrt(level);
 	for (int d = 0; d < count; ++d) {
 		const int to = freeLayer();
@@ -796,7 +814,10 @@ void Candle::splat(int index) noexcept {
 		l.kind = Kind::Droplet;
 		l.serial = ++serial_;
 		l.place = nextUnit();
-		const double lift = std::exp2(splatAmt * kSplatOctaves * (0.15 + 0.85 * nextUnit()));
+		// BOUNCED BACK UP most of the way it fell, and on by Splat: a splat is bright, not the thud at the bottom.
+		const double rebound = kRebound * b.fallen * (kReboundMin + (1.0 - kReboundMin) * nextUnit());
+		const double lift = std::exp2(rebound + splatAmt * kSplatOctaves * (0.15 + 0.85 * nextUnit()));
+		lastLiftMin_ = std::min(lastLiftMin_, lift);
 		const float side = static_cast<float>(2.0 * nextUnit() - 1.0);
 		for (int k = 0; k < bins_; ++k) {
 			const size_t dd = at(to, k);
@@ -813,7 +834,7 @@ void Candle::splat(int index) noexcept {
 				continue;
 			}
 			const size_t dd = at(to, j);
-			const double p = static_cast<double>(e_[dd]) * e_[dd] + static_cast<double>(e_[s]) * e_[s] * share * share;
+			const double p = static_cast<double>(e_[dd]) * e_[dd] + static_cast<double>(e_[s]) * e_[s] * share * share * kSplatBoost * kSplatBoost;
 			e_[dd] = static_cast<float>(std::sqrt(p));
 			f_[dd] = static_cast<float>(to2);
 			u_[dd] = side;
@@ -828,7 +849,7 @@ void Candle::splat(int index) noexcept {
 		l.kind = Kind::Impact;
 		l.serial = ++serial_;
 		const int top = std::max(2, std::min(bins_ - 2, static_cast<int>(8000.0 / binHz_)));
-		const double each = level * splatAmt * kImpactGain / std::sqrt(static_cast<double>(top));
+		const double each = level * splatAmt * kImpactGain * kSplatBoost / std::sqrt(static_cast<double>(top));
 		const float side = static_cast<float>(2.0 * nextUnit() - 1.0);
 		for (int k = 0; k < bins_; ++k) {
 			const size_t dd = at(to, k);
@@ -1761,16 +1782,17 @@ void Candle::processFrames(float* left, float* right, int frames, bool mono) noe
 		if (!taping) {
 			// THE WAX AS IT WOULD BE WITH EVERY FADER UP (this hop's mixer undone), and the sound coming in: with the wax's
 			// faders all down the noise follows the sound alone.
-			const double undo = fadeGain_ > 1.0e-3 ? 1.0 / fadeGain_ : 0.0;
-			const double waxPeak = stop ? 0.0 : undo * std::max(std::fabs(wetL), std::fabs(wetR));
-			const double peak = std::max({ waxPeak, std::fabs(static_cast<double>(xl)), std::fabs(static_cast<double>(xr)) });
+			const double inPeak = std::max(std::fabs(static_cast<double>(xl)), std::fabs(static_cast<double>(xr)));
+			const double peak = stop || fadeGain_ <= 1.0e-3 ? inPeak : std::max(std::fabs(wetL), std::fabs(wetR)) / fadeGain_;
+			followRef_ = std::max({ peak, followRef_ * refFall_, kNoiseFollowFloor });
 			rising = peak > follow_;
 			follow_ += (peak - follow_) * (rising ? followUp_ : presenceDown_);
 		}
-		const double share = target_.play ? 1.0 : std::min(1.0, follow_ / kNoiseFollowFull);
+		const double share = target_.play ? 1.0 : std::min(1.0, follow_ / std::max(followRef_, kNoiseFollowFloor));
 		presence_ += (share - presence_) * presenceUp_;
 		if (!target_.play && !taping && !rising && share < kNoiseOff && presence_ < kNoiseOff) {
 			presence_ = follow_ = 0.0; // -60 dB of the noise: the record has stopped
+			followRef_ = kNoiseFollowFloor;
 		}
 		double nl = 0.0;
 		double nr = 0.0;

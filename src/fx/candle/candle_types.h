@@ -150,11 +150,14 @@ inline constexpr double kSplatLevelMax = 2.0;
 	const double v = std::clamp(static_cast<double>(fader), 0.0, top);
 	return v * v;
 }
-/// THE NOISE FOLLOWS THE CANDLE: its level is the louder of the sound coming in and the wax (as it would be with every
-/// fader up; in Stop, the sound going onto the tape), a peak follower that rises by Attack and falls by Decay (time
-/// constants), as a share of kNoiseFollowFull (-12 dBFS) and above it the whole Noise. So a quiet tail carries quiet
-/// noise and the noise fades as it does; Play holds it whole.
-inline constexpr double kNoiseFollowFull = 0.25;
+/// THE NOISE FOLLOWS THE WET: its level is the wax's (as it would be with every fader up; in Stop, the sound going onto
+/// the tape), a follower that rises by Attack and falls by Decay (time constants), as a share of the wet's own recent
+/// peak — a reference that jumps to every new peak and falls by kNoiseRefSeconds, never below kNoiseFollowFloor. So a
+/// quiet wet excites the noise as fully as a loud one, the noise is whole while the wet is at its height and follows it
+/// down from there; Play holds it whole. With every candle fader down there is no wet to follow, and it follows the
+/// sound coming in.
+inline constexpr double kNoiseRefSeconds = 8.0;
+inline constexpr double kNoiseFollowFloor = 0.03; // -30 dBFS
 inline constexpr double kNoiseAttackLog2Min = -9.965784284662087; // log2(0.001)
 inline constexpr double kNoiseAttackLog2Max = 0.0;                // 1 s
 inline constexpr double kNoiseAttackLog2Default = kNoiseAttackLog2Min;
@@ -385,14 +388,21 @@ inline constexpr double kMaxBlobOctaves = 1.0;
 }
 /// WHERE A BLOB LANDS without a pool: here, the candle's base.
 inline constexpr double kBaseHz = 30.0;
-/// SPLAT: a landed blob's energy dealt to 1 + Splat x (kMaxDroplets - 1) droplets, each its sound moved up by a seeded
-/// share of Splat x kSplatOctaves, fading in kDropletSeconds, and an impact of noise at Splat x kImpactGain of its level
-/// fading in kImpactSeconds. At Splat 0 a blob lands softly: it joins the pool, or falls out of hearing.
+/// SPLAT: a landed blob's energy, at kSplatBoost, (a blob keeps its level as it falls: it is a clump, not a film) dealt to 1 + Splat x
+/// (kMaxDroplets - 1) droplets, each bounced back up a seeded kReboundMin..1 of kRebound x the octaves the blob fell and
+/// on by a seeded share of Splat x kSplatOctaves, fading in kDropletSeconds, and an impact of noise at Splat x
+/// kImpactGain of its level fading in kImpactSeconds. At Splat 0 a blob lands softly: it joins the pool, or falls out
+/// of hearing.
 inline constexpr int kMaxDroplets = 7;
 inline constexpr double kSplatOctaves = 2.5;
-inline constexpr double kDropletSeconds = 0.08;
-inline constexpr double kImpactSeconds = 0.02;
-inline constexpr double kImpactGain = 0.5;
+inline constexpr double kRebound = 0.8;
+inline constexpr double kReboundMin = 0.6;
+inline constexpr double kDropletSeconds = 0.3;
+inline constexpr double kImpactSeconds = 0.05;
+inline constexpr double kImpactGain = 1.0;
+/// A SPLAT IS AN EVENT, LOUDER THAN THE CLUMP IT WAS: its droplets and its impact at kSplatBoost (+8 dB) of the blob's
+/// level, so at Splat's fader's unity it lands about as loud as the blob fell.
+inline constexpr double kSplatBoost = 2.5;
 [[nodiscard]] inline int dropletsOf(float splat) noexcept {
 	return 1 + static_cast<int>(std::lround(std::clamp(static_cast<double>(splat), 0.0, 1.0) * (kMaxDroplets - 1)));
 }
@@ -800,14 +810,13 @@ inline constexpr fx::ParamDesc kParamDescs[] = {
 	{.key = "candle_noise", .name = "Wax Noise",
 	 .min = 0.0, .max = 1.0, .def = 0.0, .stepped = false, .unit = fx::ParamUnit::Percent, .names = {},
 	 .modulatable = true, .offsetsMayLeaveRange = false,
-	 .tooltip = "The mixer: how loud the record's noise is. It follows the candle — as loud as the wax would be, whatever "
-	            "its fader — and stops when the sound and the wax do",
+	 .tooltip = "The mixer: how loud the record's noise is. It follows the wet — whole at the wet's height, however quiet, "
+	            "whatever its fader — and fades with it",
 	 .shortName = "Noise"},
 	{.key = "candle_noise_attack", .name = "Wax Noise Attack",
 	 .min = kNoiseAttackLog2Min, .max = kNoiseAttackLog2Max, .def = kNoiseAttackLog2Default, .stepped = false,
 	 .unit = fx::ParamUnit::LogSeconds, .names = {}, .modulatable = true, .offsetsMayLeaveRange = false,
-	 .tooltip = "How fast the noise rises to the sound it follows — the louder of the sound coming in and the wax. At the "
-	            "bottom at once", .shortName = "Attack"},
+	 .tooltip = "How fast the noise rises with the wet it follows. At the bottom at once", .shortName = "Attack"},
 	{.key = "candle_noise_decay", .name = "Wax Noise Decay",
 	 .min = kNoiseDecayLog2Min, .max = kNoiseDecayLog2Max, .def = kNoiseDecayLog2Default, .stepped = false,
 	 .unit = fx::ParamUnit::LogSeconds, .names = {}, .modulatable = true, .offsetsMayLeaveRange = false,

@@ -189,8 +189,10 @@ public:
 	};
 	struct Ripple {
 		bool on = false;
-		float x = 0.0f;
+		float x = 0.0f;     ///< where it landed, the view's px (on the pool just outside the candle's wall)
 		float age = 0.0f;
+		float angle = 0.0f; ///< round the candle, as drawn when it landed: its depth
+		int ring = 0;       ///< the drip's ring, for its colour
 	};
 	static constexpr int kDrips = 40;
 	static constexpr int kWisps = 14;
@@ -198,7 +200,7 @@ public:
 	static constexpr float kDripsPerSecond = 3.0f;  ///< a fully running, full-level ring's drips a second
 	static constexpr float kWispsPerSecond = 8.0f;  ///< at full smoke
 	static constexpr float kWispSeconds = 1.6f;
-	static constexpr float kRippleSeconds = 0.7f;
+	static constexpr float kRippleSeconds = 0.9f;
 	static constexpr float kRotationTurns = 0.25f;  ///< the wireframe turns a quarter turn per turn of the record
 	/// ONE STEP OF THE MOTION, `dt` seconds (the refresh measures it; a case drives it).
 	void stepMotion(float dt);

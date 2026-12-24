@@ -51,6 +51,9 @@ private:
 	int drawnTips_ = -1;
 	/// Puts `fx::featherverb::tipFor` over the four controls whose text depends on a Choice, when a Choice moved.
 	void applyTips();
+	/// Sub Thru, greyed unless HP Wet is filtering a dry that Mix has turned down. True if it moved.
+	bool applySubThru();
+	bool subThruLive_ = true;
 };
 
 } // namespace feathers::ui

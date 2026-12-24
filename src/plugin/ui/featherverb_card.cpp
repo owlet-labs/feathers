@@ -22,6 +22,9 @@
 #include <algorithm>
 #include <cmath>
 
+#include "plugin/ui/switch_chip.h"
+#include "plugin/ui/wet_highpass_control.h"
+
 namespace feathers::ui {
 
 namespace fv = fx::featherverb;
@@ -72,8 +75,28 @@ void FeatherverbCard::applyTips() {
 	}
 }
 
+bool FeatherverbCard::applySubThru() {
+	const auto at = [this](fv::Param p) { return ownHost().fieldAt(deviceId(), static_cast<size_t>(p)); };
+	const bool live = wetHighpassFiltering(at(fv::Param::HpWet), fx::kWetHighpassLog2Min, false, 0.0, 0.0)
+	                  && at(fv::Param::Dub) < 0.5f && at(fv::Param::Mix) > 0.0f;
+	const auto& indices = paramIndicesForTest();
+	const auto& rows = rowsForTest();
+	for (size_t i = 0; i < indices.size() && i < rows.size(); ++i) {
+		if (indices[i] != static_cast<size_t>(fv::Param::SubThru)) {
+			continue;
+		}
+		if (auto* chip = dynamic_cast<SwitchChip*>(rows[i]); chip != nullptr) {
+			chip->setEnabled(live);
+		}
+	}
+	const bool moved = live != subThruLive_;
+	subThruLive_ = live;
+	return moved;
+}
+
 bool FeatherverbCard::updateContent() {
 	bool moved = GenericCard::updateContent();
+	moved = applySubThru() || moved;
 	applyTips(); // EVERY ROAD THAT MOVES A MODE (a click, automation, a preset, undo) is a tick that finds the key moved.
 	// WHAT THE METER DRAWS, COMPARED RATHER THAN ASSUMED (`CompCard::updateContent`): a frame only when a bar moved,
 	// and published-to-unpublished is a change too, so a meter that lost its data says "no signal".

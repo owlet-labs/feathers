@@ -377,39 +377,24 @@ void writeMonoWav(const std::string& path, const std::vector<float>& x) {
 }
 } // namespace
 
-TEST_CASE("Featherverb's panel seats the conv controls in its drawer, under the grid, and folds them away") {
+TEST_CASE("Featherverb's window keeps the conv controls in their strip, between Space and Tone and the bottom row") {
 	VerbRig rig;
 	ui::FeatherverbExpanded& panel = *rig.panel;
-	REQUIRE(panel.drawerOpen());
-	const visage::Bounds drawer = panel.drawerBoundsForTest();
-	for (const fvx::Param p : { fvx::Param::ConvMode, fvx::Param::ConvPredelay, fvx::Param::ConvFeedback }) {
+	const auto inStrip = [](const visage::Bounds& b) {
+		return b.y() >= ui::FeatherverbExpanded::kConvY && b.bottom() <= ui::FeatherverbExpanded::kMasterY;
+	};
+	for (const fvx::Param p : { fvx::Param::ConvMode, fvx::Param::ConvBlend, fvx::Param::ConvPredelay, fvx::Param::ConvFeedback }) {
 		CAPTURE(static_cast<int>(p));
 		visage::Frame* c = rig.cell(p);
 		REQUIRE(c != nullptr);
 		CHECK(c->isVisible());
-		CHECK(c->y() >= drawer.y() + ui::FeatherverbExpanded::kStripHeight + ui::FeatherverbExpanded::kViewHeight);
-		CHECK(c->bottom() <= drawer.bottom() + 0.5f);
+		CHECK(inStrip(c->bounds()));
 	}
-	// THE GRID ABOVE HOLDS NONE OF THEM: every other visible cell ends above the drawer.
-	const auto& params = panel.paramIndicesForTest();
-	const auto& cells = panel.cellsForTest();
-	for (size_t n = 0; n < params.size(); ++n) {
-		const bool conv = params[n] == static_cast<size_t>(fvx::Param::ConvMode)
-		                  || params[n] == static_cast<size_t>(fvx::Param::ConvPredelay)
-		                  || params[n] == static_cast<size_t>(fvx::Param::ConvFeedback);
-		if (!conv && cells[n]->isVisible()) {
-			CAPTURE(params[n]);
-			CHECK(cells[n]->bottom() <= drawer.y() + 0.5f);
-		}
+	CHECK(panel.irViewForTest().isVisible());
+	CHECK(inStrip(panel.irViewForTest().bounds()));
+	for (const fvx::Param p : { fvx::Param::Size, fvx::Param::Decay }) {
+		CHECK(rig.cell(p)->bounds().bottom() <= ui::FeatherverbExpanded::kConvY);
 	}
-
-	const float openHeight = panel.minimumSize().y;
-	panel.setDrawerOpen(false);
-	CHECK(openHeight - panel.minimumSize().y
-	      == doctest::Approx(ui::FeatherverbExpanded::kViewHeight + panel.cellHeightForTest() + 8.0f + 12.0f));
-	CHECK_FALSE(rig.cell(fvx::Param::ConvMode)->isVisible());
-	CHECK_FALSE(rig.cell(fvx::Param::ConvFeedback)->isVisible());
-	CHECK_FALSE(panel.irViewForTest().isVisible());
 }
 TEST_CASE("Featherverb's drawer greys Predelay, Feedback and Stretch while Conv is Off — they change nothing then") {
 	VerbRig rig;
@@ -682,7 +667,6 @@ TEST_CASE("Featherverb's drawer browses: the generated rooms, then the folder; s
 	press(ui::FeatherverbExpanded::nextArrowXForTest());
 	CHECK(rig.verb().irPath().empty());
 	CHECK(rig.verb().generatedRoom() == feathers::fx::conv::kGeneratedPlate);
-	CHECK(rig.panel->drawerOpen()); // an arrow is not a fold
 	CHECK(fs::exists(irRoot)); // the fixed folder (here the override), made for the files to go in
 
 	// A FILE: ▶ SKIPS THE BROKEN B TO C, ▶ AGAIN WRAPS INTO THE ROOMS, ◀ COMES BACK TO C — the folder remembered.

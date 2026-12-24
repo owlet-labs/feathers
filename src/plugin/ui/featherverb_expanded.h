@@ -27,7 +27,9 @@
 #include "plugin/ui/generic_expanded.h"
 #include "fx/conv/ir_browse.h"
 #include "plugin/ui/ir_view.h"
+#include "plugin/ui/featherverb_cloud_view.h"
 #include "plugin/ui/item_stepper.h"
+#include "plugin/ui/master_strip.h"
 #include "plugin/ui/preset_browser.h"
 
 #include <memory>
@@ -43,20 +45,17 @@ class OwnedControl;
 class SwitchChip;
 
 //--------------------------------------------------------------------------------------------------//
-// FEATHERVERB'S EXPANDED WINDOW: THE GRID, AND THE CONV DRAWER BELOW IT (backlog JD).                //
+// FEATHERVERB'S WINDOW (the story is `fx/featherverb/CONCEPT.md`): pick an engine, set its length, darken or brighten
+// it, set Mix. Top to bottom:                                                                        //
+//   - the ENGINE dropdown and what it is;                                                            //
+//   - the WET CLOUD (`FeatherverbCloud`), High pass and Low pass on it, the meter beside it;         //
+//   - SPACE (Size, Room, Predelay, Matrix, Character) and TONE (Decay, Damping);                     //
+//   - the CONVOLUTION strip, always there: mode, impulse browser, Lite, the impulse (`IrView`), and  //
+//     Blend, Predelay, Feedback, Stretch;                                                            //
+//   - the master strip (HP Wet, Sub Thru, Width, Mix), Oversample, Dub and Input beside it.          //
+// The cells are `GenericExpanded`'s own, seated here (`drawnBySubclass` names them all), so binding,  //
+// modulation and printing are the grid's. Stretch and Lite are not parameters (they rebuild the IR). //
 //--------------------------------------------------------------------------------------------------//
-//
-// The convolution controls live in a drawer that comes out of the bottom, and only in the expanded
-// window, not the card. So the drawer is this panel's, under its grid:
-//
-// - **A STRIP** that is always there — a chevron, CONVOLUTION, and the file (or "Generated room", or why
-//   the last file would not load). A press folds the drawer or opens it.
-// - **OPEN**: the impulse (`IrView`: the waveform, the markers, the MSEG envelope, drag-in), then one row of
-//   the conv controls — Conv Mode with Blend inside it, Conv Predelay, Conv Feedback, and Stretch.
-// - **THE CONV CONTROLS LEAVE THE GRID** (`drawnBySubclass`) and are SEATED here (`seatCell`): the grid's own
-//   cells, not second copies over the same fields. Stretch is not a parameter (it rebuilds the IR) and is a
-//   knob of this panel's over the device's shape, committed when the hand lets go.
-// - **HONEST WHILE CONV IS OFF**: Predelay, Feedback and Stretch change nothing then, so they are greyed.
 //
 // The device is reached through `DeviceHost::containerSurfaceOf`, asked afresh every time: a leaf with a
 // body is filed there (`device::BodyOps`), and the instance is replaced whole by a patch load.
@@ -69,13 +68,10 @@ public:
 	void draw(visage::Canvas& canvas) override;
 	void resized() override;
 	[[nodiscard]] visage::Point minimumSize() const override;
-	/// **THE WIDTH IS OPEN, THE HEIGHT IS NOT** (backlog EI): the impulse is drawn across the whole width, so a
-	/// wider window is a wider picture; the height is the grid's and the drawer's, fixed cells, plus `kPad`.
+	/// THE WIDTH IS OPEN, THE HEIGHT IS NOT: the cloud and the impulse are drawn across it.
 	[[nodiscard]] visage::Point maximumSize() const override;
 	bool updateContent() override;
 
-	[[nodiscard]] bool drawerOpen() const noexcept { return open_; }
-	void setDrawerOpen(bool open);
 
 	/// **THE IMPULSE BROWSER** (forward/back arrows):
 	/// step to the previous or next IR in the current file's folder (`conv::irFilesBeside`, wrapping, skipping any
@@ -87,8 +83,6 @@ public:
 	[[nodiscard]] std::vector<std::string> irListForTest() const;
 	/// A choice as the list prints it: "Generated · Plate", or the file's name.
 	static std::string labelOf(const fx::conv::IrChoice& choice);
-	/// The strip, for a case pressing its arrows.
-	[[nodiscard]] visage::Frame& stripForTest() const;
 	/// The browser (`ItemStepper`), for a case pressing its arrows; the arrows' x in ITS coordinates.
 	[[nodiscard]] ItemStepper& stepperForTest() const;
 	static float prevArrowXForTest();
@@ -124,16 +118,37 @@ public:
 	[[nodiscard]] IrView& irViewForTest() const { return *view_; }
 	[[nodiscard]] Knob& stretchKnobForTest() const { return *stretch_; }
 	[[nodiscard]] SwitchChip& liteChipForTest() const { return *lite_; }
-	[[nodiscard]] visage::Bounds drawerBoundsForTest() const { return drawerBounds(); }
 	/// The words the strip shows.
 	[[nodiscard]] std::string stripTextForTest() const { return stripText(); }
 	/// THE METER BESIDE INPUT (backlog LA, `featherverb_meter.h`): where it sits, and what it draws.
 	[[nodiscard]] visage::Bounds meterBoundsForTest() const { return meterBounds(); }
 	[[nodiscard]] featherverb_meter::Fractions meterForTest() const { return featherverb_meter::read(ownHost(), deviceId()); }
 
-	/// The drawer's parts, in logical pixels.
-	static constexpr float kStripHeight = 24.0f;
-	static constexpr float kViewHeight = 112.0f;
+	[[nodiscard]] FeatherverbCloud& cloudForTest() const { return *cloud_; }
+	[[nodiscard]] MasterStrip& masterForTest() const { return *master_; }
+	[[nodiscard]] visage::Frame* widgetForTest(fx::featherverb::Param p) const { return cellOf(static_cast<size_t>(p)); }
+	/// The group headings the window paints itself, for the layout check.
+	[[nodiscard]] std::vector<visage::Bounds> headingBoundsForTest() const;
+
+	static constexpr float kWidth = 720.0f;
+	static constexpr float kHeight = 644.0f;
+	static constexpr float kCloudY = 38.0f;
+	static constexpr float kCloudHeight = 306.0f;
+	static constexpr float kMeterWidth = 52.0f;
+	static constexpr float kHeadingY = 348.0f;
+	static constexpr float kKnobY = 366.0f;
+	static constexpr float kConvY = 448.0f;
+	static constexpr float kViewY = 476.0f;
+	static constexpr float kViewHeight = 82.0f;
+	static constexpr float kViewWidth = 424.0f;
+	/// The bottom row is taller than the strip's own height: its knobs are the window's.
+	static constexpr float kMasterHeight = 72.0f;
+	static constexpr float kMasterY = kHeight - kMasterHeight;
+	static constexpr float kKnobDiameter = 40.0f;
+	static constexpr float kConvKnobDiameter = 30.0f;
+	static constexpr float kStepperWidth = 182.0f;
+	static constexpr float kArrowW = 16.0f;
+	static constexpr float kNameW = 150.0f;
 
 protected:
 	[[nodiscard]] bool drawnBySubclass(size_t index) const override;
@@ -143,7 +158,6 @@ private:
 	/// Puts `fx::featherverb::tipFor` over the four controls whose text depends on a Choice, when a Choice moved (see the .cpp).
 	void applyTips();
 	int drawnTips_ = -1; // the key the tips were last put for; -1 until the first tick
-	class Strip;
 	class IrSource;
 	[[nodiscard]] fx::featherverb::Featherverb* verb() const;
 	/// **THE BODY MOVED** — an IR loaded, chosen or reshaped here, through the surface, which no host verb
@@ -153,15 +167,12 @@ private:
 	[[nodiscard]] std::vector<fx::conv::IrChoice> choices() const;
 	[[nodiscard]] fx::conv::IrChoice currentChoice() const;
 	bool apply(const fx::conv::IrChoice& choice);
-	[[nodiscard]] float drawerHeight() const;
-	[[nodiscard]] visage::Bounds drawerBounds() const;
 	[[nodiscard]] std::string stripText() const;
 	/// Grey what Conv Off leaves without effect; true if anything changed.
 	bool applyEnables();
 	[[nodiscard]] visage::Bounds meterBounds() const;
 	featherverb_meter::Fractions shownMeter_ {};
 
-	std::unique_ptr<Strip> strip_;
 	std::unique_ptr<IrSource> source_;
 	std::unique_ptr<ItemStepper> stepper_;
 	std::string shownIrKey_;
@@ -169,7 +180,6 @@ private:
 	std::unique_ptr<Knob> stretch_;
 	std::unique_ptr<OwnedControl> liteControl_;
 	std::unique_ptr<SwitchChip> lite_;
-	bool open_ = true;
 	std::string shownStrip_;
 	int shownMode_ = -1;
 	/// THE LAST FOLDER BROWSED (a file's), kept while a generated room runs — `choices`.
@@ -178,6 +188,12 @@ private:
 	/// The folder menu to open at the next `updateContent`, set by the list's action and by a step into a folder.
 	std::string pendingFolderMenu_;
 	void showFolderMenu(const std::string& folder);
+	std::unique_ptr<FeatherverbCloud> cloud_;
+	std::unique_ptr<MasterStrip> master_; // holds cells the base owns: emptied by the destructor
+	int shownEngine_ = -1;
+	/// Sub Thru, greyed by what HP Wet, Dub and Mix say. True if it moved.
+	bool applySubThru();
+	bool subThruLive_ = true;
 	std::unique_ptr<DevicePresetProvider> presetProvider_;
 	std::unique_ptr<PresetBrowser> presets_; // after its provider, so destroyed before it
 	/// LAST, so it is destroyed FIRST: an open dialog is cancelled and its callback never reaches a panel half gone.

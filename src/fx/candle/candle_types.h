@@ -75,11 +75,24 @@ enum class Param : int {
 	Noise,    ///< 0..1: how loud the record's noise is; 0 none
 	Play,     ///< Off/On: the record plays all the time, whatever comes in
 	NoiseKind,    ///< what the noise is (`NoiseKind`), a mode cell: each kind keeps its own value below
-	NoiseCrackle, ///< each kind's own value, 0..1: Crackle the record's age, Hiss its tone, Rumble its hum,
-	NoiseHiss,    ///< Sputter the wick's wetness, Record the record's age
+	NoiseCrackle, ///< each kind's own value, 0..1: Crackle and Digicrack the record's age, Hiss its tone, Rumble its
+	NoiseDigicrack, ///< hum, Sputter the wick's wetness, Record the record's age
+	NoiseHiss,
 	NoiseRumble,
 	NoiseSputter,
 	NoiseRecord,
+	NoiseFilterKind,  ///< the noise's filter (`NoiseFilterZone`), a mode cell: each kind keeps its own value below
+	NoiseFilterOpen,  ///< each filter kind's own value, unbounded: it sweeps that kind's corner and back (`sweepOf`)
+	NoiseFilterLow,
+	NoiseFilterBand,
+	NoiseFilterHigh,
+	NoiseFilterPhone,
+	GritKind,         ///< the noise's dirt (`GritZone`), a mode cell: each kind keeps its own value below
+	GritWarm,         ///< each grit kind's own value, unbounded: how much of it, and back (`sweepOf`)
+	GritFuzz,
+	GritCrush,
+	GritDecimate,
+	NoiseDensity, ///< 0..1: how often the record crackles and spits, a quarter as often to four times; a half is as made
 	Cut,      ///< 0..1: the lacquer cut — the wet's band narrowed and its level pressed together; 0 none
 	Wear,     ///< 0..1: each layer's highs fade faster than its lows (Freeze, Melt); 0 none
 	Wow,      ///< 0..1: the pitch drifting, a warped plate's wow and, higher, flutter; 0 none
@@ -101,9 +114,64 @@ inline constexpr uint32_t kMeltBit = 1u << static_cast<unsigned>(Wick::Melt);
 inline constexpr uint32_t kStopBit = 1u << static_cast<unsigned>(Wick::Stop);
 
 /// THE RECORD's NOISE: four kinds and Record, all four together.
-enum class NoiseKind : int { Crackle, Hiss, Rumble, Sputter, Record, kCount };
+enum class NoiseKind : int { Crackle, Digicrack, Hiss, Rumble, Sputter, Record, kCount };
 inline constexpr uint32_t kNoiseKinds = static_cast<uint32_t>(NoiseKind::kCount);
-inline constexpr const char* kNoiseKindNames[] = { "Crackle", "Hiss", "Rumble", "Sputter", "Record" };
+inline constexpr const char* kNoiseKindNames[] = { "Crackle", "Digicrack", "Hiss", "Rumble", "Sputter", "Record" };
+
+/// THE NOISE's LEVEL AT NOISE 1, over the layers' own (`kDustLevel`, `kHissLevel`, ...): about +10 dB.
+inline constexpr double kNoiseGain = 3.2;
+
+/// THE NOISE's FILTER: a kind with its own value per kind (Marble Run's Clack Material, a mode cell), so turning a
+/// value never rolls into the next kind. Open (none at 0, then a gentle top closing), Low (a lowpass coming down),
+/// Band (a bandpass going up), High (a highpass going up), Phone (a telephone's band, narrowing and driven).
+enum class NoiseFilterZone : int { Open, Low, Band, High, Phone, kCount };
+inline constexpr uint32_t kNoiseFilterZones = static_cast<uint32_t>(NoiseFilterZone::kCount);
+inline constexpr const char* kNoiseFilterNames[] = { "Open", "Low", "Band", "High", "Phone" };
+/// THE NOISE's GRIT, the same way: Warm (soft saturation), Fuzz (a hard clip), Crush (fewer bits), Decimate (a lower
+/// rate). Every kind's value 0 is none of it.
+enum class GritZone : int { Warm, Fuzz, Crush, Decimate, kCount };
+inline constexpr uint32_t kGritZones = static_cast<uint32_t>(GritZone::kCount);
+inline constexpr const char* kGritNames[] = { "Warm", "Fuzz", "Crush", "Decimate" };
+inline constexpr int16_t kNoiseFilterControl = static_cast<int16_t>(Param::NoiseFilterKind);
+inline constexpr int16_t kGritControl = static_cast<int16_t>(Param::GritKind);
+/// A KIND's VALUE IS UNBOUNDED, a drag window as Marble Run's are; it is heard as a sweep that goes there and back:
+/// 0 at 0, 1 at 1, 0 again at 2, and so on, so turning it never runs off an end.
+inline constexpr double kKindCoordMax = 8388608.0;
+[[nodiscard]] inline double sweepOf(float value) noexcept {
+	const double f = static_cast<double>(value) * 0.5 - std::floor(static_cast<double>(value) * 0.5);
+	return 1.0 - std::fabs(2.0 * f - 1.0);
+}
+/// THE FILTER's CORNERS for a kind and a sweep: lowpass, highpass, band (each 0: none), and the Phone's drive.
+struct NoiseFilter {
+	double lowpass = 0.0;  ///< Hz; 0 none
+	double highpass = 0.0; ///< Hz; 0 none
+	double bandHz = 0.0;   ///< Hz; 0 none
+	double drive = 1.0;
+};
+[[nodiscard]] inline NoiseFilter noiseFilterOf(NoiseFilterZone kind, double at) noexcept {
+	const auto sweep = [&](double a, double b) { return a * std::pow(b / a, at); };
+	NoiseFilter f;
+	switch (kind) {
+	case NoiseFilterZone::Open: f.lowpass = at > 0.0 ? sweep(16000.0, 8000.0) : 0.0; break;
+	case NoiseFilterZone::Low: f.lowpass = at > 0.0 ? sweep(20000.0, 600.0) : 0.0; break;
+	case NoiseFilterZone::Band: f.bandHz = sweep(200.0, 6000.0); break;
+	case NoiseFilterZone::High: f.highpass = at > 0.0 ? sweep(20.0, 4000.0) : 0.0; break;
+	default:
+		f.highpass = sweep(300.0, 800.0);
+		f.lowpass = sweep(3400.0, 1800.0);
+		f.drive = 1.0 + 6.0 * at;
+		break;
+	}
+	return f;
+}
+/// GRIT: Warm's drive, Fuzz's ceiling, Crush's bits, Decimate's hold, from the zone and its place.
+[[nodiscard]] inline double warmDriveOf(double at) noexcept { return 20.0 * at; }
+[[nodiscard]] inline double fuzzCeilingOf(double at) noexcept { return 0.3 * (1.0 - 0.9 * at); }
+[[nodiscard]] inline double crushBitsOf(double at) noexcept { return 16.0 - 13.0 * at; }
+[[nodiscard]] inline int decimateHoldOf(double at) noexcept { return std::max(1, static_cast<int>(std::lround(std::exp2(4.5 * at)))); }
+[[nodiscard]] inline double densityOf(float density) noexcept {
+	return std::exp2(4.0 * (std::clamp(static_cast<double>(density), 0.0, 1.0) - 0.5));
+}
 inline constexpr int16_t kNoiseKindControl = static_cast<int16_t>(Param::NoiseKind);
 [[nodiscard]] constexpr uint32_t noiseBit(NoiseKind k) noexcept {
 	return 1u << static_cast<unsigned>(k);
@@ -545,6 +613,11 @@ inline constexpr fx::ParamDesc kParamDescs[] = {
 	 .tooltip = "Crackle: the record's age — a little dust at the bottom, a worn plate of pops and scratches that come "
 	            "round every turn at the top", .gateControl = kNoiseKindControl, .gateMask = noiseBit(NoiseKind::Crackle),
 	 .shortName = "Crackle"},
+	{.key = "candle_noise_digicrack", .name = "Candle Digicrack",
+	 .min = 0.0, .max = 1.0, .def = 0.3, .stepped = false, .unit = fx::ParamUnit::Percent, .names = {},
+	 .modulatable = true, .offsetsMayLeaveRange = false,
+	 .tooltip = "Digicrack: a digital crackle of crisp synthetic ticks and ringing pops, the record's age",
+	 .gateControl = kNoiseKindControl, .gateMask = noiseBit(NoiseKind::Digicrack), .shortName = "Digicrack"},
 	{.key = "candle_noise_hiss", .name = "Candle Hiss",
 	 .min = 0.0, .max = 1.0, .def = 0.5, .stepped = false, .unit = fx::ParamUnit::Percent, .names = {},
 	 .modulatable = true, .offsetsMayLeaveRange = false,
@@ -565,6 +638,66 @@ inline constexpr fx::ParamDesc kParamDescs[] = {
 	 .modulatable = true, .offsetsMayLeaveRange = false,
 	 .tooltip = "Record: crackle, hiss, rumble and sputter together; the record's age",
 	 .gateControl = kNoiseKindControl, .gateMask = noiseBit(NoiseKind::Record), .shortName = "Record"},
+	{.key = "candle_noise_filter", .name = "Candle Noise Filter",
+	 .min = 0.0, .max = static_cast<double>(kNoiseFilterZones - 1), .def = 0.0, .stepped = true,
+	 .unit = fx::ParamUnit::Choice, .names = kNoiseFilterNames, .modulatable = true, .offsetsMayLeaveRange = false,
+	 .tooltip = "The noise's filter: Open, Low, Band, High or Phone, each keeping its own value",
+	 .shortName = "Filter", .modeCell = true},
+	{.key = "candle_noise_filter_open", .name = "Candle Filter Open",
+	 .min = -kKindCoordMax, .max = kKindCoordMax, .def = 0.0, .stepped = false, .unit = fx::ParamUnit::Number,
+	 .names = {}, .modulatable = true, .offsetsMayLeaveRange = false,
+	 .tooltip = "Open: no filter at 0; turning, a gentle top closes from 16 kHz to 8 kHz. It keeps turning, there and back",
+	 .zones = 0, .modSpan = 1.0, .gateControl = kNoiseFilterControl, .gateMask = (1u << static_cast<unsigned>(NoiseFilterZone::Open)), .shortName = "Open"},
+	{.key = "candle_noise_filter_low", .name = "Candle Filter Low",
+	 .min = -kKindCoordMax, .max = kKindCoordMax, .def = 0.0, .stepped = false, .unit = fx::ParamUnit::Number,
+	 .names = {}, .modulatable = true, .offsetsMayLeaveRange = false,
+	 .tooltip = "Low: a lowpass, from none at 0 down to 600 Hz. It keeps turning, there and back",
+	 .zones = 0, .modSpan = 1.0, .gateControl = kNoiseFilterControl, .gateMask = (1u << static_cast<unsigned>(NoiseFilterZone::Low)), .shortName = "Low"},
+	{.key = "candle_noise_filter_band", .name = "Candle Filter Band",
+	 .min = -kKindCoordMax, .max = kKindCoordMax, .def = 0.0, .stepped = false, .unit = fx::ParamUnit::Number,
+	 .names = {}, .modulatable = true, .offsetsMayLeaveRange = false,
+	 .tooltip = "Band: a bandpass, from 200 Hz up to 6 kHz. It keeps turning, there and back",
+	 .zones = 0, .modSpan = 1.0, .gateControl = kNoiseFilterControl, .gateMask = (1u << static_cast<unsigned>(NoiseFilterZone::Band)), .shortName = "Band"},
+	{.key = "candle_noise_filter_high", .name = "Candle Filter High",
+	 .min = -kKindCoordMax, .max = kKindCoordMax, .def = 0.0, .stepped = false, .unit = fx::ParamUnit::Number,
+	 .names = {}, .modulatable = true, .offsetsMayLeaveRange = false,
+	 .tooltip = "High: a highpass, from none at 0 up to 4 kHz. It keeps turning, there and back",
+	 .zones = 0, .modSpan = 1.0, .gateControl = kNoiseFilterControl, .gateMask = (1u << static_cast<unsigned>(NoiseFilterZone::High)), .shortName = "High"},
+	{.key = "candle_noise_filter_phone", .name = "Candle Filter Phone",
+	 .min = -kKindCoordMax, .max = kKindCoordMax, .def = 0.0, .stepped = false, .unit = fx::ParamUnit::Number,
+	 .names = {}, .modulatable = true, .offsetsMayLeaveRange = false,
+	 .tooltip = "Phone: a telephone's band, narrowing and driven harder. It keeps turning, there and back",
+	 .zones = 0, .modSpan = 1.0, .gateControl = kNoiseFilterControl, .gateMask = (1u << static_cast<unsigned>(NoiseFilterZone::Phone)), .shortName = "Phone"},
+	{.key = "candle_noise_grit", .name = "Candle Grit",
+	 .min = 0.0, .max = static_cast<double>(kGritZones - 1), .def = 0.0, .stepped = true,
+	 .unit = fx::ParamUnit::Choice, .names = kGritNames, .modulatable = true, .offsetsMayLeaveRange = false,
+	 .tooltip = "The noise's dirt: Warm, Fuzz, Crush or Decimate, each keeping its own value; every value's 0 is none",
+	 .shortName = "Grit", .modeCell = true},
+	{.key = "candle_grit_warm", .name = "Candle Grit Warm",
+	 .min = -kKindCoordMax, .max = kKindCoordMax, .def = 0.0, .stepped = false, .unit = fx::ParamUnit::Number,
+	 .names = {}, .modulatable = true, .offsetsMayLeaveRange = false,
+	 .tooltip = "Warm: soft saturation, the peaks rounded off; none at 0. It keeps turning, there and back",
+	 .zones = 0, .modSpan = 1.0, .gateControl = kGritControl, .gateMask = (1u << static_cast<unsigned>(GritZone::Warm)), .shortName = "Warm"},
+	{.key = "candle_grit_fuzz", .name = "Candle Grit Fuzz",
+	 .min = -kKindCoordMax, .max = kKindCoordMax, .def = 0.0, .stepped = false, .unit = fx::ParamUnit::Number,
+	 .names = {}, .modulatable = true, .offsetsMayLeaveRange = false,
+	 .tooltip = "Fuzz: a hard clip, its ceiling coming down; none at 0. It keeps turning, there and back",
+	 .zones = 0, .modSpan = 1.0, .gateControl = kGritControl, .gateMask = (1u << static_cast<unsigned>(GritZone::Fuzz)), .shortName = "Fuzz"},
+	{.key = "candle_grit_crush", .name = "Candle Grit Crush",
+	 .min = -kKindCoordMax, .max = kKindCoordMax, .def = 0.0, .stepped = false, .unit = fx::ParamUnit::Number,
+	 .names = {}, .modulatable = true, .offsetsMayLeaveRange = false,
+	 .tooltip = "Crush: fewer bits, from 16 down to 3; none at 0. It keeps turning, there and back",
+	 .zones = 0, .modSpan = 1.0, .gateControl = kGritControl, .gateMask = (1u << static_cast<unsigned>(GritZone::Crush)), .shortName = "Crush"},
+	{.key = "candle_grit_decimate", .name = "Candle Grit Decimate",
+	 .min = -kKindCoordMax, .max = kKindCoordMax, .def = 0.0, .stepped = false, .unit = fx::ParamUnit::Number,
+	 .names = {}, .modulatable = true, .offsetsMayLeaveRange = false,
+	 .tooltip = "Decimate: a lower rate, from the full rate down to about 2 kHz; none at 0. It keeps turning, there and back",
+	 .zones = 0, .modSpan = 1.0, .gateControl = kGritControl, .gateMask = (1u << static_cast<unsigned>(GritZone::Decimate)), .shortName = "Decimate"},
+	{.key = "candle_noise_density", .name = "Candle Noise Density",
+	 .min = 0.0, .max = 1.0, .def = 0.5, .stepped = false, .unit = fx::ParamUnit::Percent, .names = {},
+	 .modulatable = true, .offsetsMayLeaveRange = false,
+	 .tooltip = "How often the record crackles, pops and spits: a quarter as often at the bottom, four times at the top",
+	 .shortName = "Density"},
 	{.key = "candle_cut", .name = "Candle Cut",
 	 .min = 0.0, .max = 1.0, .def = 0.0, .stepped = false, .unit = fx::ParamUnit::Percent, .names = {},
 	 .modulatable = true, .offsetsMayLeaveRange = false,
@@ -633,7 +766,12 @@ struct Settings {
 	float noise = 0.0f;
 	bool play = false;
 	int noiseKind = 0;
-	std::array<float, kNoiseKinds> noiseValues { 0.3f, 0.5f, 0.3f, 0.4f, 0.4f }; ///< by `NoiseKind`
+	std::array<float, kNoiseKinds> noiseValues { 0.3f, 0.3f, 0.5f, 0.3f, 0.4f, 0.4f }; ///< by `NoiseKind`
+	int noiseFilterKind = 0;
+	std::array<float, kNoiseFilterZones> noiseFilterValues {}; ///< by `NoiseFilterZone`
+	int gritKind = 0;
+	std::array<float, kGritZones> gritValues {}; ///< by `GritZone`
+	float noiseDensity = 0.5f;
 	float cut = 0.0f;
 	float wear = 0.0f;
 	float wow = 0.0f;

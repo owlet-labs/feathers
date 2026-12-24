@@ -70,6 +70,14 @@ carries from device to device so it is learned once.
 A control shows its choices before one is applied, so no control that cycles through values on click.
 Reuse a widget before drawing a new one.
 
+**A setting with kinds is a kind and a value per kind, never one knob whose travel crosses kinds.** When a control picks
+among kinds (a filter's type, a material, a kind of dirt) and each kind has its own amount, declare the kind as a
+Choice with `modeCell` and give every kind its own value control gated on it (`ModeValueCell` seats them as one knob).
+Each value is unbounded, a drag window heard as a sweep that goes there and back, so turning it never runs off an
+end and never rolls into the next kind; switching kinds keeps each kind's own setting. Marble Run's Clack Material and
+Candle's noise Filter and Grit are the pattern. A zoned knob (`zones`), where one value's travel is cut into kinds, is
+only for a coordinate whose zones are meant to be walked through in one gesture.
+
 ## Honesty
 - A control is enabled only if it changes sound through a real parameter. Check the engine.
 - Greyed means something on the same face would wake it. A control only an engine switch could wake is not

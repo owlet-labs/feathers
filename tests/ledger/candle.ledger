@@ -20,12 +20,25 @@ param candle candle_halo unit=percent min=0 max=1 stepped=0
 param candle candle_flicker unit=percent min=0 max=1 stepped=0
 param candle candle_noise unit=percent min=0 max=1 stepped=0
 param candle candle_play unit=choice choice=Off|On
-param candle candle_noise_kind unit=choice choice=Crackle|Hiss|Rumble|Sputter|Record
+param candle candle_noise_kind unit=choice choice=Crackle|Digicrack|Hiss|Rumble|Sputter|Record
 param candle candle_noise_crackle unit=percent min=0 max=1 stepped=0
+param candle candle_noise_digicrack unit=percent min=0 max=1 stepped=0
 param candle candle_noise_hiss unit=percent min=0 max=1 stepped=0
 param candle candle_noise_rumble unit=percent min=0 max=1 stepped=0
 param candle candle_noise_sputter unit=percent min=0 max=1 stepped=0
 param candle candle_noise_record unit=percent min=0 max=1 stepped=0
+param candle candle_noise_filter unit=choice choice=Open|Low|Band|High|Phone
+param candle candle_noise_filter_open unit=number min=-8388608 max=8388608 stepped=0
+param candle candle_noise_filter_low unit=number min=-8388608 max=8388608 stepped=0
+param candle candle_noise_filter_band unit=number min=-8388608 max=8388608 stepped=0
+param candle candle_noise_filter_high unit=number min=-8388608 max=8388608 stepped=0
+param candle candle_noise_filter_phone unit=number min=-8388608 max=8388608 stepped=0
+param candle candle_noise_grit unit=choice choice=Warm|Fuzz|Crush|Decimate
+param candle candle_grit_warm unit=number min=-8388608 max=8388608 stepped=0
+param candle candle_grit_fuzz unit=number min=-8388608 max=8388608 stepped=0
+param candle candle_grit_crush unit=number min=-8388608 max=8388608 stepped=0
+param candle candle_grit_decimate unit=number min=-8388608 max=8388608 stepped=0
+param candle candle_noise_density unit=percent min=0 max=1 stepped=0
 param candle candle_cut unit=percent min=0 max=1 stepped=0
 param candle candle_wear unit=percent min=0 max=1 stepped=0
 param candle candle_wow unit=percent min=0 max=1 stepped=0

@@ -30,6 +30,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <vector>
 
 // CANDLE — every claim is a value: the drip law moving each layer's wax by the octaves the closed form gives, a frozen
@@ -767,4 +768,89 @@ TEST_CASE("Back: the release whips the tape backwards at backSpeed(t, R), then d
 		REQUIRE(l[i] == in[i]);
 	}
 	CHECK(e.stopPhaseForTest(0) == Engine::StopPhase::Live);
+}
+
+TEST_CASE("the noise's tone: each Filter and Grit kind its own unbounded value, swept there and back; every value's 0 is none to the bit") {
+	// THE SWEEP: 0 at 0, 1 at 1, 0 at 2, the same each way, never off an end.
+	CHECK(candle::sweepOf(0.0f) == 0.0);
+	CHECK(candle::sweepOf(1.0f) == 1.0);
+	CHECK(candle::sweepOf(2.0f) == 0.0);
+	CHECK(candle::sweepOf(-1.0f) == 1.0);
+	CHECK(candle::sweepOf(0.25f) == doctest::Approx(0.25).scale(0.0).epsilon(1.0e-9));
+	CHECK(candle::sweepOf(1.75f) == doctest::Approx(0.25).scale(0.0).epsilon(1.0e-9));
+	CHECK(candle::sweepOf(1001.0f) == 1.0);
+	// THE FILTER's ENDS: Open, Low and High are none at 0; Low comes down to 600 Hz, High up to 4 kHz.
+	const auto none = [](const candle::NoiseFilter& f) { return f.lowpass == 0.0 && f.highpass == 0.0 && f.bandHz == 0.0; };
+	CHECK(none(candle::noiseFilterOf(candle::NoiseFilterZone::Open, 0.0)));
+	CHECK(none(candle::noiseFilterOf(candle::NoiseFilterZone::Low, 0.0)));
+	CHECK(none(candle::noiseFilterOf(candle::NoiseFilterZone::High, 0.0)));
+	CHECK(candle::noiseFilterOf(candle::NoiseFilterZone::Low, 1.0).lowpass == doctest::Approx(600.0));
+	CHECK(candle::noiseFilterOf(candle::NoiseFilterZone::High, 1.0).highpass == doctest::Approx(4000.0));
+	CHECK(candle::noiseFilterOf(candle::NoiseFilterZone::Phone, 1.0).drive == doctest::Approx(7.0));
+	// AT 0 NONE, TO THE BIT: the record with every Grit kind and every 0-is-none Filter kind at 0 is the record bare.
+	const size_t frames = static_cast<size_t>(1.0 * kSampleRate);
+	const std::vector<float> quiet(frames, 0.0f);
+	candle::Settings s = allWet(candle::Wick::Melt);
+	s.noise = 1.0f;
+	s.noiseKind = static_cast<int>(candle::NoiseKind::Record);
+	s.noiseValues.fill(0.8f);
+	s.play = true;
+	Engine a;
+	a.prepare(kSampleRate);
+	const Run bare = render(a, s, quiet);
+	REQUIRE(rms(bare.left, 0, frames) > 1.0e-3);
+	for (int g = 0; g < static_cast<int>(candle::kGritZones); ++g) {
+		for (const int f : { 0, 1, 3 }) {
+			candle::Settings t = s;
+			t.gritKind = g;
+			t.noiseFilterKind = f;
+			Engine b;
+			b.prepare(kSampleRate);
+			const Run r = render(b, t, quiet);
+			CAPTURE(g);
+			CAPTURE(f);
+			CHECK(r.left == bare.left);
+		}
+	}
+	// AND NOT NONE ONCE TURNED: each kind's value at 1 moves the sound.
+	for (int g = 0; g < static_cast<int>(candle::kGritZones); ++g) {
+		candle::Settings t = s;
+		t.gritKind = g;
+		t.gritValues[static_cast<size_t>(g)] = 1.0f;
+		Engine b;
+		b.prepare(kSampleRate);
+		const Run r = render(b, t, quiet);
+		CAPTURE(g);
+		CHECK(r.left != bare.left);
+	}
+}
+
+TEST_CASE("Digicrack is the synthetic ticks and Crackle the dust and pops; Density scales how often, a quarter to four times") {
+	const size_t frames = static_cast<size_t>(20.0 * kSampleRate);
+	const std::vector<float> quiet(frames, 0.0f);
+	const auto run = [&](candle::NoiseKind kind, float density) {
+		candle::Settings s = allWet(candle::Wick::Melt);
+		s.noise = 1.0f;
+		s.noiseKind = static_cast<int>(kind);
+		s.noiseValues.fill(0.3f); // no scratches
+		s.noiseDensity = density;
+		s.play = true;
+		auto e = std::make_unique<Engine>();
+		e->prepare(kSampleRate);
+		(void) render(*e, s, quiet);
+		return e;
+	};
+	const auto digi = run(candle::NoiseKind::Digicrack, 0.5f);
+	const auto crackle = run(candle::NoiseKind::Crackle, 0.5f);
+	CHECK(digi->clicksForTest() > 0);
+	CHECK(digi->popsForTest() == 0);
+	CHECK(crackle->clicksForTest() == 0);
+	CHECK(crackle->popsForTest() > 0);
+	// DENSITY 1 IS densityOf(1) = 4 times the pops of 0.5, over 20 s (the dust's bunching is one walk for both: the same seed).
+	CHECK(candle::densityOf(0.5f) == 1.0);
+	CHECK(candle::densityOf(1.0f) == doctest::Approx(4.0));
+	CHECK(candle::densityOf(0.0f) == doctest::Approx(0.25));
+	const auto dense = run(candle::NoiseKind::Crackle, 1.0f);
+	CHECK(static_cast<double>(dense->popsForTest()) / static_cast<double>(crackle->popsForTest())
+	      == doctest::Approx(4.0).scale(0.0).epsilon(0.25));
 }

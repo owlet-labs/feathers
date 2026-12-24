@@ -290,6 +290,9 @@ void Candle::reset() noexcept {
 	noiseL_ = 0.0;
 	clicks_ = scratchHits_ = spits_ = pops_ = 0;
 	dustBand_ = popLow_ = playLow_ = {};
+	nfLow_ = nfHigh_ = nfBand_ = {};
+	decimateLeft_ = 0;
+	heldL_ = heldR_ = 0.0;
 	playHigh_ = {};
 	popLeft_ = 0;
 	popEnv_ = 0.0;
@@ -783,6 +786,20 @@ void Candle::latch() noexcept {
 		};
 		cutHpCoef_ = coef(cutHighpassOf(target_.cut));
 		cutLpCoef_ = coef(cutLowpassOf(target_.cut));
+	}
+	// THE NOISE's FILTER, its corners on the grid.
+	{
+		const auto kind = static_cast<NoiseFilterZone>(std::clamp(target_.noiseFilterKind, 0, static_cast<int>(kNoiseFilterZones) - 1));
+		noiseFilter_ = noiseFilterOf(kind, sweepOf(target_.noiseFilterValues[static_cast<size_t>(kind)]));
+		noiseFilterOn_ = noiseFilter_.lowpass > 0.0 || noiseFilter_.highpass > 0.0 || noiseFilter_.bandHz > 0.0;
+		const auto coef = [&](double hz) {
+			const double g = std::tan(kPi * std::min(std::max(hz, 1.0), 0.45 * sampleRate_) / sampleRate_);
+			const double a1 = 1.0 / (1.0 + g * (g + 1.4142135623730951));
+			return std::array<float, 3> { static_cast<float>(a1), static_cast<float>(g * a1), static_cast<float>(g * g * a1) };
+		};
+		nfLowCoef_ = coef(noiseFilter_.lowpass);
+		nfHighCoef_ = coef(noiseFilter_.highpass);
+		nfBandCoef_ = coef(noiseFilter_.bandHz);
 	}
 	// THE PLAYBACK's TOP, duller as the record ages (Crackle's value, or Record's).
 	{
@@ -1643,10 +1660,11 @@ void Candle::noiseSample(double speed, double& outL, double& outR) noexcept {
 	const double amount = std::clamp(static_cast<double>(target_.noise), 0.0, 1.0) * presence_;
 	const auto kind = static_cast<NoiseKind>(std::clamp(target_.noiseKind, 0, static_cast<int>(kNoiseKinds) - 1));
 	const double v = std::clamp(static_cast<double>(target_.noiseValues[static_cast<size_t>(kind)]), 0.0, 1.0);
-	double wc = 0.0, wh = 0.0, wr = 0.0, ws = 0.0;
+	double wc = 0.0, wd = 0.0, wh = 0.0, wr = 0.0, ws = 0.0;
 	double age = v, tone = v, hum = v, wet = v;
 	switch (kind) {
 	case NoiseKind::Crackle: wc = 1.0; break;
+	case NoiseKind::Digicrack: wd = 1.0; break;
 	case NoiseKind::Hiss: wh = 1.0; break;
 	case NoiseKind::Rumble: wr = 1.0; break;
 	case NoiseKind::Sputter: ws = 1.0; break;
@@ -1662,8 +1680,36 @@ void Candle::noiseSample(double speed, double& outL, double& outR) noexcept {
 	}
 	if (amount > 0.0 && speed > 0.0) {
 		const double flare = std::max(0.0, flame_);
-		const double density = 1.0 + kFlickerDensity * flare;
+		const double density = (1.0 + kFlickerDensity * flare) * densityOf(target_.noiseDensity);
 		const double before = turn_ - speed / (kTurnSeconds * sampleRate_);
+		if (wd > 0.0) {
+			// DIGICRACK: Poisson clicks of a heavy-tailed size, each a decaying sinusoid of its own — a crisp tick high up,
+			// a big one a ringing pop low down — and the scratches, the same way.
+			const double rate = (6.0 * std::pow(140.0 / 6.0, age)) * (0.4 + 1.2 * cluster_) * density * speed;
+			if (noiseUnit() < rate / sampleRate_) {
+				const double size = std::min(0.5, 0.004 * std::pow(std::max(noiseUnit(), 1.0e-12), -1.0 / crackleShapeOf(age)));
+				if (size >= 0.06) {
+					startClick(size * amount * wd, 120.0 + 480.0 * noiseUnit(), 0.003 + 0.006 * noiseUnit(),
+					           2.0 * noiseUnit() - 1.0, kTwoPi * noiseUnit());
+				}
+				else {
+					startClick(size * amount * wd, 2000.0 * std::exp2(2.2 * noiseUnit()), 0.0001 + 0.0005 * noiseUnit(),
+					           2.0 * noiseUnit() - 1.0, kTwoPi * noiseUnit());
+				}
+			}
+			const int scratches = scratchesOf(age);
+			for (int j = 0; j < scratches; ++j) {
+				const double at = scratchAt_[static_cast<size_t>(j)];
+				const double b0 = before - std::floor(before);
+				const double a0 = turn_ - std::floor(turn_);
+				const bool crossed = b0 <= a0 ? (at > b0 && at <= a0) : (at > b0 || at <= a0);
+				if (crossed) {
+					startClick(scratchSize_[static_cast<size_t>(j)] * (0.85 + 0.3 * noiseUnit()) * amount * wd,
+					           1500.0 + 1500.0 * noiseUnit(), 0.001, 0.6 * (2.0 * at - 1.0), kTwoPi * noiseUnit());
+					++scratchHits_;
+				}
+			}
+		}
 		if (wc > 0.0) {
 			// THE DUST BED: a dense frying of near-impulses, bunched where the dust clusters, mostly in both sides at once.
 			double dl = 0.0;
@@ -1751,13 +1797,14 @@ void Candle::noiseSample(double speed, double& outL, double& outR) noexcept {
 		if (ws > 0.0) {
 			// THE WICK SPITTING: bursts, more of them as the flame flares, each a run of crisp spits; a wet wick bubbles.
 			if (burstLeft_ <= 0) {
-				if (noiseUnit() < kSputterBursts * (1.0 + wet) * (1.0 + 2.0 * flare) * speed / sampleRate_) {
+				if (noiseUnit() < kSputterBursts * (1.0 + wet) * (1.0 + 2.0 * flare) * densityOf(target_.noiseDensity) * speed
+				                      / sampleRate_) {
 					burstLeft_ = static_cast<int64_t>(kSputterBurstSeconds * (0.5 + wet) * (0.5 + noiseUnit()) * sampleRate_);
 				}
 			}
 			else {
 				--burstLeft_;
-				if (noiseUnit() < kSputterSpits * speed / sampleRate_) {
+				if (noiseUnit() < kSputterSpits * densityOf(target_.noiseDensity) * speed / sampleRate_) {
 					++spits_;
 					const double size = 0.01 * std::pow(8.0, noiseUnit());
 					if (noiseUnit() < 0.3 * wet) {
@@ -1786,6 +1833,67 @@ void Candle::noiseSample(double speed, double& outL, double& outR) noexcept {
 			c = Click {};
 		}
 	}
+	// THE GRIT, then the FILTER, then the noise's level (`kNoiseGain`).
+	const auto gritKind = static_cast<GritZone>(std::clamp(target_.gritKind, 0, static_cast<int>(kGritZones) - 1));
+	const double gritAt = sweepOf(target_.gritValues[static_cast<size_t>(gritKind)]);
+	if (gritAt > 0.0) {
+		const struct {
+			int zone;
+			double at;
+		} g { static_cast<int>(gritKind), gritAt };
+		const auto dirt = [&](double x) {
+			switch (static_cast<GritZone>(g.zone)) {
+			case GritZone::Warm: {
+				const double d = warmDriveOf(g.at);
+				return d > 0.0 ? std::tanh(d * x) / d : x;
+			}
+			case GritZone::Fuzz: {
+				const double c = fuzzCeilingOf(g.at) / kNoiseGain;
+				return std::clamp(x, -c, c);
+			}
+			case GritZone::Crush: {
+				const double q = std::exp2(crushBitsOf(g.at) - 1.0) * kNoiseGain;
+				return std::round(x * q) / q;
+			}
+			default: return x;
+			}
+		};
+		if (static_cast<GritZone>(g.zone) == GritZone::Decimate) {
+			if (--decimateLeft_ <= 0) {
+				decimateLeft_ = decimateHoldOf(g.at);
+				heldL_ = outL;
+				heldR_ = outR;
+			}
+			outL = heldL_;
+			outR = heldR_;
+		}
+		else {
+			outL = dirt(outL);
+			outR = dirt(outR);
+		}
+	}
+	if (noiseFilterOn_) {
+		const auto run = [&](size_t c, double x) {
+			float y = static_cast<float>(x);
+			if (noiseFilter_.drive > 1.0) {
+				y = static_cast<float>(std::tanh(noiseFilter_.drive * y) / noiseFilter_.drive);
+			}
+			if (noiseFilter_.highpass > 0.0) {
+				y = svfRun(nfHigh_[c].ic1, nfHigh_[c].ic2, nfHighCoef_, y)[2];
+			}
+			if (noiseFilter_.bandHz > 0.0) {
+				y = svfRun(nfBand_[c].ic1, nfBand_[c].ic2, nfBandCoef_, y)[1] * 1.41421356f;
+			}
+			if (noiseFilter_.lowpass > 0.0) {
+				y = svfRun(nfLow_[c].ic1, nfLow_[c].ic2, nfLowCoef_, y)[0];
+			}
+			return static_cast<double>(y);
+		};
+		outL = run(0, outL);
+		outR = run(1, outR);
+	}
+	outL *= kNoiseGain;
+	outR *= kNoiseGain;
 	noiseL_ = outL;
 }
 

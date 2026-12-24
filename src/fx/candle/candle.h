@@ -289,6 +289,13 @@ private:
 	double popFall_ = 1.0;
 	double popL_ = 1.0, popR_ = 1.0;
 	uint64_t pops_ = 0;
+	// THE NOISE's FILTER AND GRIT.
+	NoiseFilter noiseFilter_ {};
+	bool noiseFilterOn_ = false;
+	std::array<Svf, 2> nfLow_ {}, nfHigh_ {}, nfBand_ {};
+	std::array<float, 3> nfLowCoef_ {}, nfHighCoef_ {}, nfBandCoef_ {};
+	int decimateLeft_ = 0;
+	double heldL_ = 0.0, heldR_ = 0.0;
 	std::array<double, 2> pinkA_ {}, pinkB_ {}, pinkC_ {}, hissLow_ {}, hissLow2_ {}, hissLift_ {};
 	double hissScale_ = 1.0;
 	double rumbleA_ = 0.0, rumbleB_ = 0.0;

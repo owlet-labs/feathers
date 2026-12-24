@@ -21,6 +21,7 @@
 
 #include "fixtures.h"
 #include "layout_check.h"
+#include "menu_placement_check.h"
 
 #include "fx/fmrack/fm_rack_types.h"
 #include "fx/fmsource/fm_source_types.h"
@@ -4293,6 +4294,24 @@ TEST_CASE("fm card: the file's name and Load float below the flags' caps, not ov
 	CHECK(chip->y() - m.strip->y() >= feathers::ui::SampleStrip::kInset);
 }
 
+TEST_CASE("fm card: Loop is the house dropdown: its menu offers Off, Forward and Ping-pong, and a pick writes the index") {
+	SamplePictureRig r;
+	feathers::ui::ValueBox* box = r.card->sampleLoopForTest();
+	REQUIRE(box != nullptr);
+	CHECK(box->isVisible());
+	r.f.head.setSource(0, fs::Param::SampleLoop, 0.0);
+	(void)r.card->updateContent();
+	REQUIRE(box->showChoiceMenu());
+	visage::PopupMenuFrame* popup = menu_check::newestPopup(*box);
+	REQUIRE(popup != nullptr);
+	for (const char* label : { "Off", "Forward", "Ping-pong" }) {
+		CAPTURE(label);
+		CHECK(menu_check::findRow(*popup, feathers::ui::markedChoiceLabel(label, std::string(label) == "Off")) != nullptr); // the current one carries the mark
+	}
+	REQUIRE(menu_check::pickRow(*popup, feathers::ui::markedChoiceLabel("Ping-pong", false)));
+	CHECK(r.f.head.lane(0)->fieldAt(r.f.head.source(0), static_cast<size_t>(fs::Param::SampleLoop)) == 2.0);
+}
+
 TEST_CASE("fm card: Loop is an index (0 Off, 1 Forward, 2 Ping-pong): the strip shows the loop's markers for 1 and 2 and not for 0, and is told at each change") {
 	SamplePictureRig r;
 	const std::string a = SamplePictureRig::fileIn("fm_redraw_loop", "loop.wav", 3.0);
@@ -4464,7 +4483,7 @@ TEST_CASE("fm card: a Sample oscillator's loop handles follow its Loop: Loop Sta
 		CHECK(plot->markerShown(4));
 		CHECK(plot->markerShown(5));
 		// THE LOOP'S OWN CONTROL IS ON THE FACE: all three choices, the one in force picked.
-		CHECK(static_cast<int>(std::lround(card->sampleLoopForTest()->control()->value())) == mode);
+		CHECK(static_cast<int>(std::lround(card->sampleLoopForTest()->control().value())) == mode);
 	}
 	// NO BOX STANDS FOR A PLOT CONTROL: the card's frame for each is the plot.
 	for (const P p : { P::SampleStart, P::SampleEnd, P::SampleLoopStart, P::SampleLoopEnd, P::SampleCrossfade, P::SampleFadeIn, P::SampleFadeOut, P::SampleOffset }) {
@@ -4781,7 +4800,7 @@ TEST_CASE("fm card: a Sample oscillator's box captions are drawn whole: Loop's l
 		card->setDpiScale(scale);
 		card->resized();
 		(void)card->updateContent();
-		CHECK(card->sampleLoopForTest()->labelsFit()); // Loop at Ping-pong: the longest of its three labels fits its cell
+		CHECK(whole(card->sampleLoopForTest())); // Loop at Ping-pong: the dropdown shows its value whole
 		for (const P p : { P::SampleSpeed, P::SampleKeyFollow }) {
 			CAPTURE(std::string(fs::kParamDescs[static_cast<size_t>(p)].key));
 			CHECK(whole(card->sampleValueBoxForTest(p)));
@@ -4798,7 +4817,7 @@ TEST_CASE("fm card: a Sample oscillator's box captions are drawn whole: Loop's l
 		CAPTURE(std::string(fs::kParamDescs[static_cast<size_t>(p)].key));
 		CHECK(whole(card->sampleValueBoxForTest(p)));
 	}
-	CHECK(card->sampleLoopForTest()->labelsFit());
+	CHECK(whole(card->sampleLoopForTest()));
 }
 
 #include "fx/sampler/sample_holder.h"

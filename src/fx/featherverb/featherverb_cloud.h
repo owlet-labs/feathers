@@ -1,0 +1,144 @@
+/*
+ * Copyright © 2026 Owlet Records
+ *
+ * This file is part of Feathers.
+ *
+ * Feathers is free software: you can redistribute it and/or modify it under the
+ * terms of the GNU General Public License as published by the Free Software Foundation,
+ * either version 3 of the License, or (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY;
+ * without even the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+ * See the GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License along with this program.
+ * If not, see <https://www.gnu.org/licenses/>.
+ */
+
+#pragma once
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstddef>
+#include <numbers>
+
+// THE WET'S PICTURE, AS NUMBERS: a filterbank over the wet, one band-pass pair (left, right) a band, and three sums a
+// band (L², R², L·R). From them, per band: the LEVEL, the left/right BALANCE and the SIDE share of the width. No FFT, no
+// allocation; the bands are kept side by side so the loop over them vectorises.
+
+namespace feathers::fx::featherverb {
+
+inline constexpr size_t kCloudBands = 20;
+inline constexpr double kCloudLowHz = 40.0;
+inline constexpr double kCloudHighHz = 16000.0;
+/// The band-pass Q: about the spacing of the bands (400^(1/19), a little under half an octave).
+inline constexpr double kCloudQ = 3.0;
+/// How fast a band's picture follows the wet: up, and down.
+inline constexpr double kCloudAttackSeconds = 0.02;
+inline constexpr double kCloudReleaseSeconds = 0.2;
+
+[[nodiscard]] inline double cloudBandHz(size_t band) noexcept {
+	return kCloudLowHz * std::pow(kCloudHighHz / kCloudLowHz, static_cast<double>(band) / static_cast<double>(kCloudBands - 1));
+}
+
+struct CloudBand {
+	float level = 0.0f;   ///< linear amplitude, the two channels' mean power rooted
+	float balance = 0.0f; ///< -1 all left .. +1 all right
+	float width = 0.0f;   ///< side / (mid + side): 0 mono, 0.5 unrelated channels, 1 inverted
+};
+
+class WetCloud {
+public:
+	void prepare(double sampleRate) noexcept {
+		rate_ = sampleRate > 0.0 ? sampleRate : 48000.0;
+		for (size_t b = 0; b < kCloudBands; ++b) {
+			const double g = std::tan(std::numbers::pi * std::min(cloudBandHz(b), 0.45 * rate_) / rate_);
+			const double k = 1.0 / kCloudQ;
+			const double a1 = 1.0 / (1.0 + g * (g + k));
+			a1_[b] = static_cast<float>(a1);
+			a2_[b] = static_cast<float>(g * a1);
+			a3_[b] = static_cast<float>(g * g * a1);
+			k_[b] = static_cast<float>(k);
+		}
+		reset();
+	}
+
+	void reset() noexcept {
+		ic1_[0] = ic1_[1] = ic2_[0] = ic2_[1] = {};
+		ll_ = rr_ = lr_ = {};
+	}
+
+	/// ONE BLOCK OF THE WET. The sums are smoothed a block at a time.
+	void process(const float* left, const float* right, int frames) noexcept {
+		if (frames <= 0) {
+			return;
+		}
+		Bands sll {};
+		Bands srr {};
+		Bands slr {};
+		for (int n = 0; n < frames; ++n) {
+			const float xl = left[n];
+			const float xr = right[n];
+			for (size_t b = 0; b < kCloudBands; ++b) {
+				const float l = run(0, b, xl);
+				const float r = run(1, b, xr);
+				sll[b] += l * l;
+				srr[b] += r * r;
+				slr[b] += l * r;
+			}
+		}
+		const double seconds = static_cast<double>(frames) / rate_;
+		const float up = static_cast<float>(1.0 - std::exp(-seconds / kCloudAttackSeconds));
+		const float down = static_cast<float>(1.0 - std::exp(-seconds / kCloudReleaseSeconds));
+		const float inv = 1.0f / static_cast<float>(frames);
+		for (size_t b = 0; b < kCloudBands; ++b) {
+			const float c = (sll[b] + srr[b]) * inv > ll_[b] + rr_[b] ? up : down;
+			ll_[b] += c * (sll[b] * inv - ll_[b]);
+			rr_[b] += c * (srr[b] * inv - rr_[b]);
+			lr_[b] += c * (slr[b] * inv - lr_[b]);
+			// A tail that has run out is put at zero rather than left to fall through the denormals.
+			if (ll_[b] + rr_[b] < 1.0e-14f) {
+				ll_[b] = rr_[b] = lr_[b] = 0.0f;
+			}
+			for (int ch = 0; ch < 2; ++ch) {
+				if (std::fabs(ic1_[ch][b]) < 1.0e-12f && std::fabs(ic2_[ch][b]) < 1.0e-12f) {
+					ic1_[ch][b] = ic2_[ch][b] = 0.0f;
+				}
+			}
+		}
+	}
+
+	[[nodiscard]] CloudBand band(size_t b) const noexcept {
+		const float sum = ll_[b] + rr_[b];
+		if (!(sum > 0.0f)) {
+			return {};
+		}
+		return { std::sqrt(0.5f * sum), std::clamp((rr_[b] - ll_[b]) / sum, -1.0f, 1.0f),
+			     std::clamp(0.5f - lr_[b] / sum, 0.0f, 1.0f) };
+	}
+
+private:
+	using Bands = std::array<float, kCloudBands>;
+	[[nodiscard]] float run(int ch, size_t b, float x) noexcept {
+		const float v3 = x - ic2_[ch][b];
+		const float v1 = a1_[b] * ic1_[ch][b] + a2_[b] * v3;
+		const float v2 = ic2_[ch][b] + a2_[b] * ic1_[ch][b] + a3_[b] * v3;
+		ic1_[ch][b] = 2.0f * v1 - ic1_[ch][b];
+		ic2_[ch][b] = 2.0f * v2 - ic2_[ch][b];
+		return k_[b] * v1; // unity at the centre
+	}
+
+	double rate_ = 48000.0;
+	Bands a1_ {};
+	Bands a2_ {};
+	Bands a3_ {};
+	Bands k_ {};
+	Bands ic1_[2] {};
+	Bands ic2_[2] {};
+	Bands ll_ {};
+	Bands rr_ {};
+	Bands lr_ {};
+};
+
+} // namespace feathers::fx::featherverb

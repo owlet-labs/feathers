@@ -105,6 +105,9 @@ Row rowOf(const State& state) {
 	set(Param::ConvPredelay, s.convPredelay);
 	set(Param::ConvFeedback, s.convFeedback);
 	set(Param::InputGain, s.inputGainDb);
+	set(Param::HpWet, s.hpWet);
+	set(Param::SubThru, s.subThru ? 1.0f : 0.0f);
+	set(Param::Dub, s.dub ? 1.0f : 0.0f);
 	return row;
 }
 
@@ -138,6 +141,9 @@ State stateOf(const Row& row, size_t fieldsPresent) {
 	s.convPredelay = read(Param::ConvPredelay);
 	s.convFeedback = read(Param::ConvFeedback);
 	s.inputGainDb = read(Param::InputGain);
+	s.hpWet = read(Param::HpWet);
+	s.subThru = read(Param::SubThru) >= 0.5f;
+	s.dub = read(Param::Dub) >= 0.5f;
 	return out;
 }
 
@@ -200,6 +206,7 @@ void Featherverb::prepare(double sampleRate) {
 	wetPeak_.prepare(sampleRate_);
 	limiterGr_.prepare(sampleRate_);
 	aurora_.prepare(sampleRate_);
+	cloud_.prepare(sampleRate_);
 	mixCoeff_ = static_cast<float>(1.0 - std::exp(-1.0 / (kMixSmoothingSeconds * sampleRate_)));
 	convCoeff_ = static_cast<float>(1.0 - std::exp(-1.0 / (kConvGainSeconds * sampleRate_)));
 	// THE CONVOLUTION, sized for the longest IR a file may bring, and its IR made at this rate: the file's,
@@ -267,13 +274,22 @@ void Featherverb::reset() noexcept {
 	inPeak_.reset();
 	wetPeak_.reset();
 	limiterGr_.reset();
+	// HP WET AND THE PICTURE, holding no past.
+	hp_.reset();
+	cloud_.reset();
 }
 
 void Featherverb::publish() noexcept {
 	if (sink_.publish != nullptr) {
 		// `Reading`'s declared order — the enum is the contract with the card.
-		const float values[static_cast<size_t>(Reading::kCount)] = { inPeak_.reading(), wetPeak_.reading(),
-			                                                         limiterGr_.reading() };
+		float values[static_cast<size_t>(Reading::kCount)] = { inPeak_.reading(), wetPeak_.reading(), limiterGr_.reading() };
+		for (size_t b = 0; b < kCloudBands; ++b) {
+			const CloudBand band = cloud_.band(b);
+			float* at = values + static_cast<size_t>(Reading::Cloud) + 3 * b;
+			at[0] = band.level;
+			at[1] = band.balance;
+			at[2] = band.width;
+		}
 		sink_.publish(sink_.context, values, static_cast<size_t>(Reading::kCount));
 	}
 }
@@ -696,6 +712,7 @@ void Featherverb::processStereo(float* left, float* right, int frames) noexcept 
 			wetPeak_.push(0.0f);
 			limiterGr_.push(0.0f);
 		}
+		cloud_.reset();
 		publish();
 		return;
 	}
@@ -716,6 +733,30 @@ void Featherverb::processStereo(float* left, float* right, int frames) noexcept 
 		                            static_cast<float>(kInputGainMinDb), static_cast<float>(kInputGainMaxDb));
 		inputGain_.set(std::pow(10.0f, db / 20.0f));
 	}
+	// HP WET AND DUB, latched for the call. Off at the bottom of HP Wet; a filter going off holds no past.
+	{
+		const double log2Hz = std::clamp(static_cast<double>(std::isfinite(target_.hpWet) ? target_.hpWet : 0.0f),
+		                                 fx::kWetHighpassLog2Min, fx::kWetHighpassLog2Max);
+		const bool on = log2Hz > fx::kWetHighpassLog2Min + 1.0e-6;
+		if (!on && hp_.on()) {
+			hp_.reset();
+		}
+		if (on && (!hp_.on() || static_cast<float>(log2Hz) != hpLog2_)) {
+			hp_.set(fx::highpassAt(true, std::exp2(log2Hz), sampleRate_, 0.45));
+			hpLog2_ = static_cast<float>(log2Hz);
+		}
+		else if (!on) {
+			hp_.set({});
+		}
+	}
+	// THE PICTURE COSTS A FILTERBANK, so it is made only while something is looking (`ReadingsSink::wanted`).
+	const bool analysing = sink_.publish != nullptr && (sink_.wanted == nullptr || sink_.wanted(sink_.context, frames));
+	if (!analysing && analysing_) {
+		cloud_.reset();
+	}
+	analysing_ = analysing;
+	const bool dub = target_.dub;
+	float sendGain[kChunk]; // Dub's share of what goes in: Mix, gliding; 1 without Dub
 	float inGain[kChunk];
 	float limiterGain[kChunk];
 
@@ -727,15 +768,37 @@ void Featherverb::processStereo(float* left, float* right, int frames) noexcept 
 	const auto mixOut = [&](float* l, float* r, const float* wetL, const float* wetR, int n) {
 		for (int k = 0; k < n; ++k) {
 			glideTo(mixNow_, mixTarget, mixCoeff_);
-			const float dryL = l[k];
-			const float dryR = r[k];
+			float dryL = l[k];
+			float dryR = r[k];
 			// NO CEILING HERE. There was a 0 dBFS clamp (asked for as a safety), and it was the clipping
 			// heard: "its not high frequency artifacts, its plain old clipping". A float chain carries a
 			// pluck past 1.0 legitimately, the wet follows it, and the clamp squared it off, where the reference,
 			// with its headroom, never does. The core keeps the reference's own ceiling (16x its full scale).
 			// RIGHT BEFORE LEFT, so the mono road (both pointers the same) keeps the left channel.
-			r[k] = dryR * (1.0f - mixNow_) + wetR[k] * mixNow_;
-			l[k] = dryL * (1.0f - mixNow_) + wetL[k] * mixNow_;
+			if (dub) {
+				// DUB: the dry whole beside the wet at unity; Mix was spent on the way in (`sendGain`). Nothing was
+				// taken off the dry, so there is nothing for Sub Thru to give back.
+				r[k] = dryR + wetR[k];
+				l[k] = dryL + wetL[k];
+				continue;
+			}
+			float subL = 0.0f;
+			float subR = 0.0f;
+			if (hp_.on()) {
+				// THE CROSSOVER (`fx/wet_highpass.h`): while any wet is in the mix the dry's whole takes the raw dry's
+				// place, so nothing cancels round the corner; Sub Thru adds the dry's low to the wet. At Mix 0 the raw
+				// dry, to the bit. The low joins after the wet limiter, undelayed, in step with the dry it came from.
+				const fx::WetHighpass::Split spL = hp_.split(0, dryL);
+				const fx::WetHighpass::Split spR = hp_.split(1, dryR);
+				if (mixNow_ > 0.0f) {
+					dryL = spL.whole;
+					dryR = spR.whole;
+				}
+				subL = target_.subThru ? spL.low : 0.0f;
+				subR = target_.subThru ? spR.low : 0.0f;
+			}
+			r[k] = dryR * (1.0f - mixNow_) + (wetR[k] + subR) * mixNow_;
+			l[k] = dryL * (1.0f - mixNow_) + (wetL[k] + subL) * mixNow_;
 		}
 	};
 
@@ -796,8 +859,12 @@ void Featherverb::processStereo(float* left, float* right, int frames) noexcept 
 		{
 			dyn::LinearRamp ahead = inputGain_;
 			const int span = std::min(frames - done, kChunk);
+			float mixAhead = mixNow_;
 			for (int k = 0; k < span; ++k) {
 				inGain[k] = ahead.next();
+				// The same glide `mixOut` takes over these frames, so the send and the mix agree to the bit.
+				glideTo(mixAhead, mixTarget, mixCoeff_);
+				sendGain[k] = dub ? mixAhead : 1.0f;
 			}
 		}
 		bool haveReverb = false;
@@ -815,7 +882,7 @@ void Featherverb::processStereo(float* left, float* right, int frames) noexcept 
 			const int span = std::min(frames - done, kChunk);
 			int first = span;
 			for (int k = 0; k < span; ++k) {
-				if (send(l[k], r[k], inGain[k]) != 0 || exciteAt(k) != 0) { // the room, injected, opens it too
+				if (send(l[k], r[k], inGain[k] * sendGain[k]) != 0 || exciteAt(k) != 0) { // the room, injected, opens it too
 					first = k;
 					break;
 				}
@@ -857,7 +924,7 @@ void Featherverb::processStereo(float* left, float* right, int frames) noexcept 
 			n = std::min({ frames - done, bufferFrames - gridPos_, kChunk });
 			for (int k = 0; k < n; ++k) {
 				glideTo(sendNow_, want.send, convCoeff_);
-				in[k] = send(l[k], r[k], sendNow_ * inGain[k]);
+				in[k] = send(l[k], r[k], sendNow_ * inGain[k] * sendGain[k]);
 				inj[k] = exciteAt(k);
 				quietFrames_ = in[k] != 0 || inj[k] != 0 ? 0 : quietFrames_ + 1;
 				outL[k] = 0;
@@ -942,7 +1009,7 @@ void Featherverb::processStereo(float* left, float* right, int frames) noexcept 
 		bool anyIn = false;
 		for (int k = 0; k < n; ++k) {
 			convGains_.glide(want, convCoeff_);
-			const float mid = 0.5f * (l[k] + r[k]) * inGain[k];
+			const float mid = 0.5f * (l[k] + r[k]) * inGain[k] * sendGain[k];
 			const float revMid = 0.5f * (revL[k] + revR[k]);
 			convIn[k] = convGains_.input * mid + convGains_.series * revMid;
 			revGain[k] = convGains_.reverb;
@@ -1048,6 +1115,13 @@ void Featherverb::processStereo(float* left, float* right, int frames) noexcept 
 			wetL[k] = revGain[k] * revL[k] + convHeard[k] * convL[k];
 			wetR[k] = revGain[k] * revR[k] + convHeard[k] * convR[k];
 		}
+		// HP WET: after the reverb and the convolution, before the ceiling.
+		if (hp_.on()) {
+			for (int k = 0; k < n; ++k) {
+				wetL[k] = hp_.wet(0, wetL[k]);
+				wetR[k] = hp_.wet(1, wetR[k]);
+			}
+		}
 		// THE WET'S SAFETY CEILING (`kWetCeiling`, `dsp/lookahead_limiter.h`): a stereo-linked LOOKAHEAD limiter, the wet
 		// delayed by `kWetLookaheadSeconds` and the gain ramped across it, so no sample passes the ceiling and none
 		// is squared off on the way (backlog LD). Below the ceiling it is a pure delay. The delay runs whether or not
@@ -1058,9 +1132,13 @@ void Featherverb::processStereo(float* left, float* right, int frames) noexcept 
 		// Before the mix writes over `l` and `r`. The ramp moves on here by the frames this chunk took.
 		for (int k = 0; k < n; ++k) {
 			inputGain_.next();
-			inPeak_.push(std::fabs(0.5f * (l[k] + r[k])) * inGain[k]);
+			inPeak_.push(std::fabs(0.5f * (l[k] + r[k])) * inGain[k] * sendGain[k]);
 			wetPeak_.push(std::max(std::fabs(wetL[k]), std::fabs(wetR[k])));
 			limiterGr_.push(limiterGain[k] < 1.0f ? -20.0f * std::log10(std::max(limiterGain[k], 1.0e-6f)) : 0.0f);
+		}
+
+		if (analysing) {
+			cloud_.process(wetL, wetR, n);
 		}
 
 		// ---- THE MIX --------------------------------------------------------------------------- //
@@ -1094,7 +1172,7 @@ void Featherverb::processStereo(float* left, float* right, int frames) noexcept 
 bool Featherverb::holdsTail() const noexcept {
 	// OFF, nothing goes in or comes out; at Mix 0 held at 0, the wet is not heard (Owl at Mix 0 would otherwise keep a
 	// host awake for ever on a tail nobody hears).
-	if (!target_.enabled || buffer_.empty() || (target_.mix == 0.0f && mixNow_ == 0.0f)) {
+	if (!target_.enabled || buffer_.empty() || (!target_.dub && target_.mix == 0.0f && mixNow_ == 0.0f)) {
 		return false;
 	}
 	// THE REVERB: the reference's gate is the device's own "still holding" — it opens on the first sample sent and
@@ -1188,6 +1266,48 @@ ConvGains convGainsOf(const Settings& s) noexcept {
 	case kConvExciter: return {1.0f, 1.0f, 0.0f, b, 0.0f, 1.0f - b};
 	default: return {1.0f, 0.0f, 0.0f, 0.0f, 1.0f, 1.0f};
 	}
+}
+
+} // namespace feathers::fx::featherverb
+
+namespace feathers::fx::featherverb {
+
+std::array<CloudBand, kCloudBands> clickResponse(Settings settings) {
+	constexpr double kRate = 48000.0;
+	constexpr int kBlock = 512;
+	constexpr int kBlocks = 48; // half a second: every band has spoken by then
+	std::array<CloudBand, kCloudBands> peak {};
+	const auto keep = [](void* context, const float* values, size_t count) {
+		auto& out = *static_cast<std::array<CloudBand, kCloudBands>*>(context);
+		if (count < static_cast<size_t>(Reading::kCount)) {
+			return;
+		}
+		for (size_t b = 0; b < kCloudBands; ++b) {
+			const float* at = values + static_cast<size_t>(Reading::Cloud) + 3 * b;
+			if (at[0] > out[b].level) {
+				out[b] = { at[0], at[1], at[2] };
+			}
+		}
+	};
+	settings.enabled = true;
+	settings.mix = 1.0f;
+	settings.dub = false;
+	settings.oversample = false;
+	const auto verb = std::make_unique<Featherverb>(); // large: not on the stack
+	verb->setTarget(settings);
+	verb->prepare(kRate);
+	verb->setReadingsSink({ &peak, keep });
+	std::array<float, kBlock> left {};
+	std::array<float, kBlock> right {};
+	for (int block = 0; block < kBlocks; ++block) {
+		left.fill(0.0f);
+		right.fill(0.0f);
+		if (block == 0) {
+			left[0] = right[0] = 1.0f;
+		}
+		verb->processStereo(left.data(), right.data(), kBlock);
+	}
+	return peak;
 }
 
 } // namespace feathers::fx::featherverb

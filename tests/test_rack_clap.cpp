@@ -21,6 +21,7 @@
 
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include "doctest.h"
+#include "sigpipe_trace.h"
 #include "menu_placement_check.h"
 #include "plugin/ui/os_clipboard.h"
 #include "rack/fragment.h"

@@ -36,6 +36,7 @@
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include "test_heap.h"
 #include "doctest.h"
+#include "sigpipe_trace.h"
 
 #include "clap/clap.h"
 

@@ -13224,6 +13224,15 @@ TEST_CASE("an Oscillator of kind Sample, One-shot, in the Synth's lane sounds it
 			// THE OSCILLATOR ADDS THE FILE'S LEVEL THE KEY LONG: by value against the Sampler's DC, not a rendered difference.
 			const double mean = blockMean(run, 6, 26);
 			CHECK(mean == doctest::Approx(level).epsilon(0.25));
+			// NO BURST AT THE NOTE'S START: the voice's attack opens the sound (alone 0.0999 at its loudest in the note's first block); behind the utility the bus instance, the rest the fan fades out over that
+			// block, once began a read at the key's rise and sounded it at full level for the block's first 46 samples (0.311 with the sample read's ringing).
+			{
+				double peak = 0.0;
+				for (size_t i = 0; i < kSamplerBlock; ++i) {
+					peak = std::max(peak, static_cast<double>(std::fabs(run[i])));
+				}
+				CHECK(peak < 0.15);
+			}
 			// AND FROM THE NOTE'S START: the first sounding block is the Sampler's, give or take one.
 			const int onset = onsetBlock(run, 0.5 * level);
 			CHECK(onset >= 0);

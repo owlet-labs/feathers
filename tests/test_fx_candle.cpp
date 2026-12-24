@@ -681,6 +681,93 @@ TEST_CASE("the noise follows the wet: a share min(1, peak / kNoiseFollowFull) of
 	CHECK(c.presenceForTest() > 0.3);
 }
 
+TEST_CASE("the mixer: each generator at its fader's square — the wax, the blobs, the smoke — and the noise still follows the wax unfaded") {
+	CHECK(candle::levelOf(1.0f) == 1.0);
+	CHECK(candle::levelOf(0.5f) == 0.25);
+	CHECK(candle::levelOf(0.0f) == 0.0);
+	const size_t frames = static_cast<size_t>(2.0 * kSampleRate);
+	const std::vector<float> in = sine(frames, 440.0, 0.3f, static_cast<size_t>(1.0 * kSampleRate));
+	const auto run = [&](candle::Settings s) {
+		Engine e;
+		e.prepare(kSampleRate);
+		const Run r = render(e, s, in);
+		return std::pair<Run, double> { r, e.presenceForTest() };
+	};
+	const auto ratio = [&](const Run& a, const Run& b) { return rms(a.left, 0, frames) / rms(b.left, 0, frames); };
+	candle::Settings melt = allWet(candle::Wick::Melt);
+	// THE WAX ALONE (no blobs, no smoke): its fader scales the whole wet by its square.
+	{
+		const Run whole = run(melt).first;
+		candle::Settings half = melt;
+		half.waxLevel = 0.5f;
+		CHECK(ratio(run(half).first, whole) == doctest::Approx(0.25).scale(0.0).epsilon(1e-4));
+		candle::Settings none = melt;
+		none.waxLevel = 0.0f;
+		const Run silent = run(none).first;
+		for (const float v : silent.left) {
+			REQUIRE(v == 0.0f);
+		}
+	}
+	// THE SMOKE: with the wax down, what is left is the smoke, at its fader's square.
+	{
+		candle::Settings s = melt;
+		s.smoke = 0.8f;
+		s.waxLevel = 0.0f;
+		const Run smoke = run(s).first;
+		CHECK(rms(smoke.left, 0, frames) > 1.0e-4);
+		candle::Settings half = s;
+		half.smokeLevel = 0.5f;
+		CHECK(ratio(run(half).first, smoke) == doctest::Approx(0.25).scale(0.0).epsilon(1e-4));
+		half.smokeLevel = 0.0f;
+		for (const float v : run(half).first.left) {
+			REQUIRE(v == 0.0f);
+		}
+	}
+	// THE BLOBS: with the wax down, only the blobs — their fall, droplets and splats — and their fader takes them out.
+	{
+		candle::Settings s = melt;
+		s.blobs = 1.0f;
+		s.splat = 1.0f;
+		s.waxLevel = 0.0f;
+		const Run blobs = run(s).first;
+		CHECK(rms(blobs.left, 0, frames) > 1.0e-4);
+		candle::Settings none = s;
+		none.blobLevel = 0.0f;
+		for (const float v : run(none).first.left) {
+			REQUIRE(v == 0.0f);
+		}
+	}
+	// STOP: the wax fader is what goes onto the tape of the sound; live, the input at its square, to the bit.
+	{
+		candle::Settings s = allWet(candle::Wick::Stop);
+		s.waxLevel = 0.5f;
+		const Run r = run(s).first;
+		for (size_t i = 0; i < frames; ++i) {
+			REQUIRE(r.left[i] == 0.25f * in[i]);
+		}
+	}
+	// THE NOISE FOLLOWS THE WAX AS IT WOULD BE UNFADED: half a second into the wax's tail its share is the same at any
+	// fader above none.
+	{
+		candle::Settings s = melt;
+		s.noise = 1.0f;
+		s.noiseKind = static_cast<int>(candle::NoiseKind::Hiss);
+		const size_t tail = static_cast<size_t>(1.15 * kSampleRate);
+		const auto presenceAt = [&](float level) {
+			candle::Settings t = s;
+			t.waxLevel = level;
+			Engine e;
+			e.prepare(kSampleRate);
+			(void) render(e, t, std::vector<float>(in.begin(), in.begin() + static_cast<std::ptrdiff_t>(tail)));
+			return e.presenceForTest();
+		};
+		const double up = presenceAt(1.0f);
+		REQUIRE(up > 0.2);
+		CHECK(presenceAt(0.5f) == doctest::Approx(up).scale(0.0).epsilon(1e-3));
+		CHECK(presenceAt(0.2f) == doctest::Approx(up).scale(0.0).epsilon(1e-3));
+	}
+}
+
 TEST_CASE("Crackle: pops at crackleRateOf(age) a second on average, and a scratch every turn, exactly") {
 	candle::Settings s = allWet(candle::Wick::Melt);
 	s.noise = 1.0f;

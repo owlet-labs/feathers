@@ -225,6 +225,8 @@ void Candle::prepare(double sampleRate) {
 	}
 	quietLimit_ = static_cast<uint64_t>(std::lround(kQuietSeconds * sampleRate_));
 	mix_.prepare(sampleRate_);
+	tapeLevel_.prepare(sampleRate_);
+	impactLevel_.prepare(sampleRate_);
 	reset();
 }
 
@@ -316,6 +318,9 @@ void Candle::reset() noexcept {
 	quietSamples_ = quietLimit_;
 	hp_.reset();
 	mix_.reset();
+	tapeLevel_.reset();
+	impactLevel_.reset();
+	fadeGain_ = 1.0;
 }
 
 double Candle::nextUnit() noexcept {
@@ -832,6 +837,8 @@ void Candle::latch() noexcept {
 	}
 	flickerTick();
 	mix_.set(std::clamp(target_.mix, 0.0f, 1.0f));
+	tapeLevel_.set(static_cast<float>(levelOf(target_.waxLevel)));
+	impactLevel_.set(static_cast<float>(levelOf(target_.blobLevel)));
 	const bool hpOn = static_cast<double>(target_.hpWet) > fx::kWetHighpassLog2Min + 1.0e-6;
 	hp_.set(fx::highpassAt(hpOn, std::exp2(static_cast<double>(target_.hpWet)), sampleRate_, kHpNyquistFraction));
 	subThru_ = target_.subThru && hpOn;
@@ -981,8 +988,16 @@ void Candle::synthesise() noexcept {
 	std::fill(accN_.begin(), accN_.end(), 0.0);
 	std::fill(tmpP_.begin(), tmpP_.end(), 0.0);
 	const auto bins = static_cast<size_t>(bins_);
+	// THE MIXER: each generator's layers at its fader's level (`levelOf`, as a power its square); what it took is
+	// counted, so the noise can follow the wax as it would be with every fader up.
+	const double waxGain = levelOf(target_.waxLevel);
+	const double blobGain = levelOf(target_.blobLevel);
+	const double smokeGain = levelOf(target_.smokeLevel);
+	double before = 0.0;
+	double after = 0.0;
 	const auto add = [&](int index, const std::vector<float>& e, const std::vector<float>& f, const std::vector<float>& u,
-	                     double width, bool noise, double riding) {
+	                     double width, bool noise, double riding, double gain) {
+		const double g2 = gain * gain;
 		for (int k = 1; k < bins_ - 1; ++k) {
 			const size_t i = at(index, k);
 			const double m = e[i];
@@ -990,7 +1005,12 @@ void Candle::synthesise() noexcept {
 				continue;
 			}
 			const auto kk = static_cast<size_t>(k);
-			const double p = m * m;
+			before += m * m;
+			const double p = m * m * g2;
+			after += p;
+			if (p == 0.0) {
+				continue;
+			}
 			// A DROPLET RIDES THE TURNING POOL: its place is where the turn has carried it, the same for its every bin.
 			const double side = width * (riding > -2.0 ? riding : static_cast<double>(u[i]));
 			if (noise) {
@@ -1019,11 +1039,13 @@ void Candle::synthesise() noexcept {
 		}
 		const double width = l.kind == Kind::Droplet || l.kind == Kind::Impact ? std::max(halo, 0.5 * splatWidth) : halo;
 		const double riding = l.kind == Kind::Droplet ? std::sin(kTwoPi * (turn_ + l.place)) : -3.0;
-		add(i, e_, f_, u_, width, l.kind == Kind::Impact, riding);
+		const bool blob = l.kind == Kind::Blob || l.kind == Kind::Droplet || l.kind == Kind::Impact;
+		add(i, e_, f_, u_, width, l.kind == Kind::Impact, riding, blob ? blobGain : waxGain);
 		if (l.smoke) {
-			add(i, se_, sf_, su_, width, false, -3.0);
+			add(i, se_, sf_, su_, width, false, -3.0, smokeGain);
 		}
 	}
+	fadeGain_ = before > 0.0 ? std::sqrt(after / before) : 1.0;
 	// THE RESYNTHESIS, PHASE-LOCKED: each peak of the wax's spectrum advances its phase at the frequency its wax has
 	// (the power's mean, Smear jittering it), and every bin of the peak's lobe takes the peak's phase turned by pi a bin
 	// — a Hann-windowed partial's own relation — so a held or falling partial resynthesises whole, at any frequency,
@@ -1468,8 +1490,9 @@ void Candle::stopSample(float xl, float xr, bool mono, double& outL, double& out
 			(c == 0 ? outL : outR) += (1.0 - bandMix_) * (static_cast<double>(x[c]) - sum);
 		}
 	}
+	const double impactGain = impactLevel_.next();
 	if (impact_ > 0.0) {
-		const double n = impact_ * (2.0 * nextUnit() - 1.0);
+		const double n = impactGain * impact_ * (2.0 * nextUnit() - 1.0);
 		outL += impactSide_ > 0.0 ? n * (1.0 - impactSide_) : n;
 		outR += impactSide_ < 0.0 ? n * (1.0 + impactSide_) : n;
 		impact_ *= impactStep_;
@@ -1612,7 +1635,11 @@ void Candle::processFrames(float* left, float* right, int frames, bool mono) noe
 		// sound going onto the tape. While the tape is not live it plays back what it took, so the follower holds.
 		const bool taping = stop && bands_[0].phase != StopPhase::Live;
 		if (!taping) {
-			const double peak = std::max(std::fabs(stop ? static_cast<double>(xl) : wetL), std::fabs(stop ? static_cast<double>(xr) : wetR));
+			// THE WAX AS IT WOULD BE WITH EVERY FADER UP (this hop's mixer undone), and the sound coming in: with the wax's
+			// faders all down the noise follows the sound alone.
+			const double undo = fadeGain_ > 1.0e-3 ? 1.0 / fadeGain_ : 0.0;
+			const double waxPeak = stop ? 0.0 : undo * std::max(std::fabs(wetL), std::fabs(wetR));
+			const double peak = std::max({ waxPeak, std::fabs(static_cast<double>(xl)), std::fabs(static_cast<double>(xr)) });
 			follow_ = peak >= follow_ ? peak : follow_ + (peak - follow_) * presenceDown_;
 		}
 		const double share = target_.play ? 1.0 : std::min(1.0, follow_ / kNoiseFollowFull);
@@ -1633,7 +1660,9 @@ void Candle::processFrames(float* left, float* right, int frames, bool mono) noe
 		if (stop) {
 			double sl = 0.0;
 			double sr = 0.0;
-			stopSample(static_cast<float>(xl + nl), static_cast<float>(xr + nr), mono, sl, sr);
+			// THE MIXER's WAX IN STOP is what goes onto the tape of the sound; the noise goes on beside it at its own level.
+			const double tapeGain = tapeLevel_.next();
+			stopSample(static_cast<float>(xl * tapeGain + nl), static_cast<float>(xr * tapeGain + nr), mono, sl, sr);
 			wetL += sl;
 			wetR += sr;
 		}

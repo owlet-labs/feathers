@@ -116,6 +116,8 @@ private:
 	float toneX_ = 0.0f;
 	float dubX_ = 0.0f;
 	float stripY_ = 0.0f;
+	float mixerX_ = 0.0f;
+	float mixerY_ = 0.0f;
 
 	mutable std::vector<std::unique_ptr<DeviceControl>> controls_;
 	std::unique_ptr<CandleView> view_;
@@ -138,6 +140,9 @@ private:
 	std::unique_ptr<Knob> smoke_;
 	std::unique_ptr<Knob> flicker_;
 	std::unique_ptr<Knob> noise_;
+	std::unique_ptr<Knob> waxLevel_;
+	std::unique_ptr<Knob> blobLevel_;
+	std::unique_ptr<Knob> smokeLevel_;
 	std::unique_ptr<SwitchChip> play_;
 	std::unique_ptr<ModeValueCell> noiseKind_;   ///< the kind, and each kind's own value as a follower box
 	std::unique_ptr<PillStack> shape_;           ///< the noise's shape: Density, Size and Ambient, three pills in one cell

@@ -378,6 +378,9 @@ private:
 	fx::WetHighpass hp_ {};
 	bool subThru_ = false;
 	dyn::LinearRamp mix_;
+	dyn::LinearRamp tapeLevel_; ///< the mixer's wax on Stop's tape
+	dyn::LinearRamp impactLevel_; ///< the mixer's blobs on Stop's splats
+	double fadeGain_ = 1.0; ///< this hop's wax after the mixer over before it, as an amplitude (1: no fader down)
 };
 
 } // namespace feathers::fx::candle

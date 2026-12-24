@@ -60,6 +60,9 @@ CandleExpanded::CandleExpanded(backplane::DeviceHost& host, WidgetRegistry& regi
 	pool_ = candleBox(control(cdl::Param::Pool), "Pool");
 	smoke_ = knob(cdl::Param::Smoke, "Smoke");
 	flicker_ = knob(cdl::Param::Flicker, "Flicker");
+	waxLevel_ = knob(cdl::Param::WaxLevel, "Wax");
+	blobLevel_ = knob(cdl::Param::BlobLevel, "Blobs");
+	smokeLevel_ = knob(cdl::Param::SmokeLevel, "Smoke");
 	noise_ = knob(cdl::Param::Noise, "Noise");
 	play_ = std::make_unique<SwitchChip>(control(cdl::Param::Play), "Play");
 	// THE KINDS, each a kind with a value per kind (Marble Run's Clack Material cell; the UI guide's rule): what the noise
@@ -86,7 +89,7 @@ CandleExpanded::CandleExpanded(backplane::DeviceHost& host, WidgetRegistry& regi
 	         heat_.get(), wax_.get(), drip_.get(), smear_.get(), blobs_.get(), blobSize_.get(), splat_.get(), pool_.get(),
 	         smoke_.get(), flicker_.get(), noise_.get(), play_.get(), noiseKind_.get(), shape_.get(), noiseFilter_.get(),
 	         grit_.get(), cut_.get(), wear_.get(), wow_.get(),
-	         seed_.get(), mix_.get() }) {
+	         seed_.get(), mix_.get(), waxLevel_.get(), blobLevel_.get(), smokeLevel_.get() }) {
 		addChild(f);
 	}
 	hp_->addTo(*this);
@@ -156,7 +159,7 @@ void CandleExpanded::modulationBound(ModState* mod, EditHistory* history) {
 }
 
 visage::Point CandleExpanded::minimumSize() const {
-	const float h = kPad + kPictureHeight + kRowGap + 3.0f * (kLabelHeight + kCellHeight + kRowGap) + kCellHeight + kPad;
+	const float h = kPad + kPictureHeight + kRowGap + 3.0f * (kLabelHeight + kCellHeight + kRowGap) + kLabelHeight + kCellHeight + kPad;
 	return { kPad * 2.0f + kContentWidth, h };
 }
 
@@ -178,7 +181,7 @@ void CandleExpanded::layOut() {
 	float y = kPad;
 
 	// THE HERO, as wide as the window and as tall as the rows below leave it.
-	const float below = kRowGap + 3.0f * (kLabelHeight + kCellHeight + kRowGap) + kCellHeight + kPad;
+	const float below = kRowGap + 3.0f * (kLabelHeight + kCellHeight + kRowGap) + kLabelHeight + kCellHeight + kPad;
 	const float pictureHeight = std::max(kPictureHeight, height() - y - below);
 	view_->setBounds(left, y, width, pictureHeight);
 	y += pictureHeight + kRowGap;
@@ -229,18 +232,16 @@ void CandleExpanded::layOut() {
 	smoke_->setVisible(isLive(cdl::Param::Smoke));
 	y += kCellHeight + kRowGap;
 
-	// FLAME & RECORD: the flicker, the record's noise, whether it plays all the time, what it is, and its shape (how often
-	// it crackles, how big each crackle is, how wide).
+	// FLAME & RECORD: the flicker, whether the record plays all the time, what it is, and its shape (how often it
+	// crackles, how big each crackle is, its bed). Its level is the mixer's.
 	// NOISE TONE: its filter and its grit. DUBPLATE: the cut, the wear, the wow.
 	recordY_ = y;
 	y += kLabelHeight;
 	flicker_->setBounds(left, y, kCell, kCellHeight);
-	noise_->setBounds(left + kCell, y, kCell, kCellHeight);
-	play_->setBounds(left + 2.0f * kCell + 4.0f, y + (kCellHeight - SwitchChip::kHeight) * 0.5f, kCell - 8.0f,
-	                 SwitchChip::kHeight);
-	noiseKind_->setBounds(left + 3.0f * kCell, y, kCell, kCellHeight);
-	shape_->setBounds(left + 4.0f * kCell, y, kCell, kCellHeight);
-	toneX_ = left + 5.0f * kCell + kGroupGap;
+	play_->setBounds(left + kCell + 4.0f, y + (kCellHeight - SwitchChip::kHeight) * 0.5f, kCell - 8.0f, SwitchChip::kHeight);
+	noiseKind_->setBounds(left + 2.0f * kCell, y, kCell, kCellHeight);
+	shape_->setBounds(left + 3.0f * kCell, y, kCell, kCellHeight);
+	toneX_ = left + 4.0f * kCell + kGroupGap;
 	noiseFilter_->setBounds(toneX_, y, kCell, kCellHeight);
 	grit_->setBounds(toneX_ + kCell, y, kCell, kCellHeight);
 	dubX_ = toneX_ + 2.0f * kCell + kGroupGap;
@@ -250,8 +251,17 @@ void CandleExpanded::layOut() {
 	wow_->setBounds(dubX_ + 2.0f * kCell, y, kCell, kCellHeight);
 	y += kCellHeight + kRowGap;
 
-	// THE MASTER STRIP: Seed on the left; Mix — the one reached for most — last; HP Wet and Sub Thru beside it.
+	// THE MASTER STRIP: Seed on the left, then the MIXER — each generator's level: the wax, the blobs, the smoke, the
+	// noise — and Mix, the one reached for most, last, HP Wet and Sub Thru beside it.
 	stripY_ = y - 0.5f * kRowGap;
+	mixerY_ = y;
+	y += kLabelHeight;
+	mixerX_ = left + kCell + kGroupGap;
+	waxLevel_->setBounds(mixerX_, y, kCell, kCellHeight);
+	blobLevel_->setBounds(mixerX_ + kCell, y, kCell, kCellHeight);
+	smokeLevel_->setBounds(mixerX_ + 2.0f * kCell, y, kCell, kCellHeight);
+	smokeLevel_->setVisible(isLive(cdl::Param::SmokeLevel));
+	noise_->setBounds(mixerX_ + 3.0f * kCell, y, kCell, kCellHeight);
 	seed_->setBounds(left, y + (kCellHeight - ValueBox::kHeight) * 0.5f, kCell - 6.0f, ValueBox::kHeight);
 	mix_->setBounds(left + width - kCell, y, kCell, kCellHeight);
 	const float hpX = left + width - 3.0f * kCell - kChipWidth - kRowGap;
@@ -306,6 +316,7 @@ void CandleExpanded::draw(visage::Canvas& canvas) {
 	canvas.text("FLAME & RECORD", label, visage::Font::kLeft, kPad, recordY_, 5.0f * kCell, kLabelHeight);
 	canvas.text("NOISE TONE", label, visage::Font::kLeft, toneX_, recordY_, 2.0f * kCell, kLabelHeight);
 	canvas.text("DUBPLATE", label, visage::Font::kLeft, dubX_, recordY_, 3.0f * kCell, kLabelHeight);
+	canvas.text("MIXER", label, visage::Font::kLeft, mixerX_, mixerY_, 4.0f * kCell, kLabelHeight);
 	canvas.setColor(withAlpha(kLine, plot::kCoarseAlpha));
 	canvas.segment(kPad, stripY_, width() - kPad, stripY_, plot::kLineWidth, true);
 }
@@ -331,6 +342,9 @@ visage::Frame* CandleExpanded::widgetForTest(cdl::Param p) const {
 	case cdl::Param::Smoke: return smoke_.get();
 	case cdl::Param::Flicker: return flicker_.get();
 	case cdl::Param::Noise: return noise_.get();
+	case cdl::Param::WaxLevel: return waxLevel_.get();
+	case cdl::Param::BlobLevel: return blobLevel_.get();
+	case cdl::Param::SmokeLevel: return smokeLevel_.get();
 	case cdl::Param::Play: return play_.get();
 	case cdl::Param::NoiseKind:
 	case cdl::Param::NoiseCrackle:

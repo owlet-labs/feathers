@@ -63,6 +63,10 @@ middle.
   turn (as wide as Halo lets them). The crackle's scratches sit on the same turn.
 - **The head**: Halo (how far around the head the drips scatter: at 0 they all fall in the middle, raised each takes
   its own place, late and shadowed in the far ear, and swings a little around the head as it falls).
+- **The mixer**: a level for each thing the candle makes — Wax (the melt itself; in Stop, the sound going onto the
+  tape), Blobs (their fall, droplets and splats), Smoke, and Noise — each fader's level its square. Wax down and Blobs
+  up is the blobs alone; every candle fader down leaves the noise, which still follows the wax as it would sound
+  unfaded (or with all of it down, the sound coming in), through the dubplate.
 - **What only shapes the result**: HP Wet and Sub Thru (the house's highpass on the wax, after it and inside the
   mix), Mix, Seed (which drips run fast and where around the head each one falls).
 

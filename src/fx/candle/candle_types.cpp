@@ -69,6 +69,9 @@ Row rowOf(const State& state) {
 	put(Param::Smoke, s.smoke);
 	put(Param::Halo, s.halo);
 	put(Param::Flicker, s.flicker);
+	put(Param::WaxLevel, s.waxLevel);
+	put(Param::BlobLevel, s.blobLevel);
+	put(Param::SmokeLevel, s.smokeLevel);
 	put(Param::Noise, s.noise);
 	put(Param::Play, s.play ? 1.0f : 0.0f);
 	put(Param::NoiseKind, static_cast<float>(s.noiseKind));
@@ -127,6 +130,9 @@ State stateOf(const Row& row, size_t fieldsPresent) {
 	s.smoke = read(Param::Smoke);
 	s.halo = read(Param::Halo);
 	s.flicker = read(Param::Flicker);
+	s.waxLevel = read(Param::WaxLevel);
+	s.blobLevel = read(Param::BlobLevel);
+	s.smokeLevel = read(Param::SmokeLevel);
 	s.noise = read(Param::Noise);
 	s.play = read(Param::Play) >= 0.5f;
 	s.noiseKind = std::clamp(readInt(Param::NoiseKind), 0, static_cast<int>(kNoiseKinds) - 1);

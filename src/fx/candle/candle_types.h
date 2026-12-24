@@ -73,7 +73,10 @@ enum class Param : int {
 	Smoke,    ///< 0..1: the share of the wax that rises instead (Freeze, Melt)
 	Halo,     ///< 0..1: how far around the head the drips (or the bands) scatter
 	Flicker,  ///< 0..1: how much the flame flickers — the wax's speed and level, and the noise's density, follow it
-	Noise,    ///< 0..1: how loud the record's noise is; 0 none
+	WaxLevel,   ///< 0..1: the mixer's wax — the melt itself (Freeze, Melt), the tape (Stop); its level a fader's square
+	BlobLevel,  ///< 0..1: the mixer's blobs — their fall, their droplets and their splats
+	SmokeLevel, ///< 0..1: the mixer's smoke (Freeze, Melt)
+	Noise,    ///< 0..1: the mixer's noise: how loud the record's noise is; 0 none
 	Play,     ///< Off/On: the record plays all the time, whatever comes in
 	NoiseKind,    ///< what the noise is (`NoiseKind`), a mode cell: each kind keeps its own value below
 	NoiseCrackle, ///< each kind's own value, 0..1: Crackle and Digicrack the record's age, Hiss its tone, Rumble its
@@ -123,6 +126,11 @@ inline constexpr const char* kNoiseKindNames[] = { "Crackle", "Digicrack", "Hiss
 
 /// THE NOISE's LEVEL AT NOISE 1, over the layers' own (`kDustLevel`, `kHissLevel`, ...): about +18 dB.
 inline constexpr double kNoiseGain = 8.0;
+/// THE MIXER's LAW: a fader's level is its square, so the top of its travel is unity and the bottom none.
+[[nodiscard]] inline double levelOf(float fader) noexcept {
+	const double v = std::clamp(static_cast<double>(fader), 0.0, 1.0);
+	return v * v;
+}
 /// THE NOISE FOLLOWS THE WET: its level is the wax's own (in Stop, the sound going onto the tape), a peak follower that
 /// falls by kNoiseRelease a time constant, as a share of kNoiseFollowFull (-12 dBFS) and above it the whole Noise. So a
 /// quiet tail carries quiet noise and the noise fades as it does; Play holds it whole.
@@ -680,10 +688,25 @@ inline constexpr fx::ParamDesc kParamDescs[] = {
 	 .modulatable = true, .offsetsMayLeaveRange = false,
 	 .tooltip = "How much the flame flickers: the wax runs and swells unevenly, and the record's noise breathes with it",
 	 .shortName = "Flicker"},
+	{.key = "candle_level_wax", .name = "Wax Wax Level",
+	 .min = 0.0, .max = 1.0, .def = 1.0, .stepped = false, .unit = fx::ParamUnit::Percent, .names = {},
+	 .modulatable = true, .offsetsMayLeaveRange = false,
+	 .tooltip = "The mixer: how loud the wax itself is — the melt in Freeze and Melt, the tape in Stop. Down, and only "
+	            "the blobs, the smoke and the noise are left", .shortName = "Wax"},
+	{.key = "candle_level_blobs", .name = "Wax Blob Level",
+	 .min = 0.0, .max = 1.0, .def = 1.0, .stepped = false, .unit = fx::ParamUnit::Percent, .names = {},
+	 .modulatable = true, .offsetsMayLeaveRange = false,
+	 .tooltip = "The mixer: how loud the blobs are — their fall, their droplets and their splats", .shortName = "Blobs"},
+	{.key = "candle_level_smoke", .name = "Wax Smoke Level",
+	 .min = 0.0, .max = 1.0, .def = 1.0, .stepped = false, .unit = fx::ParamUnit::Percent, .names = {},
+	 .modulatable = true, .offsetsMayLeaveRange = false,
+	 .tooltip = "The mixer: how loud the smoke rising off the wax is", .gateControl = kWickControl,
+	 .gateMask = kFreezeBit | kMeltBit, .shortName = "Smoke"},
 	{.key = "candle_noise", .name = "Wax Noise",
 	 .min = 0.0, .max = 1.0, .def = 0.0, .stepped = false, .unit = fx::ParamUnit::Percent, .names = {},
 	 .modulatable = true, .offsetsMayLeaveRange = false,
-	 .tooltip = "How loud the record's noise is. It plays while the candle burns, and stops when the sound and the wax do",
+	 .tooltip = "The mixer: how loud the record's noise is. It follows the candle — as loud as the wax would be, whatever "
+	            "its fader — and stops when the sound and the wax do",
 	 .shortName = "Noise"},
 	{.key = "candle_play", .name = "Wax Play",
 	 .min = 0.0, .max = 1.0, .def = 0.0, .stepped = true, .unit = fx::ParamUnit::Choice, .names = kOffOnNames,
@@ -859,6 +882,9 @@ struct Settings {
 	float smoke = 0.0f;
 	float halo = 0.4f;
 	float flicker = 0.0f;
+	float waxLevel = 1.0f;
+	float blobLevel = 1.0f;
+	float smokeLevel = 1.0f;
 	float noise = 0.0f;
 	bool play = false;
 	int noiseKind = 0;

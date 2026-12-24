@@ -2655,6 +2655,7 @@ add_executable(test_featherverb_window test_featherverb_window.cpp)
 target_link_libraries(test_featherverb_window PRIVATE feathers-impl feathers-warnings)
 target_include_directories(test_featherverb_window PRIVATE ${CMAKE_SOURCE_DIR}/libs/doctest ${CMAKE_SOURCE_DIR}/src)
 add_test(NAME featherverb-window COMMAND ${CMAKE_SOURCE_DIR}/scripts/venue-xvfb.sh run -- $<TARGET_FILE:test_featherverb_window>)
+set_tests_properties(featherverb-window PROPERTIES LABELS "headless-incompatible")
 
 # THE DRUM WINDOW'S LAYOUT (the shared clipping check, layout_check.h), its trait pills, cluster and strip.
 add_executable(test_drum_window test_drum_window.cpp)

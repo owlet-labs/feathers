@@ -9558,8 +9558,9 @@ TEST_CASE("Candle's picture reads the engine's readings: rings, blobs, stop spee
 	const auto expectAt = [&](double place, double turn) {
 		const double a = 2.0 * std::numbers::pi * (place + turn);
 		// THE POOL IS OFF (its bottom), so it sits at the candle's base.
-		return visage::Point { view.centreX() + view.radiusX() * 1.45f * static_cast<float>(std::cos(a)),
-			                   view.cylinderBottom() + view.radiusY() * 1.45f * static_cast<float>(std::sin(a)) };
+		// JUST OUTSIDE THE CANDLE's WALL, where it meets the pool.
+		return visage::Point { view.centreX() + view.radiusX() * 1.06f * static_cast<float>(std::cos(a)),
+			                   view.cylinderBottom() + view.radiusY() * 1.06f * static_cast<float>(std::sin(a)) };
 	};
 	CHECK(view.markAt(0.1).x == doctest::Approx(expectAt(0.1, 0.25).x));
 	CHECK(view.markAt(0.1).y == doctest::Approx(expectAt(0.1, 0.25).y));

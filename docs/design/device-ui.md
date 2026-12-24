@@ -92,6 +92,11 @@ the last slot is always the one reached for most.
 | Effects | High pass, Sub Thru, Width, Wet gain, **Mix** |
 | Sound sources | High pass, Width, Pan, **Level** |
 
+High pass and Sub Thru share one cell: a fader pill for the corner, its value printed at the pill's end, and the
+Sub Thru chip under it. Sub Thru is greyed while there is no filter or no dry to give back. Wax's window does this;
+the other devices still use the two-cell knob and chip, and move to the one cell when their windows are next laid
+out.
+
 ## Terrain traits
 A trait bends the terrain's value and overrides it completely at either end of its travel. Show traits as
 compact pills that make visible the terrain's own value, the bend, and the result, with the untouched state

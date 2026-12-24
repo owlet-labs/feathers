@@ -27,6 +27,7 @@
 #include "plugin/ui/controls.h"
 #include "plugin/ui/device_control.h"
 #include "plugin/ui/expanded_overlay.h"
+#include "plugin/ui/fader_pill.h"
 #include "plugin/ui/knob.h"
 #include "plugin/ui/mode_value_cell.h"
 #include "plugin/ui/pill_stack.h"
@@ -84,6 +85,7 @@ public:
 	static constexpr float kGroupGap = 24.0f;
 	static constexpr float kLabelHeight = 12.0f;
 	static constexpr float kStackGap = 6.0f; ///< two in one cell: between them
+	static constexpr float kPillHeight = 18.0f; ///< a fader pill alone in a cell
 	static constexpr float kChipWidth = 64.0f;
 	static constexpr float kSegmentHeight = 18.0f;
 	static constexpr float kPictureHeight = 260.0f;
@@ -161,7 +163,9 @@ private:
 	std::unique_ptr<Knob> wear_;
 	std::unique_ptr<Knob> wow_;
 	std::unique_ptr<ValueBox> seed_;
-	std::unique_ptr<WetHighpassControl> hp_; ///< HP Wet and Sub Thru, the house element
+	std::unique_ptr<FaderPill> hpWet_;    ///< HP Wet and Sub Thru, one cell
+	std::unique_ptr<SwitchChip> subThru_;
+	std::unique_ptr<Knob> splatLevel_;
 	std::unique_ptr<Knob> mix_;
 };
 

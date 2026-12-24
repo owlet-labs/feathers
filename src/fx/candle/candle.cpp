@@ -287,6 +287,7 @@ void Candle::reset() noexcept {
 	trigEdge_.reset();
 	trigRose_ = lightPending_ = false;
 	asks_ = lastAskAt_ = samplesSeen_ = 0;
+	blobShare_ = blobLevelWas_ = 0.0;
 	beats_ = 0.0;
 	lastStep_ = 0;
 	clockRate_ = -1;
@@ -906,7 +907,7 @@ void Candle::latch() noexcept {
 	flickerTick();
 	mix_.set(std::clamp(target_.mix, 0.0f, 1.0f));
 	tapeLevel_.set(static_cast<float>(levelOf(target_.waxLevel)));
-	impactLevel_.set(static_cast<float>(levelOf(target_.blobLevel)));
+	impactLevel_.set(static_cast<float>(levelOf(target_.splatLevel, kSplatLevelMax)));
 	const bool hpOn = static_cast<double>(target_.hpWet) > fx::kWetHighpassLog2Min + 1.0e-6;
 	hp_.set(fx::highpassAt(hpOn, std::exp2(static_cast<double>(target_.hpWet)), sampleRate_, kHpNyquistFraction));
 	subThru_ = target_.subThru && hpOn;
@@ -1005,7 +1006,11 @@ void Candle::frame(bool lit) noexcept {
 		if (wick == Wick::Melt && lit) {
 			breakBlob(true);
 		}
-		const double chance = std::clamp(static_cast<double>(target_.blobs), 0.0, 1.0) * kMaxBlobsPerSecond * dt;
+		// THE CHANCE FOLLOWS THE INPUT: its slow level, and that level's rise since the last hop.
+		const double level = static_cast<double>(onsetSlow_);
+		blobShare_ = blobShareOf(level, (level - blobLevelWas_) / dt);
+		blobLevelWas_ = level;
+		const double chance = std::clamp(static_cast<double>(target_.blobs), 0.0, 1.0) * kMaxBlobsPerSecond * blobShare_ * dt;
 		if (chance > 0.0 && nextUnit() < chance) {
 			// A DRAW: a blob breaks off if a layer is free for it — at the busiest, splats' droplets hold them all, and
 			// the candle sheds no more until they fade.
@@ -1071,6 +1076,7 @@ void Candle::synthesise() noexcept {
 	// counted, so the noise can follow the wax as it would be with every fader up.
 	const double waxGain = levelOf(target_.waxLevel);
 	const double blobGain = levelOf(target_.blobLevel);
+	const double splatGain = levelOf(target_.splatLevel, kSplatLevelMax);
 	const double smokeGain = levelOf(target_.smokeLevel);
 	double before = 0.0;
 	double after = 0.0;
@@ -1118,8 +1124,8 @@ void Candle::synthesise() noexcept {
 		}
 		const double width = l.kind == Kind::Droplet || l.kind == Kind::Impact ? std::max(halo, 0.5 * splatWidth) : halo;
 		const double riding = l.kind == Kind::Droplet ? std::sin(kTwoPi * (turn_ + l.place)) : -3.0;
-		const bool blob = l.kind == Kind::Blob || l.kind == Kind::Droplet || l.kind == Kind::Impact;
-		add(i, e_, f_, u_, width, l.kind == Kind::Impact, riding, blob ? blobGain : waxGain);
+		const bool splat = l.kind == Kind::Droplet || l.kind == Kind::Impact;
+		add(i, e_, f_, u_, width, l.kind == Kind::Impact, riding, splat ? splatGain : l.kind == Kind::Blob ? blobGain : waxGain);
 		if (l.smoke) {
 			add(i, se_, sf_, su_, width, false, -3.0, smokeGain);
 		}

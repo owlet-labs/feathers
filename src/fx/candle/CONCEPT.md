@@ -38,8 +38,8 @@ middle.
   wax lasts before it is spent; at its top, never: in Freeze it is a true hold; in Stop, how long a hit holds the tape stopped), Drip (how differently each part of
   the candle runs: at 0 the whole spectrum falls as one, like a slowing tape; raised, every height drips at its own
   speed and the slides cross), and Smear (how much each drip blurs as it falls, from glassy to breathy).
-- **The blobs**: Blobs (how often a clump breaks off: at 0 never, raised more often, and more often where the wax
-  is thick, so loud moments shed blobs), Blob Size (how wide a clump is, from a single pitch to an octave of the
+- **The blobs**: Blobs (how often a clump breaks off: at 0 never, raised more often — and it follows the sound
+  coming in: quiet, fewer; silent, none; and an onset, as the level climbs, shakes more loose), Blob Size (how wide a clump is, from a single pitch to an octave of the
   spectrum), and Splat (how hard a blob splatters: low and it lands with a soft plop, high and it bursts into a
   spray of droplets scattered across the candle and around the head, each a short bright fleck of the blob's own
   sound).
@@ -73,8 +73,8 @@ middle.
 - **The head**: Halo (how far around the head the drips scatter: at 0 they all fall in the middle, raised each takes
   its own place, late and shadowed in the far ear, and swings a little around the head as it falls).
 - **The mixer**: a level for each thing the candle makes — Wax (the melt itself; in Stop, the sound going onto the
-  tape), Blobs (their fall, droplets and splats), Smoke, and Noise — each fader's level its square. Wax down and Blobs
-  up is the blobs alone; every candle fader down leaves the noise, which still follows the wax as it would sound
+  tape), Blobs (their fall), Splat (their droplets and bursts, up to four times as loud as made), Smoke, and Noise —
+  each fader's level its square. Wax down and Blobs and Splat up is the blobs alone; every candle fader down leaves the noise, which still follows the wax as it would sound
   unfaded (or with all of it down, the sound coming in), through the dubplate.
 - **What only shapes the result**: HP Wet and Sub Thru (the house's highpass on the wax, after it and inside the
   mix), Mix, Seed (which drips run fast and where around the head each one falls).

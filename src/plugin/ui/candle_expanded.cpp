@@ -95,18 +95,20 @@ CandleExpanded::CandleExpanded(backplane::DeviceHost& host, WidgetRegistry& regi
 	wow_ = knob(cdl::Param::Wow, "Wow");
 	seed_ = candleBox(control(cdl::Param::Seed), "Seed");
 	mix_ = knob(cdl::Param::Mix, "Mix");
-	hp_ = std::make_unique<WetHighpassControl>(control(cdl::Param::HpWet), nullptr, control(cdl::Param::SubThru), notifier_,
-	                                           kKnobDiameter);
+	// HP WET AND SUB THRU IN ONE CELL (the UI guide's rule): the corner a fader pill with its hertz at its end, the chip
+	// under it.
+	hpWet_ = std::make_unique<FaderPill>(control(cdl::Param::HpWet), "HP Wet");
+	subThru_ = std::make_unique<SwitchChip>(control(cdl::Param::SubThru), "Sub Thru");
+	splatLevel_ = knob(cdl::Param::SplatLevel, "Splat");
 	for (visage::Frame* f : std::initializer_list<visage::Frame*> {
 	         view_.get(), wick_.get(), trig_.get(), hits_.get(), catch_.get(), restart_.get(), stopTime_.get(), back_.get(), halo_.get(),
 	         heat_.get(), wax_.get(), drip_.get(), smear_.get(), blobs_.get(), blobSize_.get(), splat_.get(), pool_.get(),
 	         smoke_.get(), flicker_.get(), noise_.get(), env_.get(), noiseKind_.get(), shape_.get(), noiseFilter_.get(),
 	         grit_.get(), cut_.get(), wear_.get(), wow_.get(),
 	         seed_.get(), mix_.get(), waxLevel_.get(), blobLevel_.get(), smokeLevel_.get(), notes_.get(), clock_.get(),
-	         poisson_.get(), rate_.get(), soak_.get(), toneOn_.get() }) {
+	         poisson_.get(), rate_.get(), soak_.get(), toneOn_.get(), hpWet_.get(), subThru_.get(), splatLevel_.get() }) {
 		addChild(f);
 	}
-	hp_->addTo(*this);
 }
 
 std::unique_ptr<ModeValueCell> CandleExpanded::kindCell(cdl::Param kind, const char* caption,
@@ -162,10 +164,10 @@ int CandleExpanded::stateKey() const {
 
 void CandleExpanded::modulationBound(ModState* mod, EditHistory* history) {
 	for (Knob* k : { halo_.get(), heat_.get(), drip_.get(), smear_.get(), blobs_.get(), blobSize_.get(), splat_.get(),
-	                 smoke_.get(), flicker_.get(), noise_.get(), cut_.get(), wear_.get(), wow_.get(), mix_.get() }) {
+	                 smoke_.get(), flicker_.get(), noise_.get(), cut_.get(), wear_.get(), wow_.get(), mix_.get(),
+	                 waxLevel_.get(), blobLevel_.get(), splatLevel_.get(), smokeLevel_.get(), soak_.get() }) {
 		k->setModulation(mod, history);
 	}
-	hp_->setModulation(mod, history);
 	for (size_t i = 0; i < static_cast<size_t>(cdl::Param::kCount); ++i) {
 		control(static_cast<cdl::Param>(i)).setModulation(mod, history);
 	}
@@ -286,30 +288,33 @@ void CandleExpanded::layOut() {
 	wow_->setBounds(dubX_ + 2.0f * kCell, y, kCell, kCellHeight);
 	y += kCellHeight + kRowGap;
 
-	// THE MASTER STRIP: Seed on the left, then the MIXER — each generator's level: the wax, the blobs, the smoke, the
-	// noise — and Mix, the one reached for most, last, HP Wet and Sub Thru beside it.
+	// THE MASTER STRIP: Seed on the left, then the MIXER — each generator's level: the wax, the blobs, their splats, the
+	// smoke, the noise — and Mix, the one reached for most, last, HP Wet and Sub Thru in one cell beside it.
 	stripY_ = y - 0.5f * kRowGap;
 	mixerY_ = y;
 	y += kLabelHeight;
 	mixerX_ = left + kCell + kGroupGap;
 	waxLevel_->setBounds(mixerX_, y, kCell, kCellHeight);
 	blobLevel_->setBounds(mixerX_ + kCell, y, kCell, kCellHeight);
-	smokeLevel_->setBounds(mixerX_ + 2.0f * kCell, y, kCell, kCellHeight);
+	splatLevel_->setBounds(mixerX_ + 2.0f * kCell, y, kCell, kCellHeight);
+	smokeLevel_->setBounds(mixerX_ + 3.0f * kCell, y, kCell, kCellHeight);
 	smokeLevel_->setVisible(isLive(cdl::Param::SmokeLevel));
-	noise_->setBounds(mixerX_ + 3.0f * kCell, y, kCell, kCellHeight);
+	noise_->setBounds(mixerX_ + 4.0f * kCell, y, kCell, kCellHeight);
 	seed_->setBounds(left, y + (kCellHeight - ValueBox::kHeight) * 0.5f, kCell - 6.0f, ValueBox::kHeight);
 	mix_->setBounds(left + width - kCell, y, kCell, kCellHeight);
-	const float hpX = left + width - 3.0f * kCell - kChipWidth - kRowGap;
-	hp_->hertz()->setBounds(hpX, y, kCell, kCellHeight);
-	hp_->subThru()->setBounds(hpX + kCell + kRowGap, y + (kCellHeight - SwitchChip::kHeight) * 0.5f, kChipWidth,
-	                          SwitchChip::kHeight);
-	hp_->showFaces(true, false);
+	const float hpX = left + width - 2.0f * kCell - kGroupGap;
+	const float hpTop = y + 0.5f * (kCellHeight - kPillHeight - kStackGap - SwitchChip::kHeight);
+	hpWet_->setBounds(hpX + 2.0f, hpTop, kCell - 4.0f, kPillHeight);
+	subThru_->setBounds(hpX + 4.0f, hpTop + kPillHeight + kStackGap, kCell - 8.0f, SwitchChip::kHeight);
 	refreshHp();
 }
 
 void CandleExpanded::refreshHp() {
-	hp_->refresh(host_.fieldAt(device_, static_cast<size_t>(cdl::Param::HpWet)) > static_cast<float>(fx::kWetHighpassLog2Min),
-	             host_.fieldAt(device_, static_cast<size_t>(cdl::Param::Mix)) > 0.0f);
+	// SUB THRU HONESTY (`WetHighpassControl::refresh`'s rule): it gives back what the filter took of a dry that was turned
+	// down, so with no filter, or no dry taken, it is greyed. The pill prints the corner.
+	const bool filtering = host_.fieldAt(device_, static_cast<size_t>(cdl::Param::HpWet)) > static_cast<float>(fx::kWetHighpassLog2Min);
+	subThru_->setEnabled(filtering && host_.fieldAt(device_, static_cast<size_t>(cdl::Param::Mix)) > 0.0f);
+	hpWet_->setReadout(control(cdl::Param::HpWet).text());
 }
 
 bool CandleExpanded::updateContent() {
@@ -352,7 +357,7 @@ void CandleExpanded::draw(visage::Canvas& canvas) {
 	canvas.text("FLAME & RECORD", label, visage::Font::kLeft, kPad, recordY_, 5.0f * kCell, kLabelHeight);
 	canvas.text("TONE", label, visage::Font::kLeft, toneX_, recordY_, 3.0f * kCell, kLabelHeight);
 	canvas.text("DUBPLATE", label, visage::Font::kLeft, dubX_, recordY_, 3.0f * kCell, kLabelHeight);
-	canvas.text("MIXER", label, visage::Font::kLeft, mixerX_, mixerY_, 4.0f * kCell, kLabelHeight);
+	canvas.text("MIXER", label, visage::Font::kLeft, mixerX_, mixerY_, 5.0f * kCell, kLabelHeight);
 	canvas.setColor(withAlpha(kLine, plot::kCoarseAlpha));
 	canvas.segment(kPad, stripY_, width() - kPad, stripY_, plot::kLineWidth, true);
 }
@@ -413,8 +418,9 @@ visage::Frame* CandleExpanded::widgetForTest(cdl::Param p) const {
 	case cdl::Param::Cut: return cut_.get();
 	case cdl::Param::Wear: return wear_.get();
 	case cdl::Param::Wow: return wow_.get();
-	case cdl::Param::HpWet: return hp_->hertz();
-	case cdl::Param::SubThru: return hp_->subThru();
+	case cdl::Param::HpWet: return hpWet_.get();
+	case cdl::Param::SubThru: return subThru_.get();
+	case cdl::Param::SplatLevel: return splatLevel_.get();
 	case cdl::Param::Mix: return mix_.get();
 	case cdl::Param::Seed: return seed_.get();
 	default: return nullptr;

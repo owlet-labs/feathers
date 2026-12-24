@@ -79,7 +79,8 @@ enum class Param : int {
 	Halo,     ///< 0..1: how far around the head the drips (or the bands) scatter
 	Flicker,  ///< 0..1: how much the flame flickers — the wax's speed and level, and the noise's density, follow it
 	WaxLevel,   ///< 0..1: the mixer's wax — the melt itself (Freeze, Melt), the tape (Stop); its level a fader's square
-	BlobLevel,  ///< 0..1: the mixer's blobs — their fall, their droplets and their splats
+	BlobLevel,  ///< 0..1: the mixer's blobs — their fall
+	SplatLevel, ///< 0..kSplatLevelMax: the mixer's splats — the droplets and the burst where a blob lands, up to +12 dB
 	SmokeLevel, ///< 0..1: the mixer's smoke (Freeze, Melt)
 	Noise,    ///< 0..1: the mixer's noise: how loud the record's noise is; 0 none
 	Play,     ///< Off/On: the record plays all the time, whatever comes in
@@ -142,9 +143,11 @@ inline constexpr const char* kNoiseKindNames[] = { "Crackle", "Digicrack", "Hiss
 
 /// THE NOISE's LEVEL AT NOISE 1, over the layers' own (`kDustLevel`, `kHissLevel`, ...): about +18 dB.
 inline constexpr double kNoiseGain = 8.0;
-/// THE MIXER's LAW: a fader's level is its square, so the top of its travel is unity and the bottom none.
-[[nodiscard]] inline double levelOf(float fader) noexcept {
-	const double v = std::clamp(static_cast<double>(fader), 0.0, 1.0);
+/// THE MIXER's LAW: a fader's level is its square, so 1 is unity and the bottom none. Splat's goes on to
+/// kSplatLevelMax, four times as loud (+12 dB): a splat is a short thing, and wants the room.
+inline constexpr double kSplatLevelMax = 2.0;
+[[nodiscard]] inline double levelOf(float fader, double top = 1.0) noexcept {
+	const double v = std::clamp(static_cast<double>(fader), 0.0, top);
 	return v * v;
 }
 /// THE NOISE FOLLOWS THE CANDLE: its level is the louder of the sound coming in and the wax (as it would be with every
@@ -358,6 +361,17 @@ inline constexpr double kSmokeDecayShare = 0.5;
 /// BLOBS: up to kMaxBlobsPerSecond break off; each falls kBlobBoost x faster from kBlobHeadSeconds into its fall, at no
 /// less than kBlobMinAccel even at Heat 0; it is Blob Size wide around the thickest wax.
 inline constexpr double kMaxBlobsPerSecond = 3.0;
+/// THE BLOBS FOLLOW THE SOUND COMING IN: Blobs x kMaxBlobsPerSecond is their rate at a steady level of kBlobFull and up;
+/// quieter, fewer (silent, none); and as the level rises, more — its rise a second, over kBlobFull, times
+/// kBlobRiseSeconds, added — so an onset shakes clumps loose. Held to kBlobShareMax times the steady rate.
+inline constexpr double kBlobFull = 0.25; // -12 dBFS
+inline constexpr double kBlobRiseSeconds = 0.1;
+inline constexpr double kBlobShareMax = 4.0;
+[[nodiscard]] inline double blobShareOf(double level, double risePerSecond) noexcept {
+	const double steady = std::clamp(level / kBlobFull, 0.0, 1.0);
+	const double rise = std::max(0.0, risePerSecond) * kBlobRiseSeconds / kBlobFull;
+	return std::min(kBlobShareMax, steady + rise);
+}
 inline constexpr double kBlobBoost = 3.0;
 inline constexpr double kBlobHeadSeconds = 0.3;
 inline constexpr double kBlobMinAccel = 6.0;
@@ -731,8 +745,9 @@ inline constexpr fx::ParamDesc kParamDescs[] = {
 	{.key = "candle_blobs", .name = "Wax Blobs",
 	 .min = 0.0, .max = 1.0, .def = 0.0, .stepped = false, .unit = fx::ParamUnit::Percent, .names = {},
 	 .modulatable = true, .offsetsMayLeaveRange = false,
-	 .tooltip = "How often a clump of wax breaks off and drops — at 0 never. In Stop, the chance a band drops out of the "
-	            "run-down early and splats", .shortName = "Blobs"},
+	 .tooltip = "How often a clump of wax breaks off and drops — at 0 never. It follows the sound coming in: quieter, "
+	            "fewer, and an onset shakes more loose. In Stop, the chance a band drops out of the run-down early and "
+	            "splats", .shortName = "Blobs"},
 	{.key = "candle_blob_size", .name = "Wax Blob Size",
 	 .min = 0.0, .max = 1.0, .def = 0.3, .stepped = false, .unit = fx::ParamUnit::Percent, .names = {},
 	 .modulatable = true, .offsetsMayLeaveRange = false,
@@ -771,7 +786,12 @@ inline constexpr fx::ParamDesc kParamDescs[] = {
 	{.key = "candle_level_blobs", .name = "Wax Blob Level",
 	 .min = 0.0, .max = 1.0, .def = 1.0, .stepped = false, .unit = fx::ParamUnit::Percent, .names = {},
 	 .modulatable = true, .offsetsMayLeaveRange = false,
-	 .tooltip = "The mixer: how loud the blobs are — their fall, their droplets and their splats", .shortName = "Blobs"},
+	 .tooltip = "The mixer: how loud the blobs are as they fall (their splats are Splat's)", .shortName = "Blobs"},
+	{.key = "candle_level_splat", .name = "Wax Splat Level",
+	 .min = 0.0, .max = kSplatLevelMax, .def = 1.0, .stepped = false, .unit = fx::ParamUnit::Percent, .names = {},
+	 .modulatable = true, .offsetsMayLeaveRange = false,
+	 .tooltip = "The mixer: how loud the splats are — the droplets and the burst where a blob lands — up to four times "
+	            "as loud as made", .shortName = "Splat"},
 	{.key = "candle_level_smoke", .name = "Wax Smoke Level",
 	 .min = 0.0, .max = 1.0, .def = 1.0, .stepped = false, .unit = fx::ParamUnit::Percent, .names = {},
 	 .modulatable = true, .offsetsMayLeaveRange = false,
@@ -979,6 +999,7 @@ struct Settings {
 	float flicker = 0.0f;
 	float waxLevel = 1.0f;
 	float blobLevel = 1.0f;
+	float splatLevel = 1.0f;
 	float smokeLevel = 1.0f;
 	float noise = 0.0f;
 	bool play = false;

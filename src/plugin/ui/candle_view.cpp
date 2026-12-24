@@ -43,6 +43,11 @@ constexpr float kPi = 3.14159265f;
 constexpr float kLowestFlame = 6.0f;
 /// THE POOL's ELLIPSES, as multiples of the candle's radius: the inner edge, the groove the marks ride, the rim.
 constexpr std::array<float, 3> kPoolRings { 1.15f, 1.45f, CandleView::kPoolSpread };
+/// WHERE A SPLAT LANDS: on the pool at the candle's foot, just outside its wall, as a multiple of its radius.
+constexpr float kSplatRing = 1.06f;
+/// A SPLAT's BURST: for its first refreshes a spray thrown up and out and a ring spreading on the pool.
+constexpr int kBurstLife = 14;
+constexpr int kSprayLines = 7;
 /// THE MERIDIANS, six round the candle, turned by `rotation()`; those at the front (sin > 0) bright, the back dim.
 constexpr int kMeridianCount = 6;
 /// THE RINGS AN OCTAVE: kRings over the axis's octaves.
@@ -315,8 +320,8 @@ visage::Point CandleView::markAt(double place) const {
 	const bool on = handleShown(Pool) && cdl::poolOn(static_cast<float>(controlOf(Pool).value()));
 	const float py = on ? poolY(controlOf(Pool).value()) : cylinderBottom();
 	const double a = static_cast<double>(kTwoPi) * (place + static_cast<double>(model_.turn));
-	return { centreX() + radiusX() * kPoolRings[1] * static_cast<float>(std::cos(a)),
-		     py + radiusY() * kPoolRings[1] * static_cast<float>(std::sin(a)) };
+	return { centreX() + radiusX() * kSplatRing * static_cast<float>(std::cos(a)),
+		     py + radiusY() * kSplatRing * static_cast<float>(std::sin(a)) };
 }
 
 void CandleView::refreshWatch() {
@@ -811,15 +816,38 @@ void CandleView::drawPool(visage::Canvas& canvas) const {
 	canvas.setColor(withAlpha(warmAt(0.9f), alpha));
 	canvas.segment(cx + rx * kPoolRings[0] * std::cos(a), py + ry * kPoolRings[0] * std::sin(a),
 	               cx + rx * kPoolRings[2] * std::cos(a), py + ry * kPoolRings[2] * std::sin(a), 1.2f, true);
-	// THE SPLATS' MARKS, riding round with the turn and fading.
+	// THE SPLATS, where the candle meets the pool: each lands just outside the wall with a burst — a spray thrown up and
+	// out and a ring spreading on the pool — then leaves a mark that rides round with the turn and fades. One round the
+	// back is behind the candle: dim.
 	for (const Mark& m : model_.marks) {
 		if (m.age >= kMarkLife) {
 			continue;
 		}
 		const float fade = 1.0f - static_cast<float>(m.age) / static_cast<float>(kMarkLife);
 		const visage::Point p = markAt(m.place);
-		const float d = 1.6f + 2.0f * m.level;
-		canvas.setColor(withAlpha(warmAt(0.95f), fade * (0.4f + 0.6f * m.level)));
+		const double at = static_cast<double>(kTwoPi) * (static_cast<double>(m.place) + static_cast<double>(model_.turn));
+		const float shade = std::sin(at) >= 0.0 ? 1.0f : 0.3f;
+		const uint32_t hot = warmAt(0.95f);
+		if (m.age < kBurstLife) {
+			const float t = static_cast<float>(m.age + 1) / static_cast<float>(kBurstLife); // 0..1 through the burst
+			const float burst = (1.0f - t) * shade * (0.5f + 0.5f * m.level);
+			// THE SPRAY: lines from the landing, up and out, longer the louder, flying outward as the burst goes on.
+			const float reach = (6.0f + 22.0f * m.level) * std::sqrt(t);
+			canvas.setColor(withAlpha(hot, 0.9f * burst));
+			for (int i = 0; i < kSprayLines; ++i) {
+				const float u = (static_cast<float>(i) + 0.5f) / static_cast<float>(kSprayLines) - 0.5f; // -0.5..0.5
+				const float dir = -0.5f * kPi + 2.2f * u; // centred straight up, fanned
+				const float r0 = 0.35f * reach;
+				canvas.segment(p.x + r0 * std::cos(dir), p.y + r0 * std::sin(dir), p.x + reach * std::cos(dir),
+				               p.y + reach * std::sin(dir), 1.2f, true);
+			}
+			// THE RING on the pool, spreading.
+			const float ring = (3.0f + 12.0f * m.level) * t;
+			canvas.setColor(withAlpha(hot, 0.7f * burst));
+			ellipseArc(canvas, p.x, p.y, ring, ring * kTilt, 0.0f, kTwoPi, 18, 1.0f, false);
+		}
+		const float d = 2.5f + 4.0f * m.level;
+		canvas.setColor(withAlpha(hot, shade * fade * (0.45f + 0.55f * m.level)));
 		canvas.circle(p.x - 0.5f * d, p.y - 0.5f * d, d);
 	}
 }

@@ -556,11 +556,13 @@ TEST_CASE("Blobs: a clump Blob Size wide breaks off the thickest wax, falls with
 	Engine e;
 	e.prepare(kSampleRate);
 	const size_t frames = static_cast<size_t>(20.0 * kSampleRate);
-	const std::vector<float> in = noise(frames, 0.3f);
+	const std::vector<float> in = noise(frames, 0.5f);
 	(void) render(e, s, in);
-	// THE RATE: Blobs x kMaxBlobsPerSecond draws a second, a Bernoulli draw a hop — over ~19.8 s of wax, about 59,
-	// within three standard deviations; a blob breaks off at a draw when a layer is free for it, so never more blobs
-	// than draws.
+	// THE RATE: Blobs x kMaxBlobsPerSecond x blobShareOf draws a second, a Bernoulli draw a hop. A loud steady input's
+	// share is 1 (its rises a few percent on top at most): over ~19.8 s of wax about 59, within three standard
+	// deviations; a blob breaks off at a draw when a layer is free for it, so never more blobs than draws.
+	CHECK(e.blobShareForTest() >= 1.0);
+	CHECK(e.blobShareForTest() < 1.1);
 	const double expected = candle::kMaxBlobsPerSecond * 19.8;
 	CHECK(std::fabs(static_cast<double>(e.blobDrawsForTest()) - expected) < 3.0 * std::sqrt(expected));
 	CHECK(e.blobsForTest() <= e.blobDrawsForTest());
@@ -568,6 +570,42 @@ TEST_CASE("Blobs: a clump Blob Size wide breaks off the thickest wax, falls with
 	// EVERY LANDED BLOB SPLATTED into exactly dropletsOf(Splat) droplets (enough layers free, at this rate).
 	REQUIRE(e.splatsForTest() > 5);
 	CHECK(e.dropletsForTest() == e.splatsForTest() * static_cast<uint64_t>(candle::dropletsOf(s.splat)));
+	// THE LAW: none in silence, a quarter at a quarter of kBlobFull, the whole from kBlobFull; a rise adds its share,
+	// held to kBlobShareMax.
+	CHECK(candle::blobShareOf(0.0, 0.0) == 0.0);
+	CHECK(candle::blobShareOf(0.25 * candle::kBlobFull, 0.0) == doctest::Approx(0.25).scale(0.0));
+	CHECK(candle::blobShareOf(4.0 * candle::kBlobFull, 0.0) == 1.0);
+	CHECK(candle::blobShareOf(0.0, candle::kBlobFull / candle::kBlobRiseSeconds) == doctest::Approx(1.0).scale(0.0));
+	CHECK(candle::blobShareOf(0.0, -1.0) == 0.0); // a fall is no rise
+	CHECK(candle::blobShareOf(candle::kBlobFull, 100.0) == candle::kBlobShareMax);
+	// SILENCE IN: no draws at all, the wax or not.
+	{
+		Engine q;
+		q.prepare(kSampleRate);
+		(void) render(q, s, std::vector<float>(frames / 4, 0.0f));
+		CHECK(q.blobDrawsForTest() == 0);
+	}
+	// AN ONSET SHAKES THEM LOOSE: quiet, then loud — the hop the level climbs, its share is above the steady whole.
+	{
+		std::vector<float> step = noise(frames / 10, 0.5f);
+		for (size_t i = 0; i < step.size() / 2; ++i) {
+			step[i] *= 0.01f;
+		}
+		Engine o;
+		o.prepare(kSampleRate);
+		double most = 0.0;
+		const size_t onsetAt = step.size() / 2;
+		for (size_t i = 0; i < step.size(); i += 256) {
+			std::vector<float> l(step.begin() + static_cast<std::ptrdiff_t>(i), step.begin() + static_cast<std::ptrdiff_t>(std::min(step.size(), i + 256)));
+			std::vector<float> r = l;
+			o.setTarget(s);
+			o.processStereo(l.data(), r.data(), static_cast<int>(l.size()));
+			if (i >= onsetAt && i < onsetAt + 4800) {
+				most = std::max(most, o.blobShareForTest());
+			}
+		}
+		CHECK(most > 1.5);
+	}
 	// BLOBS 0: none, and no splats.
 	candle::Settings calm = s;
 	calm.blobs = 0.0f;
@@ -760,8 +798,17 @@ TEST_CASE("the mixer: each generator at its fader's square — the wax, the blob
 		s.waxLevel = 0.0f;
 		const Run blobs = run(s).first;
 		CHECK(rms(blobs.left, 0, frames) > 1.0e-4);
-		candle::Settings none = s;
-		none.blobLevel = 0.0f;
+		// THE SPLATS ARE SPLAT's: the blobs' fall down, what is left is their droplets and bursts, and Splat's fader at
+		// its square — to four times (+12 dB) at its top.
+		candle::Settings splats = s;
+		splats.blobLevel = 0.0f;
+		const Run only = run(splats).first;
+		CHECK(rms(only.left, 0, frames) > 1.0e-5);
+		candle::Settings loud = splats;
+		loud.splatLevel = static_cast<float>(candle::kSplatLevelMax);
+		CHECK(ratio(run(loud).first, only) == doctest::Approx(4.0).scale(0.0).epsilon(1e-3));
+		candle::Settings none = splats;
+		none.splatLevel = 0.0f;
 		for (const float v : run(none).first.left) {
 			REQUIRE(v == 0.0f);
 		}

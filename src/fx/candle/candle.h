@@ -85,6 +85,7 @@ public:
 	[[nodiscard]] uint64_t lightsForTest() const noexcept { return lights_; }
 	/// EVERY LIGHT ASKED FOR (a feed's or the Trig's, before a hop gathers them), and the sample of the last.
 	[[nodiscard]] uint64_t asksForTest() const noexcept { return asks_; }
+	[[nodiscard]] double blobShareForTest() const noexcept { return blobShare_; }
 	[[nodiscard]] uint64_t lastAskAtForTest() const noexcept { return lastAskAt_; }
 	[[nodiscard]] uint64_t hitsForTest() const noexcept { return hits_; }
 	[[nodiscard]] uint64_t blobsForTest() const noexcept { return blobCount_; }
@@ -386,6 +387,8 @@ private:
 	mod::TrigEdge trigEdge_ {};
 	bool trigRose_ = false;
 	uint64_t asks_ = 0;
+	double blobShare_ = 0.0;    ///< this hop's blob chance over the steady rate (`blobShareOf`)
+	double blobLevelWas_ = 0.0; ///< the input's slow level at the last hop
 	uint64_t lastAskAt_ = 0;
 	uint64_t samplesSeen_ = 0;
 	// THE CLOCK: beats since reset (or the song's, while the host says), and the step last lit on.

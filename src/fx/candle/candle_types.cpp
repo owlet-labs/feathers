@@ -76,6 +76,7 @@ Row rowOf(const State& state) {
 	put(Param::Flicker, s.flicker);
 	put(Param::WaxLevel, s.waxLevel);
 	put(Param::BlobLevel, s.blobLevel);
+	put(Param::SplatLevel, s.splatLevel);
 	put(Param::SmokeLevel, s.smokeLevel);
 	put(Param::Noise, s.noise);
 	put(Param::Play, s.play ? 1.0f : 0.0f);
@@ -145,6 +146,7 @@ State stateOf(const Row& row, size_t fieldsPresent) {
 	s.flicker = read(Param::Flicker);
 	s.waxLevel = read(Param::WaxLevel);
 	s.blobLevel = read(Param::BlobLevel);
+	s.splatLevel = read(Param::SplatLevel);
 	s.smokeLevel = read(Param::SmokeLevel);
 	s.noise = read(Param::Noise);
 	s.play = read(Param::Play) >= 0.5f;

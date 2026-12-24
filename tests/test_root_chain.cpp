@@ -2694,19 +2694,22 @@ TEST_CASE("fm stack: the note limit is the parts budget over the sum of the lane
 	CHECK(feathers::fmVoiceLimit(5, 4) == 5);
 }
 
-TEST_CASE("fm stack: a Poly-off lane with Count 8 plays its stack: a tone at the note and one at the fan's edge, as the same lane with Poly on does") {
+TEST_CASE("fm stack: a Poly-off lane with Count 8 plays its stack: a tone at each edge of the fan, as the same lane with Poly on does") {
 	Road off = oneSine(8, 50.0f, 0.0f);
 	off.stackLane[0].poly = false;
 	const Heard a = throughTheSynth(off);
 	Road on = oneSine(8, 50.0f, 0.0f);
 	const Heard b = throughTheSynth(on);
 	const size_t from = 96000;
-	const double centre = toneEnergy(a.left, from, kWin, 440.0);
-	REQUIRE(centre > 1.0e-4); // it sounds, at the note
-	const double edgeOff = toneEnergy(a.left, from, kWin, partHz(440.0, 0, 8, 50.0));
-	const double edgeOn = toneEnergy(b.left, from, kWin, partHz(440.0, 0, 8, 50.0));
-	CHECK(edgeOff > 0.02 * centre); // the fan's lowest part is there with Poly off
-	CHECK(edgeOff == doctest::Approx(edgeOn).epsilon(0.05)); // and is the part Poly on plays
+	for (const int part : { 0, 7 }) {
+		CAPTURE(part);
+		const double hz = partHz(440.0, part, 8, 50.0);
+		const double edgeOn = toneEnergy(b.left, from, kWin, hz);
+		const double edgeOff = toneEnergy(a.left, from, kWin, hz);
+		REQUIRE(edgeOn > 1.0e-6); // the control: the part is heard with Poly on
+		CHECK(edgeOff > 0.5 * edgeOn); // and with Poly off (the old rule played one part at the note and none here)
+		CHECK(edgeOff == doctest::Approx(edgeOn).epsilon(0.05));
+	}
 }
 
 TEST_CASE("fm stack: Count 1 with Detune and Spread set is bit-identical to a patch without them, and Count changes allocate nothing on the audio thread") {

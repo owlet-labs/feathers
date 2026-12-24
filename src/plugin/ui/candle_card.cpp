@@ -65,12 +65,13 @@ CandleCard::CandleCard(backplane::DeviceHost& host, WidgetRegistry& registry, De
 	trig_ = std::make_unique<TrigPad>(control(cdl::Param::Trig),
 	                                  [&host, id](uint32_t& fires) { return candleLightFires(host, id, fires); });
 	hits_ = std::make_unique<SwitchChip>(control(cdl::Param::FeedHits), "Hits");
+	notes_ = std::make_unique<SwitchChip>(control(cdl::Param::FeedNotes), "Notes");
 	catch_ = candleBox(control(cdl::Param::Catch), "Catch");
 	splat_ = candleBox(control(cdl::Param::Splat), "Splat");
 	restart_ = candleBox(control(cdl::Param::Restart), "Restart");
 	for (visage::Frame* f : std::initializer_list<visage::Frame*> { wick_.get(), wax_.get(), stopTime_.get(), view_.get(), drip_.get(),
 	                                                                blobs_.get(), halo_.get(), mix_.get(), trig_.get(),
-	                                                                hits_.get(), catch_.get(), splat_.get(), restart_.get() }) {
+	                                                                hits_.get(), notes_.get(), catch_.get(), splat_.get(), restart_.get() }) {
 		addChild(f);
 	}
 
@@ -169,8 +170,14 @@ void CandleCard::layOut() {
 	// wick has, the others hidden (each is gated on the wick, or on the card belongs with it: the honesty rule).
 	trig_->setBounds(left + 0.5f * (kPadCell - TrigPad::kDiameter), lightsY + 0.5f * (ValueBox::kHeight - TrigPad::kDiameter),
 	                 TrigPad::kDiameter, TrigPad::kDiameter);
-	hits_->setBounds(left + kPadCell + 4.0f, lightsY + 0.5f * (ValueBox::kHeight - SwitchChip::kHeight), kChipWidth,
-	                 SwitchChip::kHeight);
+	// MARBLE RUN's FEEDS beside it: Hits and Notes (the Clock, its Rate and Poisson are the window's: the card has room
+	// for two beside the wick's box).
+	const float chipsY = lightsY + 0.5f * (ValueBox::kHeight - SwitchChip::kHeight);
+	SwitchChip* feeds[] = { hits_.get(), notes_.get() };
+	for (size_t i = 0; i < 2; ++i) {
+		feeds[i]->setBounds(left + kPadCell + 4.0f + static_cast<float>(i) * (kFeedChipWidth + 4.0f), chipsY, kFeedChipWidth,
+		                    SwitchChip::kHeight);
+	}
 	const int w = laidOutWick_;
 	ValueBox* boxes[] = { catch_.get(), splat_.get(), restart_.get() };
 	const int wicks[] = { static_cast<int>(cdl::Wick::Freeze), static_cast<int>(cdl::Wick::Melt), static_cast<int>(cdl::Wick::Stop) };
@@ -178,7 +185,8 @@ void CandleCard::layOut() {
 		boxes[i]->setBounds(left + width - kModeWidth, lightsY, kModeWidth, ValueBox::kHeight);
 		boxes[i]->setVisible(open && w == wicks[i]);
 	}
-	for (visage::Frame* f : std::initializer_list<visage::Frame*> { wick_.get(), view_.get(), trig_.get(), hits_.get() }) {
+	for (visage::Frame* f : std::initializer_list<visage::Frame*> { wick_.get(), view_.get(), trig_.get(), hits_.get(),
+	                                                                notes_.get() }) {
 		f->setVisible(open);
 	}
 }
@@ -222,6 +230,7 @@ visage::Frame* CandleCard::widgetForTest(cdl::Param p) const {
 	case cdl::Param::Mix: return mix_.get();
 	case cdl::Param::Trig: return trig_.get();
 	case cdl::Param::FeedHits: return hits_.get();
+	case cdl::Param::FeedNotes: return notes_.get();
 	case cdl::Param::Catch: return catch_.get();
 	case cdl::Param::Splat: return splat_.get();
 	case cdl::Param::Restart: return restart_.get();

@@ -58,6 +58,10 @@ enum class Param : int {
 	Enabled,
 	Wick,     ///< Freeze, Melt or Stop (`Wick`)
 	FeedHits, ///< Off/On: a hit in the input is a light (Freeze: catch; Melt: a blob; Stop: brake)
+	FeedClock, ///< Off/On: the clock lights it every Rate, while the input sounds (Marble Run's feed)
+	FeedNotes, ///< Off/On: a played note lights it, on its own sample (`fx/note_onsets.h`)
+	Rate,      ///< the clock's step, a musical division (Clock only)
+	Poisson,   ///< Off/On: the clock's lights fall at random, Rate's step their average gap (Clock only)
 	Trig,     ///< the house Trig (`mod/trig.h`): a rise is a light; in Stop, held, it holds the tape stopped
 	Catch,    ///< log2(seconds): how much of the moment a Freeze light takes (Freeze only)
 	Restart,  ///< log2(seconds): the spin back up after a Stop; at the bottom, a cut (Stop only)
@@ -118,6 +122,14 @@ inline constexpr int16_t kWickControl = static_cast<int16_t>(Param::Wick);
 inline constexpr uint32_t kFreezeBit = 1u << static_cast<unsigned>(Wick::Freeze);
 inline constexpr uint32_t kMeltBit = 1u << static_cast<unsigned>(Wick::Melt);
 inline constexpr uint32_t kStopBit = 1u << static_cast<unsigned>(Wick::Stop);
+/// WHAT LIGHTS IT: Marble Run's three feeds, each its own toggle, and the Trig always. The clock's Rate and Poisson are
+/// gated on Clock.
+inline constexpr int16_t kFeedClockControl = static_cast<int16_t>(Param::FeedClock);
+inline constexpr uint32_t kFeedOn = 1u << 1;
+inline constexpr size_t kDefaultRate = 9; // 1/8
+inline constexpr double kFallbackSecondsPerBeat = 0.5;
+/// THE CLOCK LIGHTS ONLY WHILE THE INPUT SOUNDS: its onset follower or its sample above this.
+inline constexpr float kClockFloor = 1.0e-3f;
 
 /// THE RECORD's NOISE: four kinds and Record, all four together.
 enum class NoiseKind : int { Crackle, Digicrack, Hiss, Rumble, Sputter, Record, kCount };
@@ -616,6 +628,27 @@ inline constexpr fx::ParamDesc kParamDescs[] = {
 	 .modulatable = false, .offsetsMayLeaveRange = false,
 	 .tooltip = "Every hit in the sound coming in is a light: it freezes a moment (Freeze), knocks a blob off (Melt) or "
 	            "stops the tape (Stop)", .shortName = "Hits"},
+	{.key = "candle_clock", .name = "Wax Clock",
+	 .min = 0.0, .max = 1.0, .def = 0.0, .stepped = true, .unit = fx::ParamUnit::Choice, .names = kOffOnNames,
+	 .modulatable = false, .offsetsMayLeaveRange = false,
+	 .tooltip = "A light every Rate, on the song's grid, while sound is coming in: it freezes, knocks a blob off or stops "
+	            "the tape", .shortName = "Clock"},
+	{.key = "candle_notes", .name = "Wax Notes",
+	 .min = 0.0, .max = 1.0, .def = 0.0, .stepped = true, .unit = fx::ParamUnit::Choice, .names = kOffOnNames,
+	 .modulatable = false, .offsetsMayLeaveRange = false,
+	 .tooltip = "A light on every note played into this lane, on the note's own sample — a pattern's steps light it",
+	 .shortName = "Notes"},
+	{.key = "candle_rate", .name = "Wax Rate",
+	 .min = 0.0, .max = static_cast<double>(device::kDivisionCount) - 1.0, .def = static_cast<double>(kDefaultRate),
+	 .stepped = true, .unit = fx::ParamUnit::Choice, .names = device::kDivisionNames,
+	 .modulatable = false, .offsetsMayLeaveRange = false,
+	 .tooltip = "How often the clock lights the candle, on the song's grid",
+	 .gateControl = kFeedClockControl, .gateMask = kFeedOn, .shortName = "Rate"},
+	{.key = "candle_poisson", .name = "Wax Poisson",
+	 .min = 0.0, .max = 1.0, .def = 0.0, .stepped = true, .unit = fx::ParamUnit::Choice, .names = kOffOnNames,
+	 .modulatable = false, .offsetsMayLeaveRange = false,
+	 .tooltip = "The clock's lights at random rather than on the grid, Rate apart on average",
+	 .gateControl = kFeedClockControl, .gateMask = kFeedOn, .shortName = "Poisson"},
 	mod::trigParamDesc("candle_trig", "Wax Trig",
 	                   mod::trigTooltip<"A light when it rises — from a route, or a press on the pad. In Stop, the tape stays stopped while it is held.">()),
 	{.key = "candle_catch", .name = "Wax Catch",
@@ -867,6 +900,10 @@ struct Settings {
 	bool enabled = true;
 	int wick = static_cast<int>(Wick::Melt);
 	bool feedHits = false;
+	bool feedClock = false;
+	bool feedNotes = false;
+	int rate = static_cast<int>(kDefaultRate);
+	bool poisson = false;
 	float trig = 0.0f;
 	float catchLog2 = static_cast<float>(kCatchLog2Default);
 	float restart = static_cast<float>(kRestartLog2Default);
@@ -959,6 +996,7 @@ static_assert(static_cast<size_t>(Reading::kCount) <= 224, "the readings store h
 
 extern const device::AudioOps kAudioOps;
 extern const device::TextOps kTextOps;
+extern const device::NoteOps kNoteOps;
 
 inline constexpr device::Descriptor kDescriptor {
 	.traits = kTraits,
@@ -966,6 +1004,7 @@ inline constexpr device::Descriptor kDescriptor {
 	.outputs = {},
 	.audio = &kAudioOps,
 	.text = &kTextOps,
+	.notes = &kNoteOps,
 	.category = device::Category::Pitch,
 };
 

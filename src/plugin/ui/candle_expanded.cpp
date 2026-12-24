@@ -45,6 +45,10 @@ CandleExpanded::CandleExpanded(backplane::DeviceHost& host, WidgetRegistry& regi
 	trig_ = std::make_unique<TrigPad>(control(cdl::Param::Trig),
 	                                  [&host, id](uint32_t& fires) { return candleLightFires(host, id, fires); });
 	hits_ = std::make_unique<SwitchChip>(control(cdl::Param::FeedHits), "Hits");
+	notes_ = std::make_unique<SwitchChip>(control(cdl::Param::FeedNotes), "Notes");
+	clock_ = std::make_unique<SwitchChip>(control(cdl::Param::FeedClock), "Clock");
+	poisson_ = std::make_unique<SwitchChip>(control(cdl::Param::Poisson), "Poisson");
+	rate_ = std::make_unique<ValueBox>(control(cdl::Param::Rate), "Rate");
 	catch_ = candleBox(control(cdl::Param::Catch), "Catch");
 	restart_ = candleBox(control(cdl::Param::Restart), "Restart");
 	stopTime_ = candleBox(control(cdl::Param::StopTime), "Stop Time");
@@ -89,7 +93,8 @@ CandleExpanded::CandleExpanded(backplane::DeviceHost& host, WidgetRegistry& regi
 	         heat_.get(), wax_.get(), drip_.get(), smear_.get(), blobs_.get(), blobSize_.get(), splat_.get(), pool_.get(),
 	         smoke_.get(), flicker_.get(), noise_.get(), play_.get(), noiseKind_.get(), shape_.get(), noiseFilter_.get(),
 	         grit_.get(), cut_.get(), wear_.get(), wow_.get(),
-	         seed_.get(), mix_.get(), waxLevel_.get(), blobLevel_.get(), smokeLevel_.get() }) {
+	         seed_.get(), mix_.get(), waxLevel_.get(), blobLevel_.get(), smokeLevel_.get(), notes_.get(), clock_.get(),
+	         poisson_.get(), rate_.get() }) {
 		addChild(f);
 	}
 	hp_->addTo(*this);
@@ -186,25 +191,36 @@ void CandleExpanded::layOut() {
 	view_->setBounds(left, y, width, pictureHeight);
 	y += pictureHeight + kRowGap;
 
-	// WICK: what becomes wax, what lights it, and the wick's own controls (Catch in Freeze; Restart, Stop Time and Back
-	// in Stop, Restart in Catch's cell). HEAD: where around you.
+	// WICK: what becomes wax and the wick's own controls (Catch in Freeze; Restart, Stop Time and Back in Stop, Restart in
+	// Catch's cell, Back under Stop Time). LIGHT: what lights it — the Trig, Marble Run's feeds (Hits and Notes in one
+	// cell, Clock and its Poisson in the next) and the clock's Rate. HEAD: where around you.
 	wickY_ = y;
 	y += kLabelHeight;
 	const float boxY = y + (kCellHeight - ValueBox::kHeight) * 0.5f;
-	const float chipY = y + (kCellHeight - SwitchChip::kHeight) * 0.5f;
+	// TWO IN A CELL: the upper above the middle and the lower below it, kStackGap apart.
+	const float pairTop = y + 0.5f * kCellHeight - 0.5f * kStackGap - SwitchChip::kHeight;
+	const float pairLow = y + 0.5f * kCellHeight + 0.5f * kStackGap;
 	wick_->setBounds(left + 4.0f, y + (kCellHeight - kSegmentHeight) * 0.5f, 3.0f * kCell - 8.0f, kSegmentHeight);
-	trig_->setBounds(left + 3.0f * kCell + 0.5f * (kCell - TrigPad::kDiameter), y + 0.5f * (kCellHeight - TrigPad::kDiameter),
-	                 TrigPad::kDiameter, TrigPad::kDiameter);
-	hits_->setBounds(left + 4.0f * kCell + 4.0f, chipY, kCell - 8.0f, SwitchChip::kHeight);
-	catch_->setBounds(left + 5.0f * kCell, boxY, kCell - 6.0f, ValueBox::kHeight);
-	restart_->setBounds(left + 5.0f * kCell, boxY, kCell - 6.0f, ValueBox::kHeight);
-	stopTime_->setBounds(left + 6.0f * kCell, boxY, kCell - 6.0f, ValueBox::kHeight);
-	back_->setBounds(left + 7.0f * kCell + 4.0f, chipY, kCell - 8.0f, SwitchChip::kHeight);
+	catch_->setBounds(left + 3.0f * kCell, boxY, kCell - 6.0f, ValueBox::kHeight);
+	restart_->setBounds(left + 3.0f * kCell, boxY, kCell - 6.0f, ValueBox::kHeight);
+	const float boxTop = y + 0.5f * (kCellHeight - ValueBox::kHeight - kStackGap - SwitchChip::kHeight);
+	stopTime_->setBounds(left + 4.0f * kCell, boxTop, kCell - 6.0f, ValueBox::kHeight);
+	back_->setBounds(left + 4.0f * kCell + 4.0f, boxTop + ValueBox::kHeight + kStackGap, kCell - 8.0f, SwitchChip::kHeight);
 	catch_->setVisible(isLive(cdl::Param::Catch));
 	restart_->setVisible(isLive(cdl::Param::Restart));
 	stopTime_->setVisible(isLive(cdl::Param::StopTime));
 	back_->setVisible(isLive(cdl::Param::Back));
-	headX_ = left + 8.0f * kCell + kGroupGap;
+	lightX_ = left + 5.0f * kCell + kGroupGap;
+	trig_->setBounds(lightX_ + 0.5f * (kCell - TrigPad::kDiameter), y + 0.5f * (kCellHeight - TrigPad::kDiameter),
+	                 TrigPad::kDiameter, TrigPad::kDiameter);
+	hits_->setBounds(lightX_ + kCell + 4.0f, pairTop, kCell - 8.0f, SwitchChip::kHeight);
+	notes_->setBounds(lightX_ + kCell + 4.0f, pairLow, kCell - 8.0f, SwitchChip::kHeight);
+	clock_->setBounds(lightX_ + 2.0f * kCell + 4.0f, pairTop, kCell - 8.0f, SwitchChip::kHeight);
+	poisson_->setBounds(lightX_ + 2.0f * kCell + 4.0f, pairLow, kCell - 8.0f, SwitchChip::kHeight);
+	poisson_->setVisible(isLive(cdl::Param::Poisson));
+	rate_->setBounds(lightX_ + 3.0f * kCell, boxY, kCell - 6.0f, ValueBox::kHeight);
+	rate_->setVisible(isLive(cdl::Param::Rate));
+	headX_ = lightX_ + 4.0f * kCell + kGroupGap;
 	halo_->setBounds(headX_, y, kCell, kCellHeight);
 	y += kCellHeight + kRowGap;
 
@@ -308,7 +324,8 @@ bool CandleExpanded::updateContent() {
 void CandleExpanded::draw(visage::Canvas& canvas) {
 	canvas.setColor(kMuted);
 	const visage::Font label = font(kKnobLabelSize);
-	canvas.text("WICK", label, visage::Font::kLeft, kPad, wickY_, 8.0f * kCell, kLabelHeight);
+	canvas.text("WICK", label, visage::Font::kLeft, kPad, wickY_, 5.0f * kCell, kLabelHeight);
+	canvas.text("LIGHT", label, visage::Font::kLeft, lightX_, wickY_, 4.0f * kCell, kLabelHeight);
 	canvas.text("HEAD", label, visage::Font::kLeft, headX_, wickY_, kCell, kLabelHeight);
 	canvas.text("MELT", label, visage::Font::kLeft, kPad, meltY_, 4.0f * kCell, kLabelHeight);
 	canvas.text("BLOBS", label, visage::Font::kLeft, blobsX_, meltY_, 3.0f * kCell, kLabelHeight);
@@ -325,6 +342,10 @@ visage::Frame* CandleExpanded::widgetForTest(cdl::Param p) const {
 	switch (p) {
 	case cdl::Param::Wick: return wick_.get();
 	case cdl::Param::FeedHits: return hits_.get();
+	case cdl::Param::FeedNotes: return notes_.get();
+	case cdl::Param::FeedClock: return clock_.get();
+	case cdl::Param::Poisson: return poisson_.get();
+	case cdl::Param::Rate: return rate_.get();
 	case cdl::Param::Trig: return trig_.get();
 	case cdl::Param::Catch: return catch_.get();
 	case cdl::Param::Restart: return restart_.get();

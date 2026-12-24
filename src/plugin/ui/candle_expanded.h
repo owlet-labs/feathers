@@ -83,6 +83,7 @@ public:
 	static constexpr float kCell = 60.0f;
 	static constexpr float kGroupGap = 24.0f;
 	static constexpr float kLabelHeight = 12.0f;
+	static constexpr float kStackGap = 6.0f; ///< two in one cell: between them
 	static constexpr float kChipWidth = 64.0f;
 	static constexpr float kSegmentHeight = 18.0f;
 	static constexpr float kPictureHeight = 260.0f;
@@ -109,6 +110,7 @@ private:
 	int laidOutKey_ = -1;
 	float wickY_ = 0.0f; ///< where the group labels sit, for `draw`
 	float headX_ = 0.0f;
+	float lightX_ = 0.0f;
 	float meltY_ = 0.0f;
 	float blobsX_ = 0.0f;
 	float poolX_ = 0.0f;
@@ -124,6 +126,10 @@ private:
 	std::unique_ptr<SegmentedControl> wick_;
 	std::unique_ptr<TrigPad> trig_;
 	std::unique_ptr<SwitchChip> hits_;
+	std::unique_ptr<SwitchChip> notes_;
+	std::unique_ptr<SwitchChip> clock_;
+	std::unique_ptr<SwitchChip> poisson_;
+	std::unique_ptr<ValueBox> rate_;
 	std::unique_ptr<ValueBox> catch_;
 	std::unique_ptr<ValueBox> restart_;
 	std::unique_ptr<ValueBox> stopTime_;

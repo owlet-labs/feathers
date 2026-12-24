@@ -4,6 +4,10 @@ device candle - schema=1
 param candle candle_enabled unit=choice choice=Off|On
 param candle candle_wick unit=choice choice=Freeze|Melt|Stop
 param candle candle_hits unit=choice choice=Off|On
+param candle candle_clock unit=choice choice=Off|On
+param candle candle_notes unit=choice choice=Off|On
+param candle candle_rate unit=choice choice=1/64|1/64.|1/64T|1/32|1/32.|1/32T|1/16|1/16.|1/16T|1/8|1/8.|1/8T|1/4|1/4.|1/4T|1/2|1/2.|1/2T|1 bar|1 bar.|1 barT|2 bar|2 bar.|2 barT|4 bar|4 bar.|4 barT
+param candle candle_poisson unit=choice choice=Off|On
 param candle candle_trig unit=percent min=0 max=1 stepped=0
 param candle candle_catch unit=log_seconds min=-6.643856189774724 max=0 stepped=0
 param candle candle_restart unit=log_seconds min=-5.643856189774724 max=2 stepped=0

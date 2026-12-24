@@ -86,7 +86,8 @@ public:
 	static constexpr float kWaxWidth = 46.0f;
 	static constexpr float kPadCell = 22.0f;
 	static constexpr float kChipWidth = 52.0f;
-	static constexpr float kModeWidth = 64.0f;
+	static constexpr float kFeedChipWidth = 40.0f; ///< Hits and Notes, two beside the wick's box
+	static constexpr float kModeWidth = 60.0f;
 	static constexpr size_t kCells = 4;
 
 	[[nodiscard]] static float openHeight() { return kCardUnitHeight; }
@@ -118,6 +119,7 @@ private:
 	std::unique_ptr<Knob> mix_;
 	std::unique_ptr<TrigPad> trig_;
 	std::unique_ptr<SwitchChip> hits_;
+	std::unique_ptr<SwitchChip> notes_;
 	std::unique_ptr<ValueBox> catch_;   ///< Freeze's
 	std::unique_ptr<ValueBox> splat_;   ///< Melt's
 	std::unique_ptr<ValueBox> restart_; ///< Stop's

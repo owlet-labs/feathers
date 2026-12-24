@@ -768,6 +768,94 @@ TEST_CASE("the mixer: each generator at its fader's square — the wax, the blob
 	}
 }
 
+TEST_CASE("Wax's feeds, Marble Run's: Clock lights it every Rate while sound comes in, Poisson Rate apart on average, a note on its own sample") {
+	const double spb = candle::kFallbackSecondsPerBeat; // no host clock
+	const double div = feathers::device::kDivisionBeats[candle::kDefaultRate];
+	const double gap = div * spb;
+	const auto asksOver = [&](candle::Settings s, double seconds, float level, std::vector<uint64_t>* at = nullptr) {
+		Engine e;
+		e.prepare(kSampleRate);
+		e.setTarget(s);
+		const int block = 64;
+		const auto frames = static_cast<size_t>(seconds * kSampleRate);
+		std::vector<float> l(block);
+		std::vector<float> r(block);
+		uint64_t was = 0;
+		for (size_t i = 0; i < frames; i += block) {
+			for (int k = 0; k < block; ++k) {
+				l[static_cast<size_t>(k)] = r[static_cast<size_t>(k)] =
+				    level * static_cast<float>(std::sin(2.0 * std::numbers::pi * 300.0 * static_cast<double>(i + static_cast<size_t>(k)) / kSampleRate));
+			}
+			e.processStereo(l.data(), r.data(), block);
+			if (at != nullptr && e.asksForTest() != was) {
+				at->push_back(e.lastAskAtForTest());
+			}
+			was = e.asksForTest();
+		}
+		return e.asksForTest();
+	};
+	candle::Settings s = allWet(candle::Wick::Melt);
+	s.feedClock = true;
+	// ON THE GRID: a light on each line, Rate's step apart, exactly.
+	std::vector<uint64_t> at;
+	const uint64_t clocked = asksOver(s, 4.0, 0.3f, &at);
+	CHECK(std::fabs(static_cast<double>(clocked) - 4.0 / gap) <= 1.0); // the line at 0 may fall before the sine sounds
+	REQUIRE(at.size() >= 3);
+	for (size_t i = 1; i < at.size(); ++i) {
+		CHECK(static_cast<double>(at[i] - at[i - 1]) == doctest::Approx(gap * kSampleRate).scale(0.0).epsilon(1.5 / (gap * kSampleRate)));
+	}
+	// ONLY WHILE SOUND COMES IN.
+	CHECK(asksOver(s, 2.0, 0.0f) == 0);
+	// OFF: nothing.
+	candle::Settings off = s;
+	off.feedClock = false;
+	CHECK(asksOver(off, 2.0, 0.3f) == 0);
+	// POISSON: at random, Rate's step their mean gap — over 60 s within a sixth, and the gaps as uneven as an exponential's
+	// (their spread about their mean, where the grid's is none).
+	candle::Settings p = s;
+	p.poisson = true;
+	std::vector<uint64_t> times;
+	const uint64_t rained = asksOver(p, 60.0, 0.3f, &times);
+	CHECK(static_cast<double>(rained) == doctest::Approx(60.0 / gap).scale(0.0).epsilon(1.0 / 6.0));
+	REQUIRE(times.size() > 20);
+	double mean = 0.0;
+	double sq = 0.0;
+	for (size_t i = 1; i < times.size(); ++i) {
+		const double g = static_cast<double>(times[i] - times[i - 1]);
+		mean += g;
+		sq += g * g;
+	}
+	const double n = static_cast<double>(times.size() - 1);
+	mean /= n;
+	const double cv = std::sqrt(std::max(0.0, sq / n - mean * mean)) / mean;
+	CHECK(cv > 0.6);
+	// NOTES: a note-on lights it on its own sample — in Stop, the tape brakes there; with Notes off, nothing.
+	using NoteEvent = feathers::device::NoteEvent;
+	NoteEvent note {};
+	note.kind = NoteEvent::Kind::On;
+	note.timeSamples = 100;
+	note.velocity = 0.8;
+	for (const bool on : { true, false }) {
+		CAPTURE(on);
+		candle::Settings st = allWet(candle::Wick::Stop);
+		st.feedNotes = on;
+		Engine e;
+		e.prepare(kSampleRate);
+		e.setTarget(st);
+		e.queueNotes(&note, 1);
+		std::vector<float> l(256, 0.2f);
+		std::vector<float> r = l;
+		e.processStereo(l.data(), r.data(), 256);
+		CHECK(e.asksForTest() == (on ? 1u : 0u));
+		if (on) {
+			CHECK(e.lastAskAtForTest() == 100u);
+			CHECK(e.stopPhaseForTest(0) == Engine::StopPhase::Brake);
+		}
+	}
+	CHECK(candle::kDescriptor.notes == &candle::kNoteOps);
+	CHECK(candle::kNoteOps.listensOnly);
+}
+
 TEST_CASE("Crackle: pops at crackleRateOf(age) a second on average, and a scratch every turn, exactly") {
 	candle::Settings s = allWet(candle::Wick::Melt);
 	s.noise = 1.0f;

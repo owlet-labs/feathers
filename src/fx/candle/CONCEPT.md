@@ -25,8 +25,10 @@ Each drip falls at its own place around a head, the way Marble Run's Binaural pl
 hears it a little later and duller. A fall of drips is a scatter of slides around the listener, not a smear in the
 middle.
 
-- **The wick** (what becomes wax): Wick (Freeze, Melt or Stop), and what lights it (in Melt, what knocks a blob off): Hits (every onset in the
-  input), Trig (the house trigger, a rise from a route or a press on the pad), and Catch (how much of the moment a
+- **The wick** (what becomes wax): Wick (Freeze, Melt or Stop), and what lights it (in Melt, what knocks a blob off): Marble Run's feeds, each
+  its own toggle — Hits (every onset in the input), Notes (every note played into the lane, on its own sample), Clock
+  (every Rate on the song's grid while sound comes in, or with Poisson at random, Rate apart on average) — and Trig (the
+  house trigger, a rise from a route or a press on the pad, whatever the feeds are), and Catch (how much of the moment a
   light takes, from one instant to a short phrase averaged into one layer; Freeze only), and Restart (how the tape comes back
   after a Stop: a spin-up of that time, or a cut at 0; Stop only).
 - **The melt** (how the wax falls): Heat (how fast drips run; a handle on the picture, the flame), Burn (how long the

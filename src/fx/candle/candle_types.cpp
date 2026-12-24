@@ -54,6 +54,10 @@ Row rowOf(const State& state) {
 	put(Param::Enabled, s.enabled ? 1.0f : 0.0f);
 	put(Param::Wick, static_cast<float>(s.wick));
 	put(Param::FeedHits, s.feedHits ? 1.0f : 0.0f);
+	put(Param::FeedClock, s.feedClock ? 1.0f : 0.0f);
+	put(Param::FeedNotes, s.feedNotes ? 1.0f : 0.0f);
+	put(Param::Rate, static_cast<float>(s.rate));
+	put(Param::Poisson, s.poisson ? 1.0f : 0.0f);
 	put(Param::Trig, s.trig);
 	put(Param::Catch, s.catchLog2);
 	put(Param::Restart, s.restart);
@@ -115,6 +119,10 @@ State stateOf(const Row& row, size_t fieldsPresent) {
 	s.enabled = read(Param::Enabled) >= 0.5f;
 	s.wick = std::clamp(readInt(Param::Wick), 0, static_cast<int>(kWicks) - 1);
 	s.feedHits = read(Param::FeedHits) >= 0.5f;
+	s.feedClock = read(Param::FeedClock) >= 0.5f;
+	s.feedNotes = read(Param::FeedNotes) >= 0.5f;
+	s.rate = std::clamp(readInt(Param::Rate), 0, static_cast<int>(device::kDivisionCount) - 1);
+	s.poisson = read(Param::Poisson) >= 0.5f;
 	s.trig = read(Param::Trig);
 	s.catchLog2 = read(Param::Catch);
 	s.restart = read(Param::Restart);

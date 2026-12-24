@@ -22,7 +22,9 @@
 
 #pragma once
 
+#include "dsp/random_events.h"
 #include "fx/candle/candle_types.h"
+#include "fx/note_onsets.h"
 #include "fx/dyn/meter_ramp.h"
 
 #include <array>
@@ -53,6 +55,15 @@ public:
 	void processMono(float* mono, int frames) noexcept;
 
 	void setReadingsSink(const device::ReadingsSink& sink) noexcept { sink_ = sink; }
+	/// THE SONG's CLOCK, held for the next block (Marble Run's pattern).
+	void setTransportClock(const device::TransportClock& clock) noexcept { clock_ = clock; }
+	/// THE NOTES' ROAD (`fx/note_onsets.h`): the block's events, queued only while Notes is on.
+	void queueNotes(const device::NoteEvent* in, size_t count) noexcept {
+		if (target_.feedNotes) {
+			notes_.queue(in, count);
+		}
+	}
+	void setTickPhase(int phase) noexcept { notes_.setTickPhase(phase); }
 
 	/// SOUND TO COME: a layer of wax still sounding, the overlap-add still emptying, a Stop band not live, or the HP
 	/// Wet's ring within its quiet of the last sound out.
@@ -72,6 +83,9 @@ public:
 	[[nodiscard]] int fftSizeForTest() const noexcept { return n_; }
 	[[nodiscard]] int hopForTest() const noexcept { return hop_; }
 	[[nodiscard]] uint64_t lightsForTest() const noexcept { return lights_; }
+	/// EVERY LIGHT ASKED FOR (a feed's or the Trig's, before a hop gathers them), and the sample of the last.
+	[[nodiscard]] uint64_t asksForTest() const noexcept { return asks_; }
+	[[nodiscard]] uint64_t lastAskAtForTest() const noexcept { return lastAskAt_; }
 	[[nodiscard]] uint64_t hitsForTest() const noexcept { return hits_; }
 	[[nodiscard]] uint64_t blobsForTest() const noexcept { return blobCount_; }
 	[[nodiscard]] uint64_t blobDrawsForTest() const noexcept { return blobDraws_; }
@@ -360,6 +374,17 @@ private:
 
 	mod::TrigEdge trigEdge_ {};
 	bool trigRose_ = false;
+	uint64_t asks_ = 0;
+	uint64_t lastAskAt_ = 0;
+	uint64_t samplesSeen_ = 0;
+	// THE CLOCK: beats since reset (or the song's, while the host says), and the step last lit on.
+	device::TransportClock clock_ {};
+	double beats_ = 0.0;
+	int64_t lastStep_ = 0;
+	int clockRate_ = -1;
+	bool resyncPending_ = true;
+	fx::NoteOnsets notes_ {};
+	dsp::RandomEvents poisson_ {}; ///< the clock's lights under Poisson, its own stream from the seed
 	bool lightPending_ = false;
 	uint64_t hits_ = 0;
 	uint64_t lights_ = 0;

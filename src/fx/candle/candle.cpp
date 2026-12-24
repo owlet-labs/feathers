@@ -108,6 +108,7 @@ void Candle::release() noexcept {
 void Candle::prepare(double sampleRate) {
 	release();
 	sampleRate_ = sampleRate > 0.0 ? sampleRate : 48000.0;
+	poisson_.setSampleRate(sampleRate_);
 	// THE ONLY ALLOCATIONS: the transform, the layers, the Stop bands' tape.
 	n_ = fftSizeFor(sampleRate_);
 	hop_ = n_ / kOverlap;
@@ -246,6 +247,7 @@ void Candle::seedFrom(int seed) noexcept {
 	flickRng_ = hash32(static_cast<uint64_t>(static_cast<uint32_t>(seed)) ^ 0x666c616d65ull) | 1u;
 	noiseRng_ = hash32(static_cast<uint64_t>(static_cast<uint32_t>(seed)) ^ 0x7265636f7264ull) | 1u;
 	bedRng_ = hash32(static_cast<uint64_t>(static_cast<uint32_t>(seed)) ^ 0x626564ull) | 1u;
+	poisson_.seed(static_cast<uint64_t>(static_cast<uint32_t>(seed)) ^ 0x63616e646c65ull);
 	for (size_t i = 0; i < scratchAt_.size(); ++i) {
 		scratchAt_[i] = hash32(static_cast<uint64_t>(static_cast<uint32_t>(seed)) * 31u + 101u + i) / 4294967296.0;
 		scratchSize_[i] = 0.06 + 0.2 * (hash32(static_cast<uint64_t>(static_cast<uint32_t>(seed)) * 37u + 211u + i) / 4294967296.0);
@@ -285,6 +287,12 @@ void Candle::reset() noexcept {
 	sinceHit_ = minHitSamples_;
 	trigEdge_.reset();
 	trigRose_ = lightPending_ = false;
+	asks_ = lastAskAt_ = samplesSeen_ = 0;
+	beats_ = 0.0;
+	lastStep_ = 0;
+	clockRate_ = -1;
+	resyncPending_ = true;
+	notes_ = {};
 	hits_ = lights_ = blobCount_ = blobDraws_ = splatCount_ = dropletCount_ = folds_ = framesRun_ = 0;
 	ringPower_ = {};
 	ringRunning_ = {};
@@ -1165,6 +1173,18 @@ void Candle::beginBlock() noexcept {
 	if (trigEdge_.step(target_.trig)) {
 		trigRose_ = true;
 	}
+	// THE CLOCK TAKES THE SONG's BEAT while the host says one, so its lights sit on the song's grid; else it counts its own.
+	const int rate = std::clamp(target_.rate, 0, static_cast<int>(device::kDivisionCount) - 1);
+	const double div = device::kDivisionBeats[static_cast<size_t>(rate)];
+	if (std::isfinite(clock_.songPositionBeats)) {
+		beats_ = clock_.songPositionBeats;
+	}
+	if (resyncPending_ || rate != clockRate_) {
+		// A BLOCK STARTING ON A GRID LINE lights on its first sample; one between lines waits for the next.
+		lastStep_ = static_cast<int64_t>(std::ceil(beats_ / div)) - 1;
+		clockRate_ = rate;
+		resyncPending_ = false;
+	}
 }
 
 void Candle::stopLight(bool fromHit) noexcept {
@@ -1520,6 +1540,13 @@ void Candle::processFrames(float* left, float* right, int frames, bool mono) noe
 		stopHold_ = -1;
 	}
 	const bool trigHeld = target_.trig >= mod::kTrigFireLevel;
+	const double spb = clock_.haveTempo() ? clock_.secondsPerBeat : kFallbackSecondsPerBeat;
+	const double beatsPerSample = 1.0 / (spb * sampleRate_);
+	const double div = device::kDivisionBeats[static_cast<size_t>(std::max(0, clockRate_))];
+	notes_.begin();
+	dsp::RandomEventSettings poissonSettings {};
+	poissonSettings.timing = dsp::EventTiming::Poisson;
+	poissonSettings.rateHz = 1.0 / std::max(1.0e-6, div * spb);
 	for (int f = 0; f < frames; ++f) {
 		if (tickPhase_ == 0) {
 			latch();
@@ -1561,8 +1588,27 @@ void Candle::processFrames(float* left, float* right, int frames, bool mono) noe
 		else if (!armed_ && onsetFast_ < kRearmRatio * onsetSlow_) {
 			armed_ = true;
 		}
+		// MARBLE RUN's OTHER FEEDS, each a light as a hit is: the clock on every grid line it crosses (or under Poisson at
+		// random, Rate's step their mean gap), while the input sounds; a played note on its own sample.
+		const int64_t step = static_cast<int64_t>(std::floor(beats_ / div));
+		const bool sounding = std::max(onsetFast_, std::fabs(mid)) > kClockFloor;
+		if (step != lastStep_) {
+			lastStep_ = step;
+			hit = hit || (target_.feedClock && !target_.poisson && sounding);
+		}
+		if (target_.feedClock && target_.poisson && poisson_.next(poissonSettings) != 0.0f && sounding) {
+			hit = true;
+		}
+		beats_ += beatsPerSample;
+		if (notes_.dueAt(f) > 0 && target_.feedNotes) {
+			hit = true;
+		}
 		const bool trig = trigRose_;
 		trigRose_ = false;
+		if (trig || hit) {
+			++asks_;
+			lastAskAt_ = samplesSeen_ + static_cast<uint64_t>(f);
+		}
 
 		// THE STOP WICK's LIGHTS, on their sample: a hit brakes for Wax; the Trig brakes while it is held.
 		if (stop) {
@@ -1704,6 +1750,7 @@ void Candle::processFrames(float* left, float* right, int frames, bool mono) noe
 		}
 		quietSamples_ = sound ? 0 : quietSamples_ + 1;
 	}
+	samplesSeen_ += static_cast<uint64_t>(frames);
 	publish();
 }
 
@@ -2281,10 +2328,39 @@ const device::AudioOps kAudioOps {
 		asCandle(storage)->engine.processStereo(left, right, frames);
 	},
 	.processMono = [](void* storage, float* mono, int frames) { asCandle(storage)->engine.processMono(mono, frames); },
+	.setNoteContext = [](void* storage, const device::NoteContext& note) { asCandle(storage)->engine.setTickPhase(note.tickPhase); },
+	.setTransportClock = [](void* storage, const device::TransportClock& clock) {
+		asCandle(storage)->engine.setTransportClock(clock);
+	},
 	.setReadingsSink = [](void* storage, device::ReadingsSink sink) { asCandle(storage)->engine.setReadingsSink(sink); },
 	.holdsTail = [](const void* storage) { return static_cast<const OpsCandle*>(storage)->engine.holdsTail(); },
 };
 
 const device::TextOps kTextOps { .format = &formatText };
+
+const device::NoteOps kNoteOps {
+	.stateBytes = sizeof(OpsCandle),
+	.stateAlign = alignof(OpsCandle),
+	.construct = [](void* storage) { new (storage) OpsCandle {}; },
+	.destruct = [](void* storage) { asCandle(storage)->~OpsCandle(); },
+	// THE NOTE TABLE CARRIES NO LONGEST BLOCK: a rack prepares this object once, through the audio table.
+	.prepare = [](void* storage, double sampleRate) { asCandle(storage)->engine.prepare(sampleRate); },
+	.setFields = [](void* storage, const float* fields, size_t fieldsPresent) {
+		asCandle(storage)->setFields(fields, fieldsPresent);
+	},
+	// **A LISTENER, SO A PASS-THROUGH** (Marble Run's): every note goes on down the chain as it came, and with Notes on its
+	// onsets are queued for the next process call, where each lights the candle on its sample.
+	.processNotes =
+	    [](void* storage, const device::NoteEvent* in, size_t inCount, device::NoteEvent* out, size_t outCapacity,
+	       size_t* outCount) {
+		    const size_t n = std::min(inCount, outCapacity);
+		    std::copy(in, in + n, out);
+		    *outCount = n;
+		    asCandle(storage)->engine.queueNotes(in, n);
+	    },
+	.listensOnly = true,
+	// NOTES OFF IS NO NOTE DEVICE: the host passes it over.
+	.active = [](const void* storage) { return static_cast<const OpsCandle*>(storage)->engine.target().feedNotes; },
+};
 
 } // namespace feathers::fx::candle

@@ -25,6 +25,8 @@
 #include "mod/arp/arp.h"
 #include "mod/arp/arp_core.h"
 #include "mod/arp/arp_types.h"
+#include "fx/drum/drum.h"
+#include "fx/drum/drum_types.h"
 #include "fx/sklitter/sklitter_types.h"
 #include "mod/arp/humanize.h"
 #include "mod/arp/step_emitter.h"
@@ -32,6 +34,10 @@
 #include "mod/tracker/tracker_types.h"
 #include "plugin/device_registry.h"
 #include "plugin/synth.h"
+#include "rack/inner_chain.h"
+#include "rack/parallel_rack.h"
+#include "rack/rack_bridge.h"
+#include "rack/rack_device.h"
 #include "rack/rack_engine.h"
 #include "rack/rack_state.h"
 #include "rack_endpoints.h"
@@ -1031,6 +1037,362 @@ TEST_CASE("arp in the synth: a Tracker to its right hears its steps, one to its 
 	rig.render(12000 + 128, 18000 + 128, 64, 0); // slot 3: 60, the only step sounding
 	CHECK(lane.outputOf(71, 0) == doctest::Approx(0.0f));
 	CHECK(lane.outputOf(70, 0) == doctest::Approx((67.0f - 60.0f) / 24.0f)); // still the chord's top
+}
+
+namespace {
+
+namespace dd = feathers::fx::drumdevice;
+namespace pat = feathers::mod::arp::pat;
+
+/// THE CONTROL TICK'S LENGTH, restated from the platform's contract (`device::kTickWindow`, 64 samples) rather than read
+/// from the synth: a note's `timeSamples` in the lane is its sample's place in the tick, and the synth's tick grid starts at
+/// its first rendered sample, so a note delivered at sample `s` (since construction) carries `s % 64`.
+constexpr uint64_t kTick = 64;
+
+const dd::DrumDsp& laneDrum(const SynthRig& rig) {
+	const void* storage = rig.synth.fxStorageForTagForTest(dd::kTraits.tag);
+	REQUIRE(storage != nullptr);
+	return *static_cast<const dd::DrumDsp*>(storage);
+}
+
+/// A LANE DRUM ON ANY KEY, so every note handed it strikes it (its default is One Key, Note 36): what reaches it is then
+/// counted by its strikes alone.
+feathers::DeviceRow drumRow(feathers::DeviceInstanceId id) {
+	feathers::DeviceRow row = feathers::defaultRowFor(dd::kDescriptor, { id });
+	row.field[static_cast<size_t>(dd::Param::Keys)] = 1.0f; // Any Key
+	return row;
+}
+
+/// `SynthRig::seat`, with the fx lane `rig.chain` names handed to the synth too (`setFxChain`, the audio thread's half of
+/// a chain change; `provisionDevices`, which `seat` calls, is the message thread's), adopted at the render that seats both.
+void seatWithLane(SynthRig& rig, std::initializer_list<feathers::DeviceRow> strip) {
+	rig.strip = feathers::defaultModRack();
+	size_t i = 0;
+	for (const feathers::DeviceRow& r : strip) {
+		rig.strip.device[i++] = r;
+	}
+	rig.strip.count = i;
+	rig.synth.provisionDevices(rig.chain, rig.strip);
+	rig.synth.setModRack(rig.strip);
+	rig.synth.setFxChain(rig.chain);
+	rig.render(0, 64, 64);
+	rig.synth.clearDeliveredForTest();
+	REQUIRE(rig.synth.fxStorageForTagForTest(dd::kTraits.tag) != nullptr);
+}
+
+/// THE ONS THE VOICES WERE HANDED, each checked to carry its sample's place in the tick; how many.
+size_t onsStampedAtTheirSample(const SynthRig& rig) {
+	size_t ons = 0;
+	for (const auto& d : rig.synth.deliveredForTest()) {
+		if (d.event.kind == Kind::On) {
+			++ons;
+		}
+		CAPTURE(d.sample);
+		CHECK(d.event.timeSamples == d.sample % kTick);
+	}
+	return ons;
+}
+
+} // namespace
+
+TEST_CASE("a Drum in the fx lane: a played key strikes it, stamped at its sample's place in the tick, and nothing is dropped as stale") {
+	// THE ANCHOR the cases after this read their stamps against: a host note carries `noteOffsetInTick()`, and that is the
+	// sample's place on a grid that starts at the synth's first sample. Keys at samples that are not on the grid (block 100).
+	SynthRig rig;
+	rig.chain.device[0].row = drumRow(61);
+	rig.chain.count = 1;
+	seatWithLane(rig, {});
+	const int64_t zero = static_cast<int64_t>(rig.synth.samplesRenderedForTest());
+	const int64_t keysAt[] = { 0, 300, 1000, 2301, 4500 };
+	int64_t at = 0;
+	for (size_t k = 0; k < std::size(keysAt); ++k) {
+		rig.render(zero + at, zero + keysAt[k], 100, zero);
+		at = keysAt[k];
+		rig.synth.noteOn(0, 36, static_cast<int32_t>(k + 1), 1.0);
+		rig.render(zero + at, zero + at + 50, 100, zero);
+		rig.synth.noteOff(0, 36, static_cast<int32_t>(k + 1), 0.0);
+		at += 50;
+	}
+	rig.render(zero + at, zero + 6000, 100, zero);
+	CHECK(onsStampedAtTheirSample(rig) == std::size(keysAt));
+	CHECK(laneDrum(rig).strikesForTest() == std::size(keysAt));
+	CHECK(laneDrum(rig).staleDroppedForTest() == 0u);
+}
+
+TEST_CASE("an arp upstream of a Drum (in the fx lane before it, or in the strip): every step strikes the drum, stamped at its sample's place in the tick, none dropped as stale (2026-12-23: a step off the tick's start was dropped)") {
+	// THE STEPS ARE THE ARP'S OWN: the held chord at 120 bpm steps every 6000 samples from 0 ("arp in the synth: its steps reach the
+	// voices on their own samples"), and 6000 is not a multiple of the tick, so every step after the first falls inside one.
+	for (const bool inLane : { true, false }) {
+		for (const int block : { 64, 100, 512 }) {
+			CAPTURE(inLane);
+			CAPTURE(block);
+			SynthRig rig;
+			if (inLane) {
+				rig.chain.device[0].row = arpRow(60, arp::Settings {});
+				rig.chain.device[1].row = drumRow(61);
+				rig.chain.count = 2;
+				seatWithLane(rig, {});
+			}
+			else {
+				rig.chain.device[0].row = drumRow(61);
+				rig.chain.count = 1;
+				seatWithLane(rig, { arpRow(60, arp::Settings {}) });
+			}
+			const int64_t zero = static_cast<int64_t>(rig.synth.samplesRenderedForTest());
+			rig.synth.noteOn(0, 60, 1, 1.0);
+			rig.synth.noteOn(0, 64, 2, 1.0);
+			rig.synth.noteOn(0, 67, 3, 1.0);
+			rig.render(0, 6000 * 4 + 1, block, 0);
+			std::vector<int64_t> steps;
+			for (const auto& d : rig.synth.deliveredForTest()) {
+				if (d.event.kind == Kind::On) {
+					steps.push_back(static_cast<int64_t>(d.sample) - zero);
+				}
+			}
+			CHECK(steps == std::vector<int64_t> { 0, 6000, 12000, 18000, 24000 });
+			CHECK(onsStampedAtTheirSample(rig) == 5u);
+			// EVERY STEP STRUCK THE DRUM (on Any Key, which answers each), and none was thrown away as from a call that never ran.
+			CHECK(laneDrum(rig).strikesForTest() == 5u);
+			CHECK(laneDrum(rig).staleDroppedForTest() == 0u);
+		}
+	}
+}
+
+TEST_CASE("a Pattern in Drum mode upstream of a Drum in the fx lane, on a running transport: each of its steps strikes the drum, none dropped as stale") {
+	SynthRig rig;
+	feathers::DeviceRow p = feathers::defaultRowFor(pat::kDescriptor, { 60 });
+	p.field[pat::at(0, pat::Field::Mode)] = static_cast<float>(pat::Mode::Drum);
+	rig.chain.device[0].row = p;
+	rig.chain.device[1].row = drumRow(61);
+	rig.chain.count = 2;
+	seatWithLane(rig, {});
+	// THE SEATING RENDER PLAYED THE PATTERN'S FIRST STEP (the transport runs from 0) and the log was cleared after it: counted from here.
+	const uint32_t before = laneDrum(rig).strikesForTest();
+	rig.render(64, 48000 * 4, 100, 0);
+	// THE COUNT IS THE PATTERN'S, read from what reached the voices: the drum strikes once for each on it made.
+	const size_t ons = onsStampedAtTheirSample(rig);
+	CHECK(ons >= 4u);
+	CHECK(laneDrum(rig).strikesForTest() - before == ons);
+	CHECK(laneDrum(rig).staleDroppedForTest() == 0u);
+}
+
+TEST_CASE("the rack's own road (`emitPiece`): an arp upstream of a Drum strikes it on every step at host blocks off the tick grid, none dropped as stale, each hit on its step's sample") {
+	namespace backplane = feathers::backplane;
+	constexpr backplane::Axes kAxes { .coreSources = 8, .coreDestinations = 0, .deviceSlots = 4, .outputStride = 8 };
+	// NOT A MULTIPLE OF THE TICK, so most pieces start inside one; and not a divisor of the 6000-sample step, so a step falls inside a
+	// piece rather than at its start (100 put every step on a block's first sample, where a stamp that forgot the offset is still right).
+	constexpr int kBlock = 96;
+	const auto clockAt = [](int64_t sample) {
+		const double spb = 0.5; // 120 bpm
+		device::TransportClock c = device::TransportClock::fromSecondsPerBeat(spb);
+		c.songPositionBeats = static_cast<double>(sample) / kRate / spb;
+		c.songPositionSeconds = c.songPositionBeats * spb;
+		c.playing = true;
+		return backplane::BlockContext { c };
+	};
+	const auto drumOnAnyKey = [](feathers::rack::RackEngine& engine) {
+		const size_t lane = engine.addDevice(dd::kTraits.tag);
+		REQUIRE(lane != feathers::rack::RackEngine::kNoSlot);
+		return lane;
+	};
+	feathers::rack::RackEngine rack(kAxes, feathers::hostCatalogue());
+	rack.prepare(kRate, 4096);
+	REQUIRE(rack.addDevice(arp::kTraits.tag) != feathers::rack::RackEngine::kNoSlot);
+	const size_t drum = drumOnAnyKey(rack);
+	rack.prepare(kRate, 4096);
+	rack.setField(drum, static_cast<size_t>(dd::Param::Keys), 1.0f); // Any Key: every step is the drum's
+	// THE REFERENCE: a lone Drum handed, as HOST notes at the same host-block offsets, exactly what left the arp's chain — the host
+	// road places a note on its sample (the drum's own cases hold it), so its render is where each hit belongs.
+	feathers::rack::RackEngine ref(kAxes, feathers::hostCatalogue());
+	ref.prepare(kRate, 4096);
+	const size_t refDrum = drumOnAnyKey(ref);
+	ref.prepare(kRate, 4096);
+	ref.setField(refDrum, static_cast<size_t>(dd::Param::Keys), 1.0f);
+	std::vector<float> got, want;
+	std::vector<int64_t> steps;
+	std::vector<float> l(kBlock, 0.0f), r(kBlock, 0.0f);
+	for (int64_t at = 0; at < 6000 * 4 + 1000; at += kBlock) {
+		if (at == 0) {
+			std::array<device::NoteEvent, 3> chord {};
+			const int16_t keys[] = { 60, 64, 67 };
+			for (size_t i = 0; i < chord.size(); ++i) {
+				chord[i].kind = Kind::On;
+				chord[i].key = keys[i];
+				chord[i].noteId = static_cast<int32_t>(i + 1);
+				chord[i].velocity = 1.0;
+			}
+			rack.setBlockNotes(chord.data(), chord.size());
+		}
+		else {
+			rack.setBlockNotes(nullptr, 0);
+		}
+		std::fill(l.begin(), l.end(), 0.0f); // a generator ADDS its hit to what comes in: each engine is handed silence
+		std::fill(r.begin(), r.end(), 0.0f);
+		rack.processStereo(l.data(), r.data(), kBlock, clockAt(at));
+		got.insert(got.end(), l.begin(), l.end());
+		const std::span<const device::NoteEvent> left = rack.blockNotesOut();
+		const std::vector<device::NoteEvent> heard(left.begin(), left.end());
+		for (const device::NoteEvent& e : heard) {
+			if (e.kind == Kind::On) {
+				steps.push_back(at + static_cast<int64_t>(e.timeSamples));
+			}
+		}
+		ref.setBlockNotes(heard.data(), heard.size());
+		std::fill(l.begin(), l.end(), 0.0f);
+		std::fill(r.begin(), r.end(), 0.0f);
+		ref.processStereo(l.data(), r.data(), kBlock, clockAt(at));
+		want.insert(want.end(), l.begin(), l.end());
+	}
+	CHECK(steps == std::vector<int64_t> { 0, 6000, 12000, 18000, 24000 });
+	const auto* d = reinterpret_cast<const dd::DrumDsp*>(rack.slotAtLane(drum).storage.get());
+	REQUIRE(d != nullptr);
+	CHECK(d->strikesForTest() == steps.size());
+	CHECK(d->staleDroppedForTest() == 0u);
+	// EACH HIT ON ITS STEP'S SAMPLE: the chain's render is the reference's, to the bit, and the reference rang.
+	size_t firstDiff = got.size();
+	for (size_t i = 0; i < got.size() && firstDiff == got.size(); ++i) {
+		firstDiff = got[i] != want[i] ? i : firstDiff;
+	}
+	CHECK(firstDiff == got.size());
+	CHECK(std::any_of(want.begin(), want.end(), [](float v) { return v != 0.0f; }));
+}
+
+namespace {
+
+/// WHAT A CONTAINER CASE READS: the left channel the synth rendered, each Drum's strikes and stale drops, and the ons the voices were
+/// handed (each checked, as it is collected, to carry its sample's place in the tick).
+struct ContainerRun {
+	std::vector<float> out;
+	std::array<uint32_t, 2> strikes {};
+	std::array<uint32_t, 2> stale {};
+	size_t ons = 0;
+};
+
+enum class Holder { None, Chain, Rack, RackLane };
+
+/// THE FX LANE AS [emitter, Drum A, Drum B] — or with the emitter and Drum A inside a Chain, or inside a Rack's chain, or the emitter in a
+/// Rack's own lane and Drum A in its chain (the lane's notes enter the key routing), and Drum B after the container in the lane. Both Drums on Any Key, so each strikes on every note it is handed. The held chord and the transport as in the
+/// arp's own synth case: a step every 6000 samples, which is no multiple of the tick, so a step falls inside one, inside the container too.
+ContainerRun runThroughContainer(Holder holder, int block) {
+	namespace rk = feathers::rack;
+	SynthRig rig;
+	const char* holderTag = holder == Holder::Chain ? rk::kDeviceDescriptor.traits.tag : rk::parallel::kDescriptor.traits.tag;
+	if (holder == Holder::None) {
+		rig.chain.device[0].row = arpRow(60, arp::Settings {});
+		rig.chain.device[1].row = drumRow(61);
+		rig.chain.device[2].row = drumRow(62);
+		rig.chain.count = 3;
+	}
+	else {
+		rig.chain.device[0].row = feathers::defaultRowFor(*feathers::deviceForTag(holderTag), { 60 });
+		rig.chain.device[1].row = drumRow(62);
+		rig.chain.count = 2;
+	}
+	rig.strip = feathers::defaultModRack();
+	rig.synth.provisionDevices(rig.chain, rig.strip);
+	rig.synth.setModRack(rig.strip);
+	rig.synth.setFxChain(rig.chain);
+	rig.render(0, 64, 64);
+	// THE CONTAINER'S INSIDE, built through its own bridge as its editor builds it: the arp, then Drum A on Any Key.
+	const void* drumA = nullptr;
+	if (holder != Holder::None) {
+		void* surface = const_cast<void*>(rig.synth.fxStorageForTagForTest(holderTag));
+		REQUIRE(surface != nullptr);
+		const bool inRack = holder != Holder::Chain;
+		rk::InnerChain* inside = inRack ? rk::parallel::rackOf(surface)->chainAt(0) : nullptr;
+		rk::RackBridge* bridge = inRack ? (inside != nullptr ? inside->bridge() : nullptr) : rk::bridgeOf(surface);
+		REQUIRE(bridge != nullptr);
+		rk::RackBridge* emitterBridge = bridge;
+		if (holder == Holder::RackLane) {
+			rk::InnerChain* lane = rk::parallel::rackOf(surface)->ensureLane();
+			REQUIRE(lane != nullptr);
+			emitterBridge = lane->bridge();
+		}
+		REQUIRE(emitterBridge->addDevice(arp::kTraits.tag) != feathers::kNoInstance);
+		if (emitterBridge != bridge) {
+			emitterBridge->drain();
+		}
+		const feathers::DeviceInstanceId a = bridge->addDevice(dd::kTraits.tag);
+		REQUIRE(a != feathers::kNoInstance);
+		bridge->setField(a, static_cast<size_t>(dd::Param::Keys), 1.0f);
+		bridge->drain();
+		rig.render(64, 128, 64);
+		rk::RackEngine& engine = inRack ? inside->engine() : rk::engineForTest(surface);
+		drumA = engine.storageForTest(engine.slotOf(a));
+		REQUIRE(drumA != nullptr);
+		REQUIRE(reinterpret_cast<const dd::DrumDsp*>(drumA)->settingsForTest().answersEveryKey());
+	}
+	rig.synth.clearDeliveredForTest();
+	const uint64_t zero = rig.synth.samplesRenderedForTest();
+	rig.synth.noteOn(0, 60, 1, 1.0);
+	rig.synth.noteOn(0, 64, 2, 1.0);
+	rig.synth.noteOn(0, 67, 3, 1.0);
+	ContainerRun run;
+	std::vector<float> l(static_cast<size_t>(block)), r(static_cast<size_t>(block));
+	rig.synth.setTempo(rig.bpm);
+	for (int64_t at = 0; at < 6000 * 4 + 2000;) {
+		const int n = static_cast<int>(std::min<int64_t>(block, 6000 * 4 + 2000 - at));
+		const double beats = static_cast<double>(at) / kRate * rig.bpm / 60.0;
+		rig.synth.setTransport(beats * 60.0 / rig.bpm, beats, true);
+		rig.synth.render(l.data(), r.data(), n);
+		run.out.insert(run.out.end(), l.begin(), l.begin() + n);
+		at += n;
+	}
+	for (const auto& d : rig.synth.deliveredForTest()) {
+		if (d.event.kind == Kind::On) {
+			++run.ons;
+		}
+		CAPTURE(d.sample - zero);
+		CHECK(d.event.timeSamples == d.sample % kTick); // what left the container is stamped once, at the lane's place in the tick
+	}
+	// DRUM A: in the lane, or inside the container; DRUM B: the lane's, after it.
+	std::vector<const dd::DrumDsp*> drums;
+	if (holder == Holder::None) {
+		// both are the lane's: the first by tag is A; B is read by its id through the lane's engine
+		const feathers::LaneRack& lane = rig.synth.laneForTest();
+		drums.push_back(static_cast<const dd::DrumDsp*>(lane.storageOfForTest(61)));
+		drums.push_back(static_cast<const dd::DrumDsp*>(lane.storageOfForTest(62)));
+	}
+	else {
+		drums.push_back(reinterpret_cast<const dd::DrumDsp*>(drumA));
+		drums.push_back(static_cast<const dd::DrumDsp*>(rig.synth.laneForTest().storageOfForTest(62)));
+	}
+	for (size_t i = 0; i < 2; ++i) {
+		REQUIRE(drums[i] != nullptr);
+		run.strikes[i] = drums[i]->strikesForTest();
+		run.stale[i] = drums[i]->staleDroppedForTest();
+	}
+	return run;
+}
+
+} // namespace
+
+TEST_CASE("an arp and a Drum INSIDE a Chain, and inside a Rack (the arp in its chain or in its lane), in the fx lane, with a Drum after the container: every step strikes both, none dropped as stale, the notes leave the container stamped once, and the sound is the same lane without the container to the bit") {
+	for (const int block : { 64, 100, 512 }) {
+		CAPTURE(block);
+		const ContainerRun bare = runThroughContainer(Holder::None, block);
+		// THE REFERENCE IS THE LANE ALONE, which the cases above hold: five steps, each striking both drums, none stale.
+		REQUIRE(bare.ons == 5u);
+		REQUIRE(bare.strikes == std::array<uint32_t, 2> { 5u, 5u });
+		REQUIRE(bare.stale == std::array<uint32_t, 2> { 0u, 0u });
+		REQUIRE(std::any_of(bare.out.begin(), bare.out.end(), [](float v) { return v != 0.0f; }));
+		for (const Holder holder : { Holder::Chain, Holder::Rack, Holder::RackLane }) {
+			const std::string where = holder == Holder::Chain ? "Chain" : (holder == Holder::Rack ? "Rack" : "Rack's lane");
+			CAPTURE(where);
+			const ContainerRun held = runThroughContainer(holder, block);
+			CHECK(held.ons == 5u);
+			// DRUM A INSIDE was handed each step at the container's place in its own tick, DRUM B after it at the lane's.
+			CHECK(held.strikes == std::array<uint32_t, 2> { 5u, 5u });
+			CHECK(held.stale == std::array<uint32_t, 2> { 0u, 0u });
+			// AND EACH HIT ON ITS STEP'S SAMPLE: the render is the bare lane's, to the bit (a stamp counted twice puts Drum B's hits late).
+			REQUIRE(held.out.size() == bare.out.size());
+			size_t firstDiff = held.out.size();
+			for (size_t i = 0; i < held.out.size() && firstDiff == held.out.size(); ++i) {
+				firstDiff = held.out[i] != bare.out[i] ? i : firstDiff;
+			}
+			CHECK(firstDiff == held.out.size());
+		}
+	}
 }
 
 TEST_CASE("arp in the synth: with no arp, the clock call delivers nothing and asks for no cut") {

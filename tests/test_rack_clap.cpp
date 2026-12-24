@@ -876,6 +876,8 @@ TEST_CASE("rack plugin: a note's offset and velocity cross the plugin to the cha
 
 // **A HOST WITH NO VOICES: THE BUS INSTANCE IS THE PLAYER.** A chain plugin hands its devices no voices, so a Sample kind Oscillator runs once, on the bus, with the host's own notes. It starts nothing of its own (exact
 // silence before the first key, as in the Synth's lane), and a key begins its read at the key's own sample. (In the Synth's lane the voices play and the bus instance is the rest: a rise there starts nothing.)
+// WHAT THIS CASE GUARDS IS THE HOST ROAD, not the device's bus-instance rule: it stays green with that rule switched off (the chain host runs a generator on a key by itself), so it cannot silence-test the rule; the
+// lane cases in test_clap_render do.
 TEST_CASE("rack plugin: a Sample Oscillator in a chain with no voices is silent until a key and then plays the file from the key's sample") {
 	namespace fsrc = feathers::fx::fmsource;
 	constexpr int kAt = 100;

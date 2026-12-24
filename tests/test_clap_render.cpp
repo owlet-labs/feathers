@@ -15105,6 +15105,63 @@ TEST_CASE("an FM Sample one-shot struck again on a voice whose key was let go re
 	}
 }
 
+TEST_CASE("an FM Sample one-shot: a key let go and struck again inside ONE block restarts its read (Mono and Legato), and a second key struck and let go again over a held one never does (Legato)") {
+	if (std::getenv("DISPLAY") == nullptr) {
+		MESSAGE("skipped: no DISPLAY - run under scripts/venue-xvfb.sh");
+		return;
+	}
+	feathers::hosting::setHostingEnabled(true);
+	const SamplerFolder folder;
+	const std::string file = middleCSine(folder);
+	const auto lowest = [](OneShotLoopPlugin& r) {
+		double least = 1.0e9;
+		for (const feathers::fmx::Voice* v : r.reading()) {
+			least = std::min(least, v->sampleHeadForTest(0).frame);
+		}
+		return least;
+	};
+	for (const int mode : { 1, 2 }) {
+		CAPTURE(mode);
+		// OFF AND ON IN ONE BLOCK: the synth cuts its render at each event, so the key's fall is seen by a stretch of its own.
+		OneShotLoopPlugin r(file);
+		EventList setup;
+		setup.pushParam(0, static_cast<clap_id>(feathers::ParamId::VoiceMode), static_cast<double>(mode));
+		(void)r.host.run(kSamplerBlock, setup);
+		EventList on;
+		on.pushNote(CLAP_EVENT_NOTE_ON, 0, 60, 1, 1.0);
+		(void)r.host.run(kSamplerBlock, on);
+		(void)r.runUntilQuiet(19, 1);
+		EventList both;
+		both.pushNote(CLAP_EVENT_NOTE_OFF, 64, 60, 1, 0.0);
+		both.pushNote(CLAP_EVENT_NOTE_ON, 128, 60, 2, 1.0);
+		(void)r.host.run(kSamplerBlock, both);
+		(void)r.runUntilQuiet(1, 1);
+		CHECK(lowest(r) < 800.0); // restarted: 128 frames into the first block after, then a block more
+	}
+	// LEGATO, A SECOND KEY OVER A HELD ONE AND BACK: the key never falls, so the read goes on.
+	{
+		OneShotLoopPlugin r(file);
+		EventList setup;
+		setup.pushParam(0, static_cast<clap_id>(feathers::ParamId::VoiceMode), 2.0);
+		(void)r.host.run(kSamplerBlock, setup);
+		EventList on;
+		on.pushNote(CLAP_EVENT_NOTE_ON, 0, 60, 1, 1.0);
+		(void)r.host.run(kSamplerBlock, on);
+		(void)r.runUntilQuiet(19, 1);
+		const double before = lowest(r);
+		REQUIRE(before > 5000.0);
+		EventList second;
+		second.pushNote(CLAP_EVENT_NOTE_ON, 0, 62, 2, 1.0);
+		(void)r.host.run(kSamplerBlock, second);
+		(void)r.runUntilQuiet(1, 1);
+		EventList back;
+		back.pushNote(CLAP_EVENT_NOTE_OFF, 0, 62, 2, 0.0);
+		(void)r.host.run(kSamplerBlock, back);
+		(void)r.runUntilQuiet(1, 1);
+		CHECK(lowest(r) > before); // the one read went on from where it was: no restart at either key
+	}
+}
+
 TEST_CASE("the FM engine through two activates (a latency restart, then a new rate) keeps its FM Rack: the same build serial, a sounding Sample's travel, One-shot hold and key state across the restart, and a CLAP guest in an FM lane the same instance throughout (run under ASan)") {
 	if (std::getenv("DISPLAY") == nullptr) {
 		MESSAGE("skipped: no DISPLAY — run under scripts/venue-xvfb.sh (ctest -R clap-render-display)");

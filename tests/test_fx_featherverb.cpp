@@ -4579,6 +4579,73 @@ TEST_CASE("Featherverb's cloud bands read a sine's level, its side and its width
 	}
 }
 
+TEST_CASE("Featherverb's cloud holds a band's place steady on noise, keeps its level quick, and places a new sound at once") {
+	const size_t band = 9;
+	const double hz = fv::cloudBandHz(band);
+	constexpr int kBlock = 64;
+	std::array<float, kBlock> l {}, r {};
+
+	// TWO UNRELATED NOISES, equal in level: the band belongs in the middle and stays there.
+	{
+		fv::WetCloud cloud;
+		cloud.prepare(48000.0);
+		uint32_t a = 1u, c = 7u;
+		const auto next = [](uint32_t& s) {
+			s = s * 1664525u + 1013904223u;
+			return 0.2f * (static_cast<float>(s >> 16) / 32768.0f - 1.0f);
+		};
+		double squares = 0.0, sum = 0.0, widths = 0.0;
+		int n = 0;
+		for (int block = 0; block < 15000; ++block) { // 20 s, the first 4 s to settle
+			for (size_t k = 0; k < kBlock; ++k) {
+				l[k] = next(a);
+				r[k] = next(c);
+			}
+			cloud.process(l.data(), r.data(), kBlock);
+			if (block >= 3000) {
+				const fv::CloudBand at = cloud.band(band);
+				sum += at.balance;
+				squares += static_cast<double>(at.balance) * at.balance;
+				widths += at.width;
+				++n;
+			}
+		}
+		const double mean = sum / n;
+		const double spread = std::sqrt(squares / n - mean * mean);
+		MESSAGE("band balance on unrelated noise: mean ", mean, ", standard deviation ", spread);
+		// With the level's own 20 ms / 200 ms sums in their place this is three times as large and more.
+		CHECK(spread < 0.09);
+		CHECK(std::fabs(mean) < 0.05);
+		CHECK(widths / n == doctest::Approx(0.5).epsilon(0.05));
+	}
+
+	// THE LEVEL IS AS QUICK AS IT WAS: the release is 0.2 s on the power. And a band that has gone silent takes the next
+	// sound's place at once.
+	{
+		fv::WetCloud cloud;
+		cloud.prepare(48000.0);
+		int at = 0;
+		const auto sine = [&](float left, float right, int blocks) {
+			for (int b = 0; b < blocks; ++b) {
+				for (size_t k = 0; k < kBlock; ++k, ++at) {
+					const float s = static_cast<float>(std::sin(2.0 * 3.14159265358979323846 * hz * at / 48000.0));
+					l[k] = left * s;
+					r[k] = right * s;
+				}
+				cloud.process(l.data(), r.data(), kBlock);
+			}
+		};
+		sine(0.5f, 0.0f, 1500);
+		const float full = cloud.band(band).level;
+		CHECK(cloud.band(band).balance == doctest::Approx(-1.0f));
+		sine(0.0f, 0.0f, 300); // 0.4 s
+		CHECK(cloud.band(band).level / full == doctest::Approx(std::exp(-0.4 / (2.0 * fv::kCloudReleaseSeconds))).epsilon(0.05));
+		sine(0.0f, 0.0f, 3000); // 4 s more: under the floor
+		sine(0.0f, 0.5f, 8);    // 11 ms of the other side
+		CHECK(cloud.band(band).balance > 0.95f);
+	}
+}
+
 TEST_CASE("Featherverb publishes its wet's picture, and a click at the current settings answers while nothing plays") {
 	struct Seen {
 		std::vector<float> values;

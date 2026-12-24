@@ -28,8 +28,9 @@
 #include <numbers>
 
 // THE WET'S PICTURE, AS NUMBERS: a filterbank over the wet, one band-pass pair (left, right) a band, and three sums a
-// band (L², R², L·R). From them, per band: the LEVEL, the left/right BALANCE and the SIDE share of the width. No FFT, no
-// allocation; the bands are kept side by side so the loop over them vectorises.
+// band (L², R², L·R). From them, per band: the LEVEL, the left/right BALANCE and the SIDE share of the width. The level
+// follows the wet quickly; balance and width come from a second, slower set of the same sums, since on a dense tail the
+// quick ones jump from side to side. No FFT, no allocation; the bands are kept side by side so the loop over them vectorises.
 
 namespace feathers::fx::featherverb {
 
@@ -41,6 +42,11 @@ inline constexpr double kCloudQ = 3.0;
 /// How fast a band's picture follows the wet: up, and down.
 inline constexpr double kCloudAttackSeconds = 0.02;
 inline constexpr double kCloudReleaseSeconds = 0.2;
+/// How long a band's balance and width are averaged over.
+inline constexpr double kCloudPlaceSeconds = 1.0;
+/// A band whose quick sum (L² + R²) is under this is not drawn (-66 dB, the picture's floor), and its place is
+/// forgotten: what sounds in it next starts where it is instead of gliding there from where the last sound was.
+inline constexpr float kCloudSilentSum = 5.0e-7f;
 
 [[nodiscard]] inline double cloudBandHz(size_t band) noexcept {
 	return kCloudLowHz * std::pow(kCloudHighHz / kCloudLowHz, static_cast<double>(band) / static_cast<double>(kCloudBands - 1));
@@ -71,6 +77,7 @@ public:
 	void reset() noexcept {
 		ic1_[0] = ic1_[1] = ic2_[0] = ic2_[1] = {};
 		ll_ = rr_ = lr_ = {};
+		pll_ = prr_ = plr_ = {};
 	}
 
 	/// ONE BLOCK OF THE WET. The sums are smoothed a block at a time.
@@ -85,12 +92,22 @@ public:
 		const double seconds = static_cast<double>(frames) / rate_;
 		const float up = static_cast<float>(1.0 - std::exp(-seconds / kCloudAttackSeconds));
 		const float down = static_cast<float>(1.0 - std::exp(-seconds / kCloudReleaseSeconds));
+		const float slow = static_cast<float>(1.0 - std::exp(-seconds / kCloudPlaceSeconds));
 		const float inv = 1.0f / static_cast<float>(frames);
 		for (size_t b = 0; b < kCloudBands; ++b) {
 			const float c = (sll[b] + srr[b]) * inv > ll_[b] + rr_[b] ? up : down;
 			ll_[b] += c * (sll[b] * inv - ll_[b]);
 			rr_[b] += c * (srr[b] * inv - rr_[b]);
 			lr_[b] += c * (slr[b] * inv - lr_[b]);
+			// From empty, the ratios of these are those of what has come in since, so there is no glide from the centre.
+			if (ll_[b] + rr_[b] < kCloudSilentSum) {
+				pll_[b] = prr_[b] = plr_[b] = 0.0f;
+			}
+			else {
+				pll_[b] += slow * (sll[b] * inv - pll_[b]);
+				prr_[b] += slow * (srr[b] * inv - prr_[b]);
+				plr_[b] += slow * (slr[b] * inv - plr_[b]);
+			}
 			// A tail that has run out is put at zero rather than left to fall through the denormals.
 			if (ll_[b] + rr_[b] < 1.0e-14f) {
 				ll_[b] = rr_[b] = lr_[b] = 0.0f;
@@ -122,8 +139,13 @@ public:
 		if (!(sum > 0.0f)) {
 			return {};
 		}
-		return { std::sqrt(0.5f * sum), std::clamp((rr_[b] - ll_[b]) / sum, -1.0f, 1.0f),
-			     std::clamp(0.5f - lr_[b] / sum, 0.0f, 1.0f) };
+		// The slow sums where `process` has filled them; else the only ones there are (`integrate`, or under the floor).
+		const bool placed = pll_[b] + prr_[b] > 0.0f;
+		const float ll = placed ? pll_[b] : ll_[b];
+		const float rr = placed ? prr_[b] : rr_[b];
+		const float lr = placed ? plr_[b] : lr_[b];
+		return { std::sqrt(0.5f * sum), std::clamp((rr - ll) / (ll + rr), -1.0f, 1.0f),
+			     std::clamp(0.5f - lr / (ll + rr), 0.0f, 1.0f) };
 	}
 
 private:
@@ -160,6 +182,9 @@ private:
 	Bands ll_ {};
 	Bands rr_ {};
 	Bands lr_ {};
+	Bands pll_ {}; // the slow three, for balance and width
+	Bands prr_ {};
+	Bands plr_ {};
 };
 
 } // namespace feathers::fx::featherverb

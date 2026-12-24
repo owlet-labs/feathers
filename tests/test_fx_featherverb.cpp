@@ -4646,3 +4646,47 @@ TEST_CASE("Featherverb's default sound is bit-identical to the pinned render, in
 	CHECK(hash == kDefaultRenderHash);
 }
 #endif
+
+TEST_CASE("Featherverb's click picture leans as far as the click's own audio does, band by band") {
+	constexpr size_t kTotal = 48 * 512;
+	const fv::Settings defaults;
+	fv::Settings wet = defaults;
+	wet.mix = 1.0f;
+	fv::Featherverb dev;
+	dev.setTarget(wet);
+	dev.prepare(48000.0);
+	std::vector<float> l(kTotal, 0.0f);
+	l[0] = 1.0f;
+	std::vector<float> r = l;
+	for (size_t at = 0; at < kTotal; at += 512) {
+		dev.processStereo(l.data() + at, r.data() + at, 512);
+	}
+	const auto shown = fv::clickResponse(defaults);
+	// THE INDEPENDENT MEASURE: the energy of each channel's spectrum (a direct DFT) between a band's neighbours.
+	const double step = std::pow(400.0, 1.0 / 19.0);
+	double leftmost = 0.0;
+	for (const size_t band : { size_t { 6 }, size_t { 10 }, size_t { 13 }, size_t { 17 } }) {
+		const double mid = 40.0 * std::pow(step, static_cast<double>(band));
+		const auto lo = static_cast<size_t>(std::ceil(mid / std::sqrt(step) * kTotal / 48000.0));
+		const auto hi = static_cast<size_t>(mid * std::sqrt(step) * kTotal / 48000.0);
+		double energy[2] {};
+		for (size_t k = lo; k <= hi; ++k) {
+			const double c = 2.0 * std::cos(2.0 * 3.14159265358979323846 * static_cast<double>(k) / kTotal);
+			for (int ch = 0; ch < 2; ++ch) {
+				double a = 0.0, p = 0.0;
+				for (const float v : ch == 0 ? l : r) {
+					const double q = v + c * a - p;
+					p = a;
+					a = q;
+				}
+				energy[ch] += a * a + p * p - c * a * p;
+			}
+		}
+		const double heardDb = 10.0 * std::log10(energy[0] / energy[1]);
+		const double shownDb = 10.0 * std::log10((1.0 - shown[band].balance) / (1.0 + shown[band].balance));
+		CAPTURE(band);
+		CHECK(std::fabs(shownDb - heardDb) < 0.8);
+		leftmost = std::max(leftmost, heardDb);
+	}
+	CHECK(leftmost > 3.0); // the lean is there to be got wrong
+}

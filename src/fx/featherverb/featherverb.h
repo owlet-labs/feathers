@@ -392,8 +392,8 @@ private:
 	int generated_ = conv::kGeneratedRoom;
 };
 
-/// **WHAT THE WET SOUNDS LIKE AFTER ONE CLICK AT THESE SETTINGS**, band by band (each band at its loudest, with its
-/// balance and width over the run) — the picture's answer while nothing plays. A private device at 48 kHz, run here: it
+/// **WHAT THE WET SOUNDS LIKE AFTER ONE CLICK AT THESE SETTINGS**, band by band (each band's level, balance and
+/// width over the whole response) — the picture's answer while nothing plays. A private device at 48 kHz, run here: it
 /// allocates, so MESSAGE THREAD only. Mix, Dub and Oversample do not change it; a loaded impulse is not read (the
 /// generated room stands in).
 [[nodiscard]] std::array<CloudBand, kCloudBands> clickResponse(Settings settings);

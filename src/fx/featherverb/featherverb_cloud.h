@@ -81,17 +81,7 @@ public:
 		Bands sll {};
 		Bands srr {};
 		Bands slr {};
-		for (int n = 0; n < frames; ++n) {
-			const float xl = left[n];
-			const float xr = right[n];
-			for (size_t b = 0; b < kCloudBands; ++b) {
-				const float l = run(0, b, xl);
-				const float r = run(1, b, xr);
-				sll[b] += l * l;
-				srr[b] += r * r;
-				slr[b] += l * r;
-			}
-		}
+		sums(left, right, frames, sll, srr, slr);
 		const double seconds = static_cast<double>(frames) / rate_;
 		const float up = static_cast<float>(1.0 - std::exp(-seconds / kCloudAttackSeconds));
 		const float down = static_cast<float>(1.0 - std::exp(-seconds / kCloudReleaseSeconds));
@@ -113,6 +103,20 @@ public:
 		}
 	}
 
+	/// THE WHOLE OF A RESPONSE, unsmoothed: every block's energy added up, so a band's balance and width are those of
+	/// all it gave back. Its level is then the root of the total, not of a mean. Not to be mixed with `process`.
+	void integrate(const float* left, const float* right, int frames) noexcept {
+		Bands sll {};
+		Bands srr {};
+		Bands slr {};
+		sums(left, right, frames, sll, srr, slr);
+		for (size_t b = 0; b < kCloudBands; ++b) {
+			ll_[b] += sll[b];
+			rr_[b] += srr[b];
+			lr_[b] += slr[b];
+		}
+	}
+
 	[[nodiscard]] CloudBand band(size_t b) const noexcept {
 		const float sum = ll_[b] + rr_[b];
 		if (!(sum > 0.0f)) {
@@ -124,6 +128,19 @@ public:
 
 private:
 	using Bands = std::array<float, kCloudBands>;
+	void sums(const float* left, const float* right, int frames, Bands& sll, Bands& srr, Bands& slr) noexcept {
+		for (int n = 0; n < frames; ++n) {
+			const float xl = left[n];
+			const float xr = right[n];
+			for (size_t b = 0; b < kCloudBands; ++b) {
+				const float l = run(0, b, xl);
+				const float r = run(1, b, xr);
+				sll[b] += l * l;
+				srr[b] += r * r;
+				slr[b] += l * r;
+			}
+		}
+	}
 	[[nodiscard]] float run(int ch, size_t b, float x) noexcept {
 		const float v3 = x - ic2_[ch][b];
 		const float v1 = a1_[b] * ic1_[ch][b] + a2_[b] * v3;

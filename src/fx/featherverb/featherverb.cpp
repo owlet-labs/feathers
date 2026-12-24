@@ -1276,28 +1276,6 @@ std::array<CloudBand, kCloudBands> clickResponse(Settings settings) {
 	constexpr double kRate = 48000.0;
 	constexpr int kBlock = 512;
 	constexpr int kBlocks = 48; // half a second: every band has spoken by then
-	// EACH BAND AT ITS LOUDEST, WHERE IT SAT AND HOW WIDE ON THE WHOLE: the loudest instant alone is one early
-	// reflection, off to one side, so balance and width are averaged over the run, weighted by power.
-	struct Seen {
-		std::array<float, kCloudBands> peak {};
-		std::array<double, kCloudBands> power {};
-		std::array<double, kCloudBands> balance {};
-		std::array<double, kCloudBands> width {};
-	} seen;
-	const auto keep = [](void* context, const float* values, size_t count) {
-		auto& out = *static_cast<Seen*>(context);
-		if (count < static_cast<size_t>(Reading::kCount)) {
-			return;
-		}
-		for (size_t b = 0; b < kCloudBands; ++b) {
-			const float* at = values + static_cast<size_t>(Reading::Cloud) + 3 * b;
-			const double power = static_cast<double>(at[0]) * at[0];
-			out.peak[b] = std::max(out.peak[b], at[0]);
-			out.power[b] += power;
-			out.balance[b] += power * at[1];
-			out.width[b] += power * at[2];
-		}
-	};
 	settings.enabled = true;
 	settings.mix = 1.0f;
 	settings.dub = false;
@@ -1305,7 +1283,10 @@ std::array<CloudBand, kCloudBands> clickResponse(Settings settings) {
 	const auto verb = std::make_unique<Featherverb>(); // large: not on the stack
 	verb->setTarget(settings);
 	verb->prepare(kRate);
-	verb->setReadingsSink({ &seen, keep });
+	// THE ENERGY OF ALL OF IT, band by band, from what comes out (all wet at Mix 1). The live readings are smoothed and
+	// would weigh the loud early part, one reflection to a side, over the rest.
+	WetCloud heard;
+	heard.prepare(kRate);
 	std::array<float, kBlock> left {};
 	std::array<float, kBlock> right {};
 	for (int block = 0; block < kBlocks; ++block) {
@@ -1315,13 +1296,11 @@ std::array<CloudBand, kCloudBands> clickResponse(Settings settings) {
 			left[0] = right[0] = 1.0f;
 		}
 		verb->processStereo(left.data(), right.data(), kBlock);
+		heard.integrate(left.data(), right.data(), kBlock);
 	}
 	std::array<CloudBand, kCloudBands> out {};
 	for (size_t b = 0; b < kCloudBands; ++b) {
-		if (seen.power[b] > 0.0) {
-			out[b] = { seen.peak[b], static_cast<float>(seen.balance[b] / seen.power[b]),
-				       static_cast<float>(seen.width[b] / seen.power[b]) };
-		}
+		out[b] = heard.band(b);
 	}
 	return out;
 }

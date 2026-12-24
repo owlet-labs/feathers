@@ -65,8 +65,10 @@ public:
 		float hpfHz = 35.18f;   ///< the input highpass's corner, Hz, as the core's (`Core::setHpfHz`)
 		float lpfHz = 20000.0f; ///< the output lowpass's corner, Hz, as the core's
 		float predelay = 0.0f;  ///< 0..1: up to 50 ms, as the core's
-		/// CHARACTER'S TRIANGLES (`characterBankOf`): [0] line drift, [1] the shift LFO's depth, [4] its rate, [2] diffusion, [3] damping
-		/// tilt, [6] width — all zero at Character 0.
+		/// THE CHARACTER KNOB ITSELF: 0 holds the shift still; above it the shift wanders (fully from `kWanderFadeIn`).
+		float wander = 0.0f;
+		/// CHARACTER'S TRIANGLES (`characterBankOf`): [0] line drift, [4] how hard the wandering shift is pulled back, [2] diffusion,
+		/// [3] damping tilt, [6] width — all zero at Character 0.
 		std::array<float, 11> character {};
 	};
 
@@ -80,13 +82,20 @@ public:
 	/// TEST SEAMS.
 	[[nodiscard]] float shiftHzForTest() const noexcept { return shiftHz_; }
 	[[nodiscard]] float rt60ForTest() const noexcept { return rt60_; }
-	/// THE SHIFT'S LFO: how far (Hz either side) and how fast (Hz), and the shift the last `run` used.
-	[[nodiscard]] float wobbleDepthHzForTest() const noexcept { return wobbleHz_; }
-	[[nodiscard]] float wobbleRateHzForTest() const noexcept { return wobbleRateHz_; }
+	/// THE SHIFT'S WANDER: its typical size (Hz), the pull's time constant (s), and the shift the last `run` ended on.
+	[[nodiscard]] float wanderHzForTest() const noexcept { return wanderHz_; }
+	[[nodiscard]] float pullSecondsForTest() const noexcept { return pullSeconds_; }
 	[[nodiscard]] float lastShiftHzForTest() const noexcept { return lastShiftHz_; }
 
 	static constexpr int kLines = 4;
 	static constexpr int kDiffusers = 4;
+
+	/// **THE WANDERING SHIFT**: a smooth random walk about zero, added to what Matrix sets, and pulled back over a time
+	/// constant between these two. It moves on its own grid of samples, so where blocks are cut does not change it.
+	static constexpr float kPullSlowSeconds = 30.0f;
+	static constexpr float kPullFastSeconds = 0.5f;
+	static constexpr int kWanderGrid = 64;
+	static constexpr float kWanderFadeIn = 0.05f; ///< Character, from which the wander is at its full size
 
 private:
 	struct Line {
@@ -124,15 +133,20 @@ private:
 	size_t predelayLength_ = 0;
 	Hilbert hilbert_ {};
 	double phasor_ = 0.0;   // the shifter's oscillator phase, cycles
-	double wobble_ = 0.0;   // the shift's own slow LFO, cycles
+	// THE WALK. From the same seed at every `reset`, so a render repeats; like the tail it moves, it is not saved.
+	uint32_t noise_ = 0;
+	double walkRaw_ = 0.0; // unit variance, pulled to zero
+	double walk_ = 0.0;    // the same, smoothed
+	int walkTick_ = 0;
+	void stepWalk() noexcept;
 	float hpState_ = 0.0f;
 	float lpL_ = 0.0f;
 	float lpR_ = 0.0f;
 
 	// THE CONTROLS, AS THE LOOP READS THEM
 	float shiftHz_ = 0.25f;
-	float wobbleHz_ = 0.0f;
-	float wobbleRateHz_ = 0.02f;
+	float wanderHz_ = 0.0f;
+	float pullSeconds_ = kPullSlowSeconds;
 	float lastShiftHz_ = 0.25f;
 	float rt60_ = 1.2f;
 	float diffusionGain_ = 0.5f;

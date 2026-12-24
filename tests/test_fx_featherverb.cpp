@@ -1242,66 +1242,156 @@ TEST_CASE("Aurora's shift is real: at Matrix 1 a tail climbs; at Matrix 0 it bar
 	CHECK(moving > 10.0 * std::fabs(still));
 }
 
-TEST_CASE("Aurora's shift LFO: Character sets how far and how fast the shift swings; at Character 0 it holds still") {
-	// THE LFO'S OWN NUMBERS, read off the engine each block (`lastShiftHzForTest`), not inferred from a tail.
-	const auto sweep = [](float depthTri, float rateTri, double seconds) {
-		fv::Aurora a;
-		a.prepare(48000.0);
+#if FEATHERS_PINNED_PLATFORM
+// AT CHARACTER 0 THE SHIFT DOES NOT WANDER: Aurora's output, pinned to the bit as it was with a still shift.
+TEST_CASE("Aurora at Character 0 is bit-identical to the pinned render") {
+	uint64_t hash = 1469598103934665603ull;
+	for (const float matrix : { 0.0f, 0.6f }) {
 		fv::Aurora::Params p;
-		p.shift = 0.0f; // the quarter hertz, so the swing is all the LFO's
-		p.character[1] = depthTri;
-		p.character[4] = rateTri;
-		a.set(p);
-		std::vector<int32_t> x(256, 0), l(256), r(256);
-		std::vector<float> hz;
-		for (double t = 0.0; t < seconds; t += 256.0 / 48000.0) {
-			a.run(x.data(), l.data(), r.data(), 256);
-			hz.push_back(a.lastShiftHzForTest());
+		p.shift = matrix;
+		std::vector<int32_t> x(96000, 0);
+		for (size_t i = 0; i < 4800; ++i) {
+			x[i] = static_cast<int32_t>(2000000.0 * std::sin(0.13 * static_cast<double>(i)));
 		}
-		struct Swing {
-			float lo, hi, rate;
-			int crossings;
-		};
-		Swing s { *std::min_element(hz.begin(), hz.end()), *std::max_element(hz.begin(), hz.end()),
-			      a.wobbleRateHzForTest(), 0 };
-		for (size_t i = 1; i < hz.size(); ++i) {
-			s.crossings += (hz[i - 1] < 0.25f) != (hz[i] < 0.25f) ? 1 : 0; // across the centre, twice a lap
+		for (const double v : runAurora(p, x)) {
+			const float f = static_cast<float>(v);
+			uint32_t bits = 0;
+			std::memcpy(&bits, &f, sizeof(bits));
+			hash = (hash ^ bits) * 1099511628211ull;
 		}
-		return s;
-	};
-	const auto still = sweep(0.0f, 0.0f, 10.0);
-	CHECK(still.lo == doctest::Approx(0.25f).epsilon(1e-6));
-	CHECK(still.hi == doctest::Approx(0.25f).epsilon(1e-6));
-
-	// DEPTH: 3 Hz either side of the quarter hertz at the top — through zero, so the climb turns into a fall.
-	const auto quick = sweep(-1.0f, 1.0f, 20.0);
-	MESSAGE("quick: " << quick.lo << " .. " << quick.hi << " Hz at " << quick.rate << " Hz, " << quick.crossings
-	                  << " crossings in 20 s");
-	CHECK(quick.lo < -2.6f);
-	CHECK(quick.hi > 3.1f);
-	CHECK(quick.lo > -2.76f);
-	CHECK(quick.hi < 3.26f);
-	// RATE: 0.3 Hz is six laps in 20 s, twelve crossings; the slow end, 0.02 Hz, not even one lap.
-	CHECK(quick.rate == doctest::Approx(0.30f).epsilon(1e-5));
-	CHECK(quick.crossings >= 11);
-	CHECK(quick.crossings <= 13);
-	const auto slow = sweep(1.0f, 0.0f, 20.0);
-	CHECK(slow.rate == doctest::Approx(0.02f).epsilon(1e-5));
-	CHECK(slow.crossings <= 1);
-	const auto half = sweep(0.5f, 0.5f, 20.0);
-	CHECK(half.hi == doctest::Approx(0.25f + 1.5f).epsilon(0.02));
-	CHECK(half.rate == doctest::Approx(0.16f).epsilon(1e-5));
-
-	// AND THE DEVICE'S CHARACTER REACHES BOTH: somewhere in the first lap each triangle is well off zero.
-	bool depthSeen = false;
-	bool rateSeen = false;
-	for (float c = 0.0f; c < 4.0f; c += 0.05f) {
-		const auto t = fv::characterBankOf(c);
-		depthSeen = depthSeen || std::fabs(t[1]) > 0.8f;
-		rateSeen = rateSeen || std::fabs(t[4]) > 0.8f;
 	}
-	CHECK(depthSeen);
-	CHECK(rateSeen);
+	MESSAGE("Aurora hash " << hash);
+	CHECK(hash == 10603631635308252740ull);
+}
+#endif
+
+namespace {
+
+/// Aurora's shift over `seconds` of silence in 64-frame calls, at 8 kHz (the walk is in seconds, not samples).
+std::vector<float> shiftOver(fv::Aurora& a, double seconds) {
+	std::vector<int32_t> x(64, 0), l(64), r(64);
+	std::vector<float> hz;
+	for (int k = 0; k < static_cast<int>(seconds * 8000.0 / 64.0); ++k) {
+		a.run(x.data(), l.data(), r.data(), 64);
+		hz.push_back(a.lastShiftHzForTest());
+	}
+	return hz;
+}
+
+/// Aurora at 8 kHz with Character at `character`, its triangles the device's.
+fv::Aurora wanderer(float character, float matrix) {
+	fv::Aurora a;
+	a.prepare(8000.0);
+	fv::Aurora::Params p;
+	p.shift = matrix;
+	p.wander = character;
+	p.character = fv::characterBankOf(character);
+	a.set(p);
+	return a;
+}
+
+/// The Character, 0.05..4, whose pull is the slowest or the quickest.
+float characterPulling(bool quickest) {
+	float best = 0.05f;
+	for (float c = 0.05f; c < 4.0f; c += 0.01f) {
+		const float t = std::fabs(fv::characterBankOf(c)[4]);
+		const float b = std::fabs(fv::characterBankOf(best)[4]);
+		if (quickest ? t > b : t < b) {
+			best = c;
+		}
+	}
+	return best;
+}
+
+struct Wander {
+	double mean, sd, peak, turnSeconds, longest; ///< about the centre; the stretches between crossings of it
+};
+
+Wander measure(const std::vector<float>& hz, double centre) {
+	Wander w {};
+	double squares = 0.0;
+	size_t crossings = 0, since = 0, longest = 0;
+	for (size_t i = 0; i < hz.size(); ++i) {
+		const double d = hz[i] - centre;
+		w.mean += d;
+		squares += d * d;
+		w.peak = std::max(w.peak, std::fabs(d));
+		++since;
+		if (i > 0 && (hz[i - 1] < centre) != (hz[i] < centre)) {
+			++crossings;
+			longest = std::max(longest, since);
+			since = 0;
+		}
+	}
+	const double perStep = 64.0 / 8000.0;
+	w.mean /= static_cast<double>(hz.size());
+	w.sd = std::sqrt(squares / static_cast<double>(hz.size()) - w.mean * w.mean);
+	w.turnSeconds = static_cast<double>(hz.size()) * perStep / static_cast<double>(std::max<size_t>(1, crossings));
+	w.longest = static_cast<double>(std::max(longest, since)) * perStep;
+	return w;
+}
+
+} // namespace
+
+TEST_CASE("Aurora's shift holds still at Character 0, at any Matrix") {
+	for (const float matrix : { 0.0f, 1.0f }) {
+		fv::Aurora a = wanderer(0.0f, matrix);
+		const double base = matrix == 0.0f ? 0.25 : 12.0;
+		CHECK(a.wanderHzForTest() == 0.0f);
+		for (const float hz : shiftOver(a, 20.0)) {
+			REQUIRE(hz == static_cast<float>(base));
+		}
+	}
+}
+
+TEST_CASE("Aurora's shift wanders about what Matrix sets, averages back to it, and Matrix sets how far") {
+	const float quick = characterPulling(true);
+	for (const float matrix : { 0.0f, 1.0f }) {
+		CAPTURE(matrix);
+		fv::Aurora a = wanderer(quick, matrix);
+		const double base = matrix == 0.0f ? 0.25 : 12.0;
+		const double size = matrix == 0.0f ? 0.5 : 6.0;
+		CHECK(a.wanderHzForTest() == doctest::Approx(size));
+		const Wander w = measure(shiftOver(a, 600.0), base);
+		CHECK(std::fabs(w.mean) < 0.1 * size);
+		CHECK(w.sd == doctest::Approx(size).epsilon(0.2));
+		CHECK(w.peak <= 2.5 * size + 1.0e-4);
+	}
+}
+
+TEST_CASE("Aurora's shift turns within a tail when pulled quickly and stays one way for long when pulled slowly") {
+	const float quickAt = characterPulling(true);
+	const float slowAt = characterPulling(false);
+	fv::Aurora quick = wanderer(quickAt, 0.0f);
+	fv::Aurora slow = wanderer(slowAt, 0.0f);
+	CHECK(quick.pullSecondsForTest() == doctest::Approx(fv::Aurora::kPullFastSeconds).epsilon(0.05));
+	CHECK(slow.pullSecondsForTest() == doctest::Approx(fv::Aurora::kPullSlowSeconds).epsilon(0.1));
+	const Wander q = measure(shiftOver(quick, 600.0), 0.25);
+	const Wander s = measure(shiftOver(slow, 600.0), 0.25);
+	CHECK(q.turnSeconds < 2.5);
+	CHECK(s.turnSeconds > 10.0 * q.turnSeconds);
+	CHECK(s.longest > 30.0);
+	for (const float c : { 0.02f, 0.1f, 0.25f, 0.5f, 1.0f, 2.0f, 3.0f }) {
+		fv::Aurora a = wanderer(c, 0.0f);
+		const Wander w = measure(shiftOver(a, 600.0), 0.25);
+		std::printf("aurora Character %.2f: pull %5.2f s, typical swing %.2f Hz, peak %.2f, turns every %5.1f s, longest %5.1f s (Matrix 0)\n",
+		            c, a.pullSecondsForTest(), w.sd, w.peak, w.turnSeconds, w.longest);
+	}
+}
+
+TEST_CASE("Aurora's wander is the same every time, and the same wherever the blocks are cut") {
+	fv::Aurora a = wanderer(characterPulling(true), 0.5f);
+	const std::vector<float> first = shiftOver(a, 5.0);
+	a.reset();
+	CHECK(shiftOver(a, 5.0) == first);
+	// Cut in 256s: each call ends on what the fourth 64 ended on.
+	a.reset();
+	std::vector<int32_t> x(256, 0), l(256), r(256);
+	for (size_t k = 3; k < first.size(); k += 4) {
+		a.run(x.data(), l.data(), r.data(), 256);
+		REQUIRE(a.lastShiftHzForTest() == first[k]);
+	}
+	CHECK(*std::max_element(first.begin(), first.end()) - *std::min_element(first.begin(), first.end()) > 0.5f);
 }
 
 TEST_CASE("Aurora through the device: seated between Feather and Sky, and the Exciter drives it too") {

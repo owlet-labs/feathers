@@ -954,6 +954,7 @@ void Featherverb::processStereo(float* left, float* right, int frames) noexcept 
 				ap.hpfHz = std::exp2(target_.hpfLog2Hz);
 				ap.lpfHz = std::exp2(target_.lpfLog2Hz);
 				ap.predelay = target_.predelay;
+				ap.wander = target_.character;
 				ap.character = characterBankOf(target_.character);
 				aurora_.set(ap);
 				aurora_.run(in, outL, outR, static_cast<size_t>(n), convDead_ ? nullptr : inj);

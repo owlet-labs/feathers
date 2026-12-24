@@ -72,6 +72,8 @@ float tptStep(float x, float& state, float G) {
 
 float flush(float v) { return std::fabs(v) < 1.0e-20f ? 0.0f : v; }
 
+constexpr uint32_t kWalkSeed = 0x2f6e2b1u;
+
 } // namespace
 
 void Aurora::prepare(double sampleRate) {
@@ -111,7 +113,10 @@ void Aurora::reset() noexcept {
 	hilbert_.yb = {};
 	hilbert_.realDelay = 0.0f;
 	phasor_ = 0.0;
-	wobble_ = 0.0;
+	noise_ = kWalkSeed;
+	walkRaw_ = 0.0;
+	walk_ = 0.0;
+	walkTick_ = 0;
 	hpState_ = 0.0f;
 	lpL_ = 0.0f;
 	lpR_ = 0.0f;
@@ -140,11 +145,12 @@ void Aurora::set(const Params& p) noexcept {
 	const float s = std::clamp(std::isfinite(p.shift) ? p.shift : 0.0f, -1.0f, 1.0f);
 	const float mag = 0.25f + 11.75f * s * s;
 	shiftHz_ = s < 0.0f ? -mag : mag;
-	// THE SHIFT'S OWN LFO (a slow LFO on the shift, its depth and rate both set by Character): Character sets how far it swings — up to 3 Hz either side, enough to carry a quarter-
-	// hertz climb through zero into a fall and back, the curtains turning round — and, from a triangle of its own, how
-	// fast: one lap in 50 s at the slow end, one in about 3 s at the quick. Both zero at Character 0.
-	wobbleHz_ = 3.0f * std::fabs(t[1]);
-	wobbleRateHz_ = 0.02f + 0.28f * std::fabs(t[4]);
+	// THE WANDER: Matrix sets its size, half a hertz to six, and Character (a triangle of its own) how hard it is pulled
+	// back: slowly, a tail sounds just up, or just down, for long stretches; quickly, it turns round within the tail. It
+	// fades in over the first of Character's travel, and at 0 there is none.
+	const float in = std::clamp((std::isfinite(p.wander) ? p.wander : 0.0f) / kWanderFadeIn, 0.0f, 1.0f);
+	wanderHz_ = in * (0.5f + 5.5f * s * s);
+	pullSeconds_ = kPullSlowSeconds * std::pow(kPullFastSeconds / kPullSlowSeconds, std::min(1.0f, std::fabs(t[4])));
 
 	diffusionGain_ = 0.25f + 0.45f * unit(p.diffusion + 0.2f * t[2]);
 	dampCoeff_ = atRate(1.0 - 0.85 * static_cast<double>(unit(p.damping + 0.2f * t[3])), sampleRate_);
@@ -157,6 +163,16 @@ void Aurora::set(const Params& p) noexcept {
 	// LEVEL: MEASURED through the device on sine plucks at Mix 1, Aurora ran at rms 0.046 against Feather's 0.137 and
 	// Sky's 0.185 (the defaults); 3.5 seats it between them.
 	outGain_ = 3.5f;
+}
+
+void Aurora::stepWalk() noexcept {
+	noise_ = noise_ * 1664525u + 1013904223u;
+	const double g = 3.4641016151377544 * (static_cast<double>(noise_ >> 8) / 16777216.0 - 0.5); // mean 0, variance 1
+	const double dt = kWanderGrid / sampleRate_;
+	const double keep = std::exp(-dt / static_cast<double>(pullSeconds_));
+	walkRaw_ = keep * walkRaw_ + std::sqrt(1.0 - keep * keep) * g;
+	// SMOOTHED over a quarter of the pull, so the shift glides.
+	walk_ += -std::expm1(-4.0 * dt / static_cast<double>(pullSeconds_)) * (walkRaw_ - walk_);
 }
 
 float Aurora::readLine(const Line& line, float delay) const noexcept {
@@ -180,18 +196,23 @@ void Aurora::run(const int32_t* input, int32_t* outL, int32_t* outR, size_t fram
 	}
 	// THE SHIFTER'S OSCILLATOR AS A ROTATING PHASOR, re-anchored from the phase once per call so it cannot drift in
 	// magnitude: no trigonometry per sample.
-	const double wobble = static_cast<double>(wobbleHz_) * std::sin(kTau * wobble_);
-	const double hz = static_cast<double>(shiftHz_) + wobble;
-	const double step = hz / sampleRate_;
+	const bool wandering = wanderHz_ > 0.0f;
+	// The walk's smoothed variance is 4/5 of the raw's; the factor makes `wanderHz_` its typical size again.
+	const auto shiftNow = [this, wandering] {
+		return static_cast<double>(shiftHz_)
+		       + (wandering ? static_cast<double>(wanderHz_) * std::clamp(1.118 * walk_, -2.5, 2.5) : 0.0);
+	};
+	double hz = shiftNow();
+	double step = hz / sampleRate_;
 	double c = std::cos(kTau * phasor_);
 	double sn = std::sin(kTau * phasor_);
-	const double cr = std::cos(kTau * step);
-	const double sr = std::sin(kTau * step);
-	phasor_ += step * static_cast<double>(frames);
-	phasor_ -= std::floor(phasor_);
+	double cr = std::cos(kTau * step);
+	double sr = std::sin(kTau * step);
+	if (!wandering) { // a still shift's phase moves on a whole call at once; a wandering one a sample at a time
+		phasor_ += step * static_cast<double>(frames);
+		phasor_ -= std::floor(phasor_);
+	}
 	lastShiftHz_ = static_cast<float>(hz);
-	wobble_ += static_cast<double>(wobbleRateHz_) * static_cast<double>(frames) / sampleRate_; // the LFO's own lap
-	wobble_ -= std::floor(wobble_);
 
 	// THE LINES' DRIFTS, ONCE PER CALL: they move at 0.13 to 0.29 Hz, so a whole host block reads one length.
 	// MEASURED: a sine per line per sample made Aurora cost twice Feather.
@@ -262,6 +283,19 @@ void Aurora::run(const int32_t* input, int32_t* outL, int32_t* outR, size_t fram
 		hilbert_.realDelay = re;
 		// THE UPPER SIDEBAND: MEASURED, `real·cos − imag·sin` with this pair moved a 1 kHz tail DOWN 79 Hz in 2 s at a
 		// rising setting — Niemitalo's branches put the late one first — so the sign is the other way.
+		if (wandering) {
+			if (walkTick_ == 0) {
+				stepWalk();
+				hz = shiftNow();
+				step = hz / sampleRate_;
+				cr = std::cos(kTau * step);
+				sr = std::sin(kTau * step);
+				lastShiftHz_ = static_cast<float>(hz);
+			}
+			walkTick_ = (walkTick_ + 1) % kWanderGrid;
+			phasor_ += step;
+			phasor_ -= std::floor(phasor_);
+		}
 		const float shifted = static_cast<float>(real * c + im * sn);
 		const double c2 = c * cr - sn * sr;
 		sn = c * sr + sn * cr;

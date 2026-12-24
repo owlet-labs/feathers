@@ -20,4 +20,8 @@ and Low pass are lines on it.
 other, over about the time set. It acts on the reverb's own output only, never on the convolution, so an impulse is
 heard as recorded. At the bottom it is off.
 
+In **Aurora**, Character lets the frequency shift wander: a smooth, repeatable walk about what Matrix sets, pulled
+back slowly (a tail sounds just up, or just down) or quickly (it turns round within the tail). Matrix sets how far.
+At Character 0 the shift holds still.
+
 **Dub** turns Mix into the send: the dry passes whole, and pulling Mix down lets the tail wash out.

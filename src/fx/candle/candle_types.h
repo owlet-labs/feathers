@@ -428,6 +428,39 @@ inline constexpr double kRumbleLevel = 0.03;
 inline constexpr double kRumbleHz = 28.0;
 inline constexpr double kHumHz = 50.0;
 inline constexpr double kHumLevel = 0.01;
+/// EVERY KIND HEARS THE SHAPE'S THREE (Density, Size, Ambient), each in its own way:
+///   Crackle and Digicrack — how often, how big, and a bed under them: a soft surface (pink through the dust's band) for
+///   Crackle, a bright digital floor (white, its lows cut) for Digicrack;
+///   Hiss — Density how grainy (past a half, a sizzle of grains up to kHissGrainsMax a second; below, the breathing
+///   stilled), Size how full (its top closing, darker and broader), Ambient its level;
+///   Rumble — Density how often the platter thumps (kThumpsPerSecond at a half, by densityOf), Size how deep (its
+///   corner and its thumps' pitch down, the thumps bigger), Ambient the steady rumble's level;
+///   Sputter — how often, how big, and the flame's soft roar under them, breathing with the flicker.
+inline constexpr double kCrackleBedLevel = 0.004;
+inline constexpr double kDigiFloorLevel = 0.003;
+inline constexpr double kRoarLevel = 0.006;
+inline constexpr double kRoarHz = 400.0;
+inline constexpr double kHissGrainsMax = 600.0;
+inline constexpr double kHissGrainSeconds = 0.004;
+inline constexpr double kThumpsPerSecond = 1.2;
+inline constexpr double kThumpSeconds = 0.12;
+inline constexpr double kThumpHz = 55.0;
+inline constexpr double kThumpLevel = 0.05;
+/// HISS's FULLNESS: its top's corner x 2^(-2 (Size - 1/2)); RUMBLE's DEPTH: its corner and thumps x 2^(-1.5 (Size - 1/2)).
+[[nodiscard]] inline double hissSizeOf(float size) noexcept {
+	return std::exp2(-2.0 * (std::clamp(static_cast<double>(size), 0.0, 1.0) - 0.5));
+}
+[[nodiscard]] inline double rumbleDepthOf(float size) noexcept {
+	return std::exp2(-1.5 * (std::clamp(static_cast<double>(size), 0.0, 1.0) - 0.5));
+}
+/// HISS's GRAIN: past a half, how much of it is grains, 0..1; below, how much of the turn's breathing is left, 1..0.
+[[nodiscard]] inline double hissGrainOf(float density) noexcept {
+	return std::max(0.0, 2.0 * (std::clamp(static_cast<double>(density), 0.0, 1.0) - 0.5));
+}
+[[nodiscard]] inline double hissBreathOf(float density) noexcept {
+	return std::min(1.0, 2.0 * std::clamp(static_cast<double>(density), 0.0, 1.0));
+}
+
 /// SPUTTER: bursts a second at rest for a dry wick, (1 + wet) times that for a wet one and up to three times more
 /// with the flicker; a burst's length and its spits a second.
 inline constexpr double kSputterBursts = 2.0;
@@ -482,7 +515,8 @@ inline constexpr double kFlutterHz = 6.5;
 /// kBackSpeed backwards along a smoothstep over kBackAttackSeconds, while the whip itself, kBackSpeed x (1 - t/R)^2,
 /// slows to nothing over Restart's time held to kBackMin..kBackMax s. Its level follows its speed (eased over
 /// kBackLevelSeconds), a lowpass follows the read's rate while it is past the tape's own (so a fast read does not
-/// alias), and it drops back in to the input over kBackDropSeconds.
+/// alias). Spent, the tape spins forward back up over Restart as a restart does and blends into the input (at
+/// Restart's bottom, a kBackDropSeconds crossfade straight in).
 inline constexpr double kBackSpeed = 3.0;
 inline constexpr double kBackMinSeconds = 0.1;
 inline constexpr double kBackMaxSeconds = 1.0;
@@ -760,7 +794,7 @@ inline constexpr fx::ParamDesc kParamDescs[] = {
 	 .min = 0.0, .max = 1.0, .def = 0.0, .stepped = true, .unit = fx::ParamUnit::Choice, .names = kOffOnNames,
 	 .modulatable = false, .offsetsMayLeaveRange = false,
 	 .tooltip = "The release is a backspin: the tape whips backwards, slowing over Restart (a second at most), then "
-	            "drops straight back in", .gateControl = kWickControl, .gateMask = kStopBit, .shortName = "Back"},
+	            "spins forward back up and blends into the sound", .gateControl = kWickControl, .gateMask = kStopBit, .shortName = "Back"},
 	{.key = "candle_hp_wet", .name = "Wax HP Wet",
 	 .min = fx::kWetHighpassLog2Min, .max = fx::kWetHighpassLog2Max, .def = fx::kWetHighpassLog2Min, .stepped = false,
 	 .unit = fx::ParamUnit::LogHertz, .names = {}, .modulatable = true, .offsetsMayLeaveRange = false,

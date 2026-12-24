@@ -742,7 +742,7 @@ TEST_CASE("Wow: a held tone's pitch drifts within Wow x kWowCents + Wow^2 x kFlu
 	CHECK(f.wowCentsForTest() == 0.0);
 }
 
-TEST_CASE("Back: the release whips the tape backwards at backSpeed(t, R), then drops straight back in to the input") {
+TEST_CASE("Back: the release whips the tape backwards at backSpeed(t, R), then spins it forward back up and blends into the input") {
 	Engine e;
 	e.prepare(kSampleRate);
 	candle::Settings s = allWet(candle::Wick::Stop);
@@ -751,7 +751,7 @@ TEST_CASE("Back: the release whips the tape backwards at backSpeed(t, R), then d
 	s.restart = -1.0f; // 0.5 s
 	const double T = candle::stopSecondsOf(s.stopTime);
 	const double R = std::clamp(0.5, candle::kBackMinSeconds, candle::kBackMaxSeconds);
-	const size_t frames = static_cast<size_t>(3.0 * kSampleRate);
+	const size_t frames = static_cast<size_t>(3.5 * kSampleRate);
 	const std::vector<float> in = sine(frames, 500.0, 0.5f);
 	const size_t lightAt = static_cast<size_t>(0.5 * kSampleRate);
 	const size_t releaseAt = lightAt + static_cast<size_t>((T + 0.3) * kSampleRate);
@@ -759,11 +759,16 @@ TEST_CASE("Back: the release whips the tape backwards at backSpeed(t, R), then d
 	std::vector<float> rr = in;
 	const int block = 64;
 	int backs = 0;
+	int spins = 0;
 	size_t backFrom = 0;
 	for (size_t i = 0; i < frames; i += block) {
 		s.trig = i >= lightAt && i < releaseAt ? 1.0f : 0.0f;
 		e.setTarget(s);
 		e.processStereo(l.data() + i, rr.data() + i, block);
+		if (backFrom > 0 && e.stopPhaseForTest(0) == Engine::StopPhase::Spin) {
+			CHECK(e.stopSpeedForTest(0) >= 0.0); // forward again
+			++spins;
+		}
 		if (e.stopPhaseForTest(0) == Engine::StopPhase::Back) {
 			if (backFrom == 0) {
 				backFrom = i; // the release's block: the backspin's clock started on its first sample
@@ -776,15 +781,18 @@ TEST_CASE("Back: the release whips the tape backwards at backSpeed(t, R), then d
 		}
 	}
 	CHECK(backs > 100);
+	CHECK(spins > 100);
 	// SMOOTH: from the release to the input again, no step larger than the tone could make at the whip's top speed —
 	// a 500 Hz sine of 0.5 read kBackSpeed x as fast moves at most 2 pi 500 x 0.5 x 3 / 48000 a sample (0.098). A
 	// jump to full speed or full level, or the drop-in as a cut, steps by up to the tone's whole swing.
+	// THEN IT SPINS UP: the whip spent, the tape forward again over Restart (0.5 s), then blended into the input — and the
+	// whole way, from the release to the input again, smooth.
+	const size_t back = backFrom + static_cast<size_t>((R + 0.5 + candle::kRestartFadeSeconds + 0.01) * kSampleRate);
 	double worst = 0.0;
-	for (size_t i = backFrom + 1; i < backFrom + static_cast<size_t>((R + 0.05) * kSampleRate) && i < frames; ++i) {
+	for (size_t i = backFrom + 1; i < back && i < frames; ++i) {
 		worst = std::max(worst, std::fabs(static_cast<double>(l[i]) - l[i - 1]));
 	}
 	CHECK(worst < 0.12);
-	const size_t back = backFrom + static_cast<size_t>((R + candle::kBackDropSeconds + 0.01) * kSampleRate);
 	for (size_t i = back; i < frames; ++i) {
 		REQUIRE(l[i] == in[i]);
 	}
@@ -968,62 +976,71 @@ TEST_CASE("Stop at the defaults: the sound's own hits do not stop the tape — o
 	}
 }
 
-TEST_CASE("the noise's shape: Size scales every click, pop and dust tick by sizeOf; Ambient sets the hiss and rumble's bed, none at 0") {
-	const size_t frames = static_cast<size_t>(2.0 * kSampleRate);
+TEST_CASE("the noise's shape: every kind hears Density, Size and Ambient, each in its own way") {
+	const size_t frames = static_cast<size_t>(4.0 * kSampleRate);
 	const std::vector<float> quiet(frames, 0.0f);
-	const auto run = [&](candle::NoiseKind kind, float size, float ambient) {
+	struct Out {
+		Run run;
+		std::unique_ptr<Engine> engine;
+	};
+	const auto run = [&](candle::NoiseKind kind, float density, float size, float ambient) {
 		candle::Settings s = allWet(candle::Wick::Melt);
 		s.noise = 0.5f;
 		s.noiseKind = static_cast<int>(kind);
+		s.noiseValues.fill(0.4f);
 		s.play = true;
+		s.noiseDensity = density;
 		s.noiseSize = size;
 		s.noiseAmbient = ambient;
-		Engine e;
-		e.prepare(kSampleRate);
-		return render(e, s, quiet);
+		auto e = std::make_unique<Engine>();
+		e->prepare(kSampleRate);
+		Run r = render(*e, s, quiet);
+		return Out { std::move(r), std::move(e) };
 	};
-	const Run base = run(candle::NoiseKind::Crackle, 0.5f, 0.5f);
-	const Run big = run(candle::NoiseKind::Crackle, 1.0f, 0.5f);
-	// THE CRACKLE IS LINEAR IN ITS SOURCES (dust and pops through filters), so the whole is sizeOf(1) times, sample for sample.
+	const auto diffRms = [&](const Run& a, const Run& b) {
+		double sum = 0.0;
+		for (size_t i = 0; i < frames; ++i) {
+			const double d = static_cast<double>(a.left[i]) - b.left[i];
+			sum += d * d;
+		}
+		return std::sqrt(sum / static_cast<double>(frames));
+	};
+	// THE LAWS.
 	CHECK(candle::sizeOf(0.5f) == 1.0);
 	CHECK(candle::sizeOf(1.0f) == doctest::Approx(3.0));
-	CHECK(rms(big.left, 0, frames) / rms(base.left, 0, frames) == doctest::Approx(3.0).scale(0.0).epsilon(1.0e-3));
-	// AMBIENT: the bed (hiss, rumble) x ambientOf — none at 0, as made at a half, four times at 1; the crackle untouched.
 	CHECK(candle::ambientOf(0.0f) == 0.0);
 	CHECK(candle::ambientOf(0.5f) == 1.0);
 	CHECK(candle::ambientOf(1.0f) == 4.0);
-	const Run hiss = run(candle::NoiseKind::Hiss, 0.5f, 0.5f);
-	const Run loud = run(candle::NoiseKind::Hiss, 0.5f, 1.0f);
-	const Run gone = run(candle::NoiseKind::Hiss, 0.5f, 0.0f);
-	CHECK(rms(loud.left, frames / 2, frames) / rms(hiss.left, frames / 2, frames) == doctest::Approx(4.0).scale(0.0).epsilon(1.0e-3));
-	CHECK(rms(gone.left, 0, frames) == 0.0);
-	const Run crackleQuiet = run(candle::NoiseKind::Crackle, 0.5f, 0.0f);
-	CHECK(crackleQuiet.left == base.left);
-}
-
-TEST_CASE("Stop takes the record's noise with it: on the tape, it slows and stops with the sound, to exact silence while stopped") {
-	Engine e;
-	e.prepare(kSampleRate);
-	candle::Settings s = allWet(candle::Wick::Stop);
-	s.noise = 1.0f;
-	s.noiseKind = static_cast<int>(candle::NoiseKind::Record);
-	s.noiseValues.fill(0.8f);
-	s.play = true;
-	s.stopTime = -1.0f; // 0.5 s
-	const double T = candle::stopSecondsOf(s.stopTime);
-	const size_t frames = static_cast<size_t>(3.0 * kSampleRate);
-	const std::vector<float> quiet(frames, 0.0f);
-	const size_t lightAt = static_cast<size_t>(0.5 * kSampleRate);
-	const size_t releaseAt = static_cast<size_t>(2.0 * kSampleRate);
-	const Run r = render(e, s, quiet, quiet, 256, [&](size_t i) { return i >= lightAt && i < releaseAt ? 1.0f : 0.0f; });
-	// PLAYING BEFORE THE LIGHT, and on the way down.
-	CHECK(rms(r.left, 0, lightAt) > 1.0e-3);
-	CHECK(rms(r.left, lightAt, lightAt + static_cast<size_t>(0.25 * T * kSampleRate)) > 1.0e-3);
-	// STOPPED: the record's noise is stopped with it — exact silence, every layer.
-	for (size_t i = lightAt + static_cast<size_t>((T + 0.01) * kSampleRate); i < releaseAt; ++i) {
-		REQUIRE(r.left[i] == 0.0f);
-		REQUIRE(r.right[i] == 0.0f);
+	CHECK(candle::hissGrainOf(0.5f) == 0.0);
+	CHECK(candle::hissGrainOf(1.0f) == 1.0);
+	CHECK(candle::hissBreathOf(0.5f) == 1.0);
+	CHECK(candle::hissBreathOf(0.0f) == 0.0);
+	CHECK(candle::hissSizeOf(0.5f) == 1.0);
+	CHECK(candle::rumbleDepthOf(1.0f) == doctest::Approx(std::exp2(-0.75)));
+	for (int k = 0; k < static_cast<int>(candle::kNoiseKinds); ++k) {
+		const auto kind = static_cast<candle::NoiseKind>(k);
+		CAPTURE(k);
+		const Out base = run(kind, 0.5f, 0.5f, 0.5f);
+		REQUIRE(rms(base.run.left, 0, frames) > 1.0e-4);
+		// EVERY ONE OF THE THREE MOVES EVERY KIND.
+		CHECK(diffRms(run(kind, 1.0f, 0.5f, 0.5f).run, base.run) > 1.0e-5);
+		CHECK(diffRms(run(kind, 0.5f, 1.0f, 0.5f).run, base.run) > 1.0e-5);
+		CHECK(diffRms(run(kind, 0.5f, 0.5f, 1.0f).run, base.run) > 1.0e-5);
+		// AMBIENT IS A BED, LINEAR IN ITS LEVEL: what it adds at 1 is ambientOf(1) / ambientOf(0.5) = 4 times what it adds at a half
+		// (every bed draws its own stream, so the rest is the same sample for sample).
+		const Out none = run(kind, 0.5f, 0.5f, 0.0f);
+		const Out full = run(kind, 0.5f, 0.5f, 1.0f);
+		CHECK(diffRms(full.run, none.run) / diffRms(base.run, none.run) == doctest::Approx(4.0).scale(0.0).epsilon(1.0e-3));
 	}
-	// AND BACK after the release.
-	CHECK(rms(r.left, frames - 24000, frames) > 1.0e-3);
+	// SIZE ON THE CRACKLE, its bed off: linear in its sources, so sizeOf(1) times, sample for sample.
+	const Out small = run(candle::NoiseKind::Crackle, 0.5f, 0.5f, 0.0f);
+	const Out big = run(candle::NoiseKind::Crackle, 0.5f, 1.0f, 0.0f);
+	CHECK(rms(big.run.left, 0, frames) / rms(small.run.left, 0, frames) == doctest::Approx(3.0).scale(0.0).epsilon(1.0e-3));
+	// DENSITY ON THE HISS: past a half, grains; ON THE RUMBLE: thumps at densityOf times the rate (4 s, within a half).
+	CHECK(run(candle::NoiseKind::Hiss, 1.0f, 0.5f, 0.5f).engine->grainsForTest() > 100);
+	CHECK(run(candle::NoiseKind::Hiss, 0.5f, 0.5f, 0.5f).engine->grainsForTest() == 0);
+	const double thumpsHalf = static_cast<double>(run(candle::NoiseKind::Rumble, 0.5f, 0.5f, 0.5f).engine->thumpsForTest());
+	const double thumpsFull = static_cast<double>(run(candle::NoiseKind::Rumble, 1.0f, 0.5f, 0.5f).engine->thumpsForTest());
+	CHECK(thumpsHalf == doctest::Approx(candle::kThumpsPerSecond * 4.0).scale(0.0).epsilon(0.75));
+	CHECK(thumpsFull / std::max(1.0, thumpsHalf) > 2.0);
 }

@@ -156,10 +156,10 @@ void Candle::prepare(double sampleRate) {
 		}
 	}
 	// THE TAPE: the longest stop's lag (T / 3) or the longest spin's, and room for the read's interpolation.
-	// THE TAPE: the longest stop's lag (T / 3) and then either the longest spin's (R / 3) or a backspin's (2 R, R at most
-	// kBackMaxSeconds), and room for the read's interpolation.
-	stopLen_ = static_cast<int>(std::ceil((kStopLongestSeconds / 3.0
-	                                       + std::max(std::exp2(kRestartLog2Max) / 3.0, 2.0 * kBackMaxSeconds)) * sampleRate_)) + 16;
+	// THE TAPE: the longest stop's lag (T / 3), a backspin's (2 R, R at most kBackMaxSeconds) and the longest spin's after it
+	// (R / 3), and room for the read's interpolation.
+	stopLen_ = static_cast<int>(std::ceil((kStopLongestSeconds / 3.0 + 2.0 * kBackMaxSeconds + std::exp2(kRestartLog2Max) / 3.0)
+	                                      * sampleRate_)) + 16;
 	stopBuf_.assign(static_cast<size_t>(kStopBands) * 2 * static_cast<size_t>(stopLen_), 0.0f);
 	itdLen_ = static_cast<int>(std::ceil(kMaxItdSeconds * sampleRate_)) + 4;
 	itdL_.assign(static_cast<size_t>(kStopBands) * static_cast<size_t>(itdLen_), 0.0f);
@@ -242,6 +242,7 @@ void Candle::seedFrom(int seed) noexcept {
 	// the wax draws the same whether they run or not. The scratches' places on the turn and their sizes.
 	flickRng_ = hash32(static_cast<uint64_t>(static_cast<uint32_t>(seed)) ^ 0x666c616d65ull) | 1u;
 	noiseRng_ = hash32(static_cast<uint64_t>(static_cast<uint32_t>(seed)) ^ 0x7265636f7264ull) | 1u;
+	bedRng_ = hash32(static_cast<uint64_t>(static_cast<uint32_t>(seed)) ^ 0x626564ull) | 1u;
 	for (size_t i = 0; i < scratchAt_.size(); ++i) {
 		scratchAt_[i] = hash32(static_cast<uint64_t>(static_cast<uint32_t>(seed)) * 31u + 101u + i) / 4294967296.0;
 		scratchSize_[i] = 0.06 + 0.2 * (hash32(static_cast<uint64_t>(static_cast<uint32_t>(seed)) * 37u + 211u + i) / 4294967296.0);
@@ -294,7 +295,9 @@ void Candle::reset() noexcept {
 	rumbleA_ = rumbleB_ = humPhase_ = 0.0;
 	burstLeft_ = 0;
 	noiseL_ = 0.0;
-	clicks_ = scratchHits_ = spits_ = pops_ = 0;
+	clicks_ = scratchHits_ = spits_ = pops_ = thumps_ = grains_ = 0;
+	bedA_ = bedB_ = bedC_ = digiLow_ = {};
+	roar_ = roar2_ = grain_ = thump_ = thumpPhase_ = 0.0;
 	dustBand_ = popLow_ = playLow_ = {};
 	nfLow_ = nfHigh_ = nfBand_ = {};
 	decimateLeft_ = 0;
@@ -1343,12 +1346,21 @@ void Candle::stopSample(float xl, float xr, bool mono, double& outL, double& out
 			bd.level += (std::min(1.0, std::fabs(bd.v)) - bd.level) * (1.0 - std::exp(-dt / kBackLevelSeconds));
 			gain = bd.level;
 			if (bd.t >= bd.restart) {
-				// DROPPED BACK IN: a short crossfade to the input.
-				bd.phase = StopPhase::Fade;
-				bd.fade = 0.0;
-				bd.fadeFrom = bd.level;
-				bd.fadeStep = 1.0 / std::max(1.0, kBackDropSeconds * sampleRate_);
-				bd.v = 1.0;
+				// THE WHIP IS SPENT: the tape spins forward back up to speed over Restart, as a restart does, and blends into
+				// the input (at Restart's bottom, a short crossfade straight in).
+				if (restartCuts(target_.restart)) {
+					bd.phase = StopPhase::Fade;
+					bd.fade = 0.0;
+					bd.fadeFrom = bd.level;
+					bd.fadeStep = 1.0 / std::max(1.0, kBackDropSeconds * sampleRate_);
+					bd.v = 1.0;
+				}
+				else {
+					bd.phase = StopPhase::Spin;
+					bd.restart = std::exp2(static_cast<double>(target_.restart));
+					bd.t = 0.0;
+					bd.v = 0.0;
+				}
 			}
 			break;
 		case StopPhase::Fade:
@@ -1620,6 +1632,17 @@ double Candle::noiseUnit() noexcept {
 	return (static_cast<double>(noiseRng_) + 0.5) / 4294967296.0;
 }
 
+double Candle::bedGauss() noexcept {
+	// THE BEDS' OWN STREAM (Crackle's surface, Digicrack's floor, Sputter's roar), so a bed leaves the clicks' draws alone.
+	const auto u = [this] {
+		bedRng_ ^= bedRng_ << 13;
+		bedRng_ ^= bedRng_ >> 17;
+		bedRng_ ^= bedRng_ << 5;
+		return (static_cast<double>(bedRng_) + 0.5) / 4294967296.0;
+	};
+	return (u() + u() + u() + u() - 2.0) * 1.7320508075688772;
+}
+
 double Candle::noiseGauss() noexcept {
 	// NEAR-GAUSSIAN, unit variance: four uniforms summed.
 	return (noiseUnit() + noiseUnit() + noiseUnit() + noiseUnit() - 2.0) * 1.7320508075688772;
@@ -1748,6 +1771,18 @@ void Candle::noiseSample(double speed, double& outL, double& outR) noexcept {
 				}
 			}
 		}
+		if (wd > 0.0) {
+			// DIGICRACK's FLOOR: bright white noise, its lows cut, at Ambient.
+			const double floor = kDigiFloorLevel * ambientOf(target_.noiseAmbient) * amount * wd;
+			if (floor > 0.0) {
+				const double lowStep = 1.0 - std::exp(-kTwoPi * 3000.0 / sampleRate_);
+				for (size_t c = 0; c < 2; ++c) {
+					const double w = bedGauss();
+					digiLow_[c] += (w - digiLow_[c]) * lowStep;
+					(c == 0 ? outL : outR) += floor * (w - digiLow_[c]);
+				}
+			}
+		}
 		if (wc > 0.0) {
 			// THE DUST BED: a dense frying of near-impulses, bunched where the dust clusters, mostly in both sides at once.
 			double dl = 0.0;
@@ -1797,13 +1832,25 @@ void Candle::noiseSample(double speed, double& outL, double& outR) noexcept {
 			};
 			outL += gain * chain(0, dl, pl);
 			outR += gain * chain(1, dr, pr);
+			// CRACKLE's BED: a soft surface, pink through the dust's band, at Ambient.
+			const double bed = kCrackleBedLevel * ambientOf(target_.noiseAmbient) * amount * wc;
+			if (bed > 0.0) {
+				for (size_t c = 0; c < 2; ++c) {
+					const double w = bedGauss();
+					bedA_[c] = 0.99765 * bedA_[c] + w * 0.0990460;
+					bedB_[c] = 0.96300 * bedB_[c] + w * 0.2965164;
+					bedC_[c] = 0.57000 * bedC_[c] + w * 1.0526913;
+					const double pink = bedA_[c] + bedB_[c] + bedC_[c] + w * 0.1848;
+					(c == 0 ? outL : outR) += bed * pink * 0.2;
+				}
+			}
 		}
 		const double breath = 1.0 + 0.15 * std::sin(kTwoPi * turn_);
 		if (wh > 0.0) {
 			// THE GROOVE's HISS: pink, its upper mids lifted, its top closed from bright to dark; the sides partly alike.
 			std::array<double, 2> side {};
 			const double lowStep = 1.0 - std::exp(-kTwoPi * 2000.0 / sampleRate_);
-			const double corner = kHissDarkHz * std::pow(kHissBrightHz / kHissDarkHz, tone);
+			const double corner = kHissDarkHz * std::pow(kHissBrightHz / kHissDarkHz, tone) * hissSizeOf(target_.noiseSize);
 			const double topStep = 1.0 - std::exp(-kTwoPi * std::min(corner, 0.45 * sampleRate_) / sampleRate_);
 			for (size_t c = 0; c < 2; ++c) {
 				const double w = noiseGauss();
@@ -1817,13 +1864,26 @@ void Candle::noiseSample(double speed, double& outL, double& outR) noexcept {
 				hissLow2_[c] += (hissLow_[c] - hissLow2_[c]) * topStep;
 				side[c] = hissLow2_[c];
 			}
-			const double level = hissScale_ * amount * wh * breath * speed * ambientOf(target_.noiseAmbient);
+			// DENSITY: below a half the turn's breathing stills; past it, a sizzle of grains takes over the hiss.
+			const double grain = hissGrainOf(target_.noiseDensity);
+			const double breathing = 1.0 + (breath - 1.0) * hissBreathOf(target_.noiseDensity);
+			double grained = 1.0;
+			if (grain > 0.0) {
+				if (noiseUnit() < grain * kHissGrainsMax / sampleRate_) {
+					grain_ = 1.0;
+					++grains_;
+				}
+				grain_ *= std::exp(-1.0 / (kHissGrainSeconds * sampleRate_));
+				grained = (1.0 - grain) + grain * 3.0 * grain_;
+			}
+			const double level = hissScale_ * amount * wh * breathing * grained * speed * ambientOf(target_.noiseAmbient);
 			outL += level * side[0];
 			outR += level * (0.6 * side[0] + 0.8 * side[1]);
 		}
 		if (wr > 0.0) {
 			// THE PLATTER: noise far down, breathing with the turn, and the motor's hum.
-			const double lowStep = 1.0 - std::exp(-kTwoPi * kRumbleHz / sampleRate_);
+			const double depth = rumbleDepthOf(target_.noiseSize);
+			const double lowStep = 1.0 - std::exp(-kTwoPi * kRumbleHz * depth / sampleRate_);
 			rumbleA_ += (noiseGauss() - rumbleA_) * lowStep;
 			rumbleB_ += (rumbleA_ - rumbleB_) * lowStep;
 			humPhase_ = std::fmod(humPhase_ + kHumHz * speed / sampleRate_, 1.0);
@@ -1831,8 +1891,34 @@ void Candle::noiseSample(double speed, double& outL, double& outR) noexcept {
 			                 + hum * kHumLevel * (0.6 * std::sin(kTwoPi * humPhase_) + 0.4 * std::sin(2.0 * kTwoPi * humPhase_));
 			outL += amount * wr * speed * ambientOf(target_.noiseAmbient) * y;
 			outR += amount * wr * speed * ambientOf(target_.noiseAmbient) * y;
+			// THE PLATTER's THUMPS, at Density's rate, as deep and as big as Size says (not part of the bed: Ambient leaves them).
+			if (noiseUnit() < kThumpsPerSecond * densityOf(target_.noiseDensity) * speed / sampleRate_) {
+				thump_ = kThumpLevel * sizeOf(target_.noiseSize);
+				thumpHz_ = kThumpHz * depth * (0.85 + 0.3 * noiseUnit());
+				thumpPhase_ = 0.0;
+				++thumps_;
+			}
+			if (thump_ > 0.0) {
+				thumpPhase_ += thumpHz_ / sampleRate_;
+				const double t = thump_ * std::sin(kTwoPi * thumpPhase_);
+				outL += amount * wr * t;
+				outR += amount * wr * t;
+				thump_ *= std::exp(-1.0 / (kThumpSeconds * sampleRate_ / 3.0));
+				if (thump_ < 1.0e-7) {
+					thump_ = 0.0;
+				}
+			}
 		}
 		if (ws > 0.0) {
+			// THE FLAME's ROAR under the spits: soft low noise, breathing with the flicker, at Ambient.
+			const double roar = kRoarLevel * ambientOf(target_.noiseAmbient) * (1.0 + flare) * amount * ws;
+			if (roar > 0.0) {
+				const double step = 1.0 - std::exp(-kTwoPi * kRoarHz / sampleRate_);
+				roar_ += (bedGauss() - roar_) * step;
+				roar2_ += (roar_ - roar2_) * step;
+				outL += roar * roar2_ * 3.0;
+				outR += roar * roar2_ * 3.0;
+			}
 			// THE WICK SPITTING: bursts, more of them as the flame flares, each a run of crisp spits; a wet wick bubbles.
 			if (burstLeft_ <= 0) {
 				if (noiseUnit() < kSputterBursts * (1.0 + wet) * (1.0 + 2.0 * flare) * densityOf(target_.noiseDensity) * speed

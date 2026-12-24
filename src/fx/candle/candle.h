@@ -96,6 +96,8 @@ public:
 	[[nodiscard]] uint64_t framesForTest() const noexcept { return framesRun_; }
 	[[nodiscard]] uint64_t clicksForTest() const noexcept { return clicks_; }
 	[[nodiscard]] uint64_t popsForTest() const noexcept { return pops_; }
+	[[nodiscard]] uint64_t thumpsForTest() const noexcept { return thumps_; }
+	[[nodiscard]] uint64_t grainsForTest() const noexcept { return grains_; }
 	[[nodiscard]] uint64_t scratchHitsForTest() const noexcept { return scratchHits_; }
 	[[nodiscard]] uint64_t spitsForTest() const noexcept { return spits_; }
 	[[nodiscard]] double flameForTest() const noexcept { return flame_; }
@@ -180,6 +182,7 @@ private:
 	void cutSample(double& l, double& r) noexcept;
 	[[nodiscard]] double noiseUnit() noexcept;
 	[[nodiscard]] double noiseGauss() noexcept;
+	[[nodiscard]] double bedGauss() noexcept;
 	[[nodiscard]] double nextUnit() noexcept;
 	void seedFrom(int seed) noexcept;
 	[[nodiscard]] double sideAt(uint64_t serial, double octaves) const noexcept;
@@ -267,6 +270,7 @@ private:
 	// THE FLAME AND THE RECORD.
 	uint32_t flickRng_ = 1;
 	uint32_t noiseRng_ = 1;
+	uint32_t bedRng_ = 1;
 	std::array<double, 3> walk_ {};
 	std::array<double, 3> walkTarget_ {};
 	double gust_ = 0.0;
@@ -304,6 +308,15 @@ private:
 	std::array<float, 3> nfLowCoef_ {}, nfHighCoef_ {}, nfBandCoef_ {};
 	int decimateLeft_ = 0;
 	double heldL_ = 0.0, heldR_ = 0.0;
+	// EACH KIND's OWN BED AND TEXTURE (the Shape's three).
+	std::array<double, 2> bedA_ {}, bedB_ {}, bedC_ {}, digiLow_ {};
+	double roar_ = 0.0, roar2_ = 0.0;
+	double grain_ = 0.0;      ///< the hiss's grain envelope
+	double thump_ = 0.0;      ///< the platter's thump, its level
+	double thumpPhase_ = 0.0;
+	double thumpHz_ = kThumpHz;
+	uint64_t thumps_ = 0;
+	uint64_t grains_ = 0;
 	std::array<double, 2> pinkA_ {}, pinkB_ {}, pinkC_ {}, hissLow_ {}, hissLow2_ {}, hissLift_ {};
 	double hissScale_ = 1.0;
 	double rumbleA_ = 0.0, rumbleB_ = 0.0;

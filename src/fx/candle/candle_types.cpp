@@ -60,6 +60,7 @@ Row rowOf(const State& state) {
 	put(Param::Poisson, s.poisson ? 1.0f : 0.0f);
 	put(Param::Trig, s.trig);
 	put(Param::Catch, s.catchLog2);
+	put(Param::Soak, s.soak);
 	put(Param::Restart, s.restart);
 	put(Param::Heat, s.heat);
 	put(Param::StopTime, s.stopTime);
@@ -125,6 +126,7 @@ State stateOf(const Row& row, size_t fieldsPresent) {
 	s.poisson = read(Param::Poisson) >= 0.5f;
 	s.trig = read(Param::Trig);
 	s.catchLog2 = read(Param::Catch);
+	s.soak = read(Param::Soak);
 	s.restart = read(Param::Restart);
 	s.heat = read(Param::Heat);
 	s.stopTime = read(Param::StopTime);

@@ -50,6 +50,7 @@ CandleExpanded::CandleExpanded(backplane::DeviceHost& host, WidgetRegistry& regi
 	poisson_ = std::make_unique<SwitchChip>(control(cdl::Param::Poisson), "Poisson");
 	rate_ = std::make_unique<ValueBox>(control(cdl::Param::Rate), "Rate");
 	catch_ = candleBox(control(cdl::Param::Catch), "Catch");
+	soak_ = knob(cdl::Param::Soak, "Soak");
 	restart_ = candleBox(control(cdl::Param::Restart), "Restart");
 	stopTime_ = candleBox(control(cdl::Param::StopTime), "Stop Time");
 	back_ = std::make_unique<SwitchChip>(control(cdl::Param::Back), "Back");
@@ -94,7 +95,7 @@ CandleExpanded::CandleExpanded(backplane::DeviceHost& host, WidgetRegistry& regi
 	         smoke_.get(), flicker_.get(), noise_.get(), play_.get(), noiseKind_.get(), shape_.get(), noiseFilter_.get(),
 	         grit_.get(), cut_.get(), wear_.get(), wow_.get(),
 	         seed_.get(), mix_.get(), waxLevel_.get(), blobLevel_.get(), smokeLevel_.get(), notes_.get(), clock_.get(),
-	         poisson_.get(), rate_.get() }) {
+	         poisson_.get(), rate_.get(), soak_.get() }) {
 		addChild(f);
 	}
 	hp_->addTo(*this);
@@ -206,6 +207,9 @@ void CandleExpanded::layOut() {
 	const float boxTop = y + 0.5f * (kCellHeight - ValueBox::kHeight - kStackGap - SwitchChip::kHeight);
 	stopTime_->setBounds(left + 4.0f * kCell, boxTop, kCell - 6.0f, ValueBox::kHeight);
 	back_->setBounds(left + 4.0f * kCell + 4.0f, boxTop + ValueBox::kHeight + kStackGap, kCell - 8.0f, SwitchChip::kHeight);
+	// SOAK in Stop Time's cell: Freeze's, as that is Stop's.
+	soak_->setBounds(left + 4.0f * kCell, y, kCell, kCellHeight);
+	soak_->setVisible(isLive(cdl::Param::Soak));
 	catch_->setVisible(isLive(cdl::Param::Catch));
 	restart_->setVisible(isLive(cdl::Param::Restart));
 	stopTime_->setVisible(isLive(cdl::Param::StopTime));
@@ -348,6 +352,7 @@ visage::Frame* CandleExpanded::widgetForTest(cdl::Param p) const {
 	case cdl::Param::Rate: return rate_.get();
 	case cdl::Param::Trig: return trig_.get();
 	case cdl::Param::Catch: return catch_.get();
+	case cdl::Param::Soak: return soak_.get();
 	case cdl::Param::Restart: return restart_.get();
 	case cdl::Param::StopTime: return stopTime_.get();
 	case cdl::Param::Back: return back_.get();

@@ -477,6 +477,61 @@ void Candle::gatherFrame(Layer& l, int index) noexcept {
 	++l.frames;
 }
 
+void Candle::soakFrame(double dt) noexcept {
+	// THE INPUT's SLOW LEVEL (the onset detector's slow follower) sets how fast it soaks in; silent, nothing moves.
+	const double share = soakShareOf(target_.soak, static_cast<double>(onsetSlow_), dt);
+	if (share <= 0.0) {
+		return;
+	}
+	// THE NEWEST HELD LAYER, not one a light let go; with none, a new one, empty, for the sound to soak into.
+	int idx = -1;
+	for (int i = 0; i < kLayers; ++i) {
+		const Layer& l = layers_[static_cast<size_t>(i)];
+		if (l.kind == Kind::Wax && !l.letGo && (idx < 0 || l.serial > layers_[static_cast<size_t>(idx)].serial)) {
+			idx = i;
+		}
+	}
+	if (idx < 0) {
+		idx = freeLayer();
+		if (idx < 0) {
+			fold();
+			idx = freeLayer();
+		}
+		if (idx < 0) {
+			return;
+		}
+		Layer& l = layers_[static_cast<size_t>(idx)];
+		l = Layer {};
+		l.kind = Kind::Wax;
+		l.serial = ++serial_;
+		l.swing = nextUnit() < 0.5 ? -1.0 : 1.0;
+		for (int k = 0; k < bins_; ++k) {
+			e_[at(idx, k)] = se_[at(idx, k)] = 0.0f;
+			f_[at(idx, k)] = sf_[at(idx, k)] = static_cast<float>(k);
+			u_[at(idx, k)] = su_[at(idx, k)] = 0.0f;
+		}
+	}
+	Layer& l = layers_[static_cast<size_t>(idx)];
+	double power = 0.0;
+	for (int k = 1; k < bins_ - 1; ++k) {
+		const size_t a = at(idx, k);
+		const double held = static_cast<double>(e_[a]) * e_[a];
+		const double in = static_cast<double>(mag_[static_cast<size_t>(k)]) * mag_[static_cast<size_t>(k)];
+		const double p = (1.0 - share) * held + share * in;
+		// ITS FREQUENCY the power's mean of what it held and what came in; a bin new to it takes its place round the head.
+		const double freq = p > 0.0 ? ((1.0 - share) * held * f_[a] + share * in * inFreq_[static_cast<size_t>(k)]) / p
+		                            : static_cast<double>(k);
+		if (held <= 0.0 && in > 0.0) {
+			u_[a] = static_cast<float>(sideAt(l.serial, std::log2(std::max(1.0e-3, freq * binHz_ / kRingLowHz))));
+		}
+		const double m = std::sqrt(p);
+		e_[a] = static_cast<float>(m < kSnap ? 0.0 : m);
+		f_[a] = static_cast<float>(freq);
+		power += p;
+	}
+	l.power = power;
+}
+
 void Candle::release(int index) noexcept {
 	// A GATHER RELEASED: its mean power at its norm, its frequency the power's mean, a place along the candle, and with
 	// Smoke up a share of it rising instead.
@@ -593,6 +648,9 @@ void Candle::moveLayer(int index, double accel, double dt) noexcept {
 		const Wick w = static_cast<Wick>(std::clamp(target_.wick, 0, static_cast<int>(kWicks) - 1));
 		const Wick heard = w == Wick::Stop ? Wick::Freeze : w;
 		wax = waxHolds(target_.wax) && heard == Wick::Freeze ? 0.0 : waxSecondsOf(heard, target_.wax);
+		if (l.letGo) {
+			wax = wax > 0.0 ? std::min(wax, kHoldLetGoSeconds) : kHoldLetGoSeconds;
+		}
 		break;
 	}
 	}
@@ -887,6 +945,14 @@ void Candle::frame(bool lit) noexcept {
 		if (gathering_ >= 0) {
 			release(gathering_);
 		}
+		// AT THE HOLD, THE NEXT LIGHT LETS THE HELD GO: what it catches takes the held moment's place.
+		if (waxHolds(target_.wax)) {
+			for (Layer& l : layers_) {
+				if (l.kind == Kind::Wax) {
+					l.letGo = true;
+				}
+			}
+		}
 		int idx = freeLayer();
 		if (idx < 0) {
 			fold();
@@ -912,6 +978,9 @@ void Candle::frame(bool lit) noexcept {
 	// frequency against.
 	if (wick != Wick::Stop) {
 		analyse();
+	}
+	if (wick == Wick::Freeze && target_.soak > 0.0f) {
+		soakFrame(dt);
 	}
 	if (gathering_ >= 0) {
 		Layer& g = layers_[static_cast<size_t>(gathering_)];

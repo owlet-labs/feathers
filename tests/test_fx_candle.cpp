@@ -856,6 +856,107 @@ TEST_CASE("Wax's feeds, Marble Run's: Clock lights it every Rate while sound com
 	CHECK(candle::kNoteOps.listensOnly);
 }
 
+namespace {
+/// A TONE's AMPLITUDE in `x` from `from` to `to`, by correlation with sine and cosine at `hz`.
+double toneIn(const std::vector<float>& x, size_t from, size_t to, double hz) {
+	double c = 0.0;
+	double q = 0.0;
+	for (size_t i = from; i < to; ++i) {
+		const double w = 2.0 * kPi * hz * static_cast<double>(i) / kSampleRate;
+		c += x[i] * std::cos(w);
+		q += x[i] * std::sin(w);
+	}
+	return 2.0 * std::hypot(c, q) / static_cast<double>(to - from);
+}
+} // namespace
+
+TEST_CASE("Freeze's Hold lasts until the next light, which lets the held go over kHoldLetGoSeconds") {
+	// 440 Hz caught at 0.2 s, held; at 1.5 s the input is 660 Hz and a light at 1.7 s catches it. By 4 s the 440 is
+	// 2.3 s into its let-go, -60 dB each kHoldLetGoSeconds: gone under the 660.
+	const size_t frames = static_cast<size_t>(4.5 * kSampleRate);
+	std::vector<float> in(frames, 0.0f);
+	const size_t switchAt = static_cast<size_t>(1.5 * kSampleRate);
+	const size_t quietAt = static_cast<size_t>(2.2 * kSampleRate);
+	for (size_t i = 0; i < quietAt; ++i) {
+		const double hz = i < switchAt ? 440.0 : 660.0;
+		in[i] = static_cast<float>(0.3 * std::sin(2.0 * kPi * hz * static_cast<double>(i) / kSampleRate));
+	}
+	candle::Settings s = allWet(candle::Wick::Freeze);
+	s.heat = 0.0f;
+	s.wax = static_cast<float>(candle::kWaxLog2Max);
+	Engine e;
+	e.prepare(kSampleRate);
+	std::vector<float> l = in;
+	std::vector<float> r = in;
+	const int block = 64;
+	const size_t lights[] = { static_cast<size_t>(0.2 * kSampleRate), static_cast<size_t>(1.7 * kSampleRate) };
+	for (size_t i = 0; i < frames; i += block) {
+		bool high = false;
+		for (const size_t at : lights) {
+			high = high || (i >= at && i < at + 4 * block);
+		}
+		s.trig = high ? 1.0f : 0.0f;
+		e.setTarget(s);
+		e.processStereo(l.data() + i, r.data() + i, block);
+	}
+	// BEFORE THE SECOND LIGHT: the 440 held over the input's own change of note.
+	const size_t a0 = static_cast<size_t>(1.55 * kSampleRate);
+	const size_t a1 = static_cast<size_t>(1.65 * kSampleRate);
+	const double held440 = toneIn(l, a0, a1, 440.0);
+	REQUIRE(held440 > 0.01);
+	// LATE: the 660 held, the 440 let go.
+	const size_t b0 = static_cast<size_t>(4.0 * kSampleRate);
+	const size_t b1 = static_cast<size_t>(4.4 * kSampleRate);
+	const double late660 = toneIn(l, b0, b1, 660.0);
+	const double late440 = toneIn(l, b0, b1, 440.0);
+	MESSAGE("440 held " << held440 << ", late 440 " << late440 << ", late 660 " << late660);
+	REQUIRE(late660 > 0.01);
+	CHECK(late440 < 0.003 * held440); // -50 dB and more: gone
+	CHECK(candle::kHoldLetGoSeconds == 1.5);
+}
+
+TEST_CASE("Soak: a frozen layer drinks in the input at soakShareOf, the louder the faster, and keeps it when the sound stops") {
+	// THE LAW: at full Soak and a loud input, a time constant of kSoakFastestSeconds; each step of Soak down a power of
+	// two over three; half as loud, twice as long; none at 0 or in silence.
+	const double dt = 0.01;
+	CHECK(candle::soakShareOf(1.0f, candle::kSoakFull, dt) == doctest::Approx(1.0 - std::exp(-dt / candle::kSoakFastestSeconds)).scale(0.0));
+	CHECK(candle::soakShareOf(1.0f, 4.0 * candle::kSoakFull, dt) == candle::soakShareOf(1.0f, candle::kSoakFull, dt));
+	CHECK(candle::soakShareOf(0.5f, candle::kSoakFull, dt) == doctest::Approx(1.0 - std::exp(-dt / (candle::kSoakFastestSeconds * std::exp2(1.5)))).scale(0.0));
+	CHECK(candle::soakShareOf(1.0f, 0.5 * candle::kSoakFull, dt) == doctest::Approx(1.0 - std::exp(-dt / (2.0 * candle::kSoakFastestSeconds))).scale(0.0));
+	CHECK(candle::soakShareOf(0.0f, candle::kSoakFull, dt) == 0.0);
+	CHECK(candle::soakShareOf(1.0f, 0.0, dt) == 0.0);
+	// IN THE ENGINE: Freeze at the hold, no light at all, a loud tone for 6 s then silence. With Soak the tone soaks in,
+	// a second at full Soak its time constant, so at 1 s it has sqrt(1 - 1/e) of its amplitude at 6 s (within a tenth:
+	// the slow level takes a moment to rise); after the sound stops it is held.
+	const size_t frames = static_cast<size_t>(8.0 * kSampleRate);
+	const size_t stopAt = static_cast<size_t>(6.0 * kSampleRate);
+	const std::vector<float> in = sine(frames, 440.0, 0.3f, stopAt);
+	candle::Settings s = allWet(candle::Wick::Freeze);
+	s.heat = 0.0f;
+	s.wax = static_cast<float>(candle::kWaxLog2Max);
+	s.soak = 1.0f;
+	Engine e;
+	e.prepare(kSampleRate);
+	const Run r = render(e, s, in);
+	const auto at = [&](double t) {
+		const auto i = static_cast<size_t>(t * kSampleRate);
+		return toneIn(r.left, i - 2400, i + 2400, 440.0);
+	};
+	const double full = at(5.8);
+	MESSAGE("soaked: 1 s " << at(1.0) << ", 5.8 s " << full << ", held at 7.5 s " << at(7.5));
+	REQUIRE(full > 0.01);
+	CHECK(at(1.0) / full == doctest::Approx(std::sqrt(1.0 - std::exp(-1.0))).scale(0.0).epsilon(0.1));
+	CHECK(at(7.5) == doctest::Approx(full).scale(0.0).epsilon(0.05)); // held
+	// SOAK 0: no light, nothing frozen, the wax silent to the bit.
+	s.soak = 0.0f;
+	Engine z;
+	z.prepare(kSampleRate);
+	const Run none = render(z, s, in);
+	for (const float v : none.left) {
+		REQUIRE(v == 0.0f);
+	}
+}
+
 TEST_CASE("Crackle: pops at crackleRateOf(age) a second on average, and a scratch every turn, exactly") {
 	candle::Settings s = allWet(candle::Wick::Melt);
 	s.noise = 1.0f;

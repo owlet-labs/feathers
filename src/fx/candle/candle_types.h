@@ -64,6 +64,7 @@ enum class Param : int {
 	Poisson,   ///< Off/On: the clock's lights fall at random, Rate's step their average gap (Clock only)
 	Trig,     ///< the house Trig (`mod/trig.h`): a rise is a light; in Stop, held, it holds the tape stopped
 	Catch,    ///< log2(seconds): how much of the moment a Freeze light takes (Freeze only)
+	Soak,     ///< 0..1: how fast the frozen wax drinks in the sound still coming in, the louder the faster (Freeze only)
 	Restart,  ///< log2(seconds): the spin back up after a Stop; at the bottom, a cut (Stop only)
 	Heat,     ///< 0..1: how fast drips run (Freeze, Melt)
 	StopTime, ///< log2(seconds): how long the tape takes to run down to a halt (Stop only)
@@ -298,6 +299,23 @@ struct DripField {
 		return kMeltTopSeconds;
 	}
 	return std::exp2(std::clamp(static_cast<double>(waxLog2), kWaxLog2Min, kWaxLog2Max));
+}
+/// A HELD MOMENT IS HELD UNTIL THE NEXT LIGHT: at Wax's top in Freeze a light lets every held layer go, over
+/// kHoldLetGoSeconds (-60 dB), as the new catch takes its place.
+inline constexpr double kHoldLetGoSeconds = 1.5;
+/// SOAK: each hop the newest frozen layer takes a share a of the input's spectrum, its power (1 - a) P + a |X|^2, a =
+/// 1 - exp(-dt / soakSecondsOf(soak, loud)), `loud` the input's slow level over kSoakFull (held at 1); silent, none.
+/// At full Soak and a loud input the time constant is kSoakFastestSeconds, an eighth of the way down, eight times it.
+inline constexpr double kSoakFastestSeconds = 1.0;
+inline constexpr double kSoakFull = 0.25; // -12 dBFS
+[[nodiscard]] inline double soakShareOf(float soak, double loud, double dt) noexcept {
+	const double s = std::clamp(static_cast<double>(soak), 0.0, 1.0);
+	const double l = std::clamp(loud / kSoakFull, 0.0, 1.0);
+	if (s <= 0.0 || l <= 0.0) {
+		return 0.0;
+	}
+	const double tau = kSoakFastestSeconds * std::exp2(3.0 * (1.0 - s)) / l;
+	return 1.0 - std::exp(-dt / tau);
 }
 /// THE AMPLITUDE A LAYER KEEPS over `dt` seconds of a `seconds`-long decay (-60 dB); 1 for a hold (seconds <= 0).
 [[nodiscard]] inline double decayOver(double dt, double seconds) noexcept {
@@ -656,6 +674,12 @@ inline constexpr fx::ParamDesc kParamDescs[] = {
 	 .unit = fx::ParamUnit::LogSeconds, .names = {}, .modulatable = true, .offsetsMayLeaveRange = false,
 	 .tooltip = "How much of the moment a light freezes — an instant at the bottom, a short phrase averaged at the top",
 	 .gateControl = kWickControl, .gateMask = kFreezeBit, .shortName = "Catch"},
+	{.key = "candle_soak", .name = "Wax Soak",
+	 .min = 0.0, .max = 1.0, .def = 0.0, .stepped = false, .unit = fx::ParamUnit::Percent, .names = {},
+	 .modulatable = true, .offsetsMayLeaveRange = false,
+	 .tooltip = "How fast the frozen wax drinks in the sound still coming in — the louder it is, the faster — so a held "
+	            "moment slowly becomes the passage around it, and keeps it when the sound stops. 0: only what a light "
+	            "caught", .gateControl = kWickControl, .gateMask = kFreezeBit, .shortName = "Soak"},
 	{.key = "candle_restart", .name = "Wax Restart",
 	 .min = kRestartLog2Min, .max = kRestartLog2Max, .def = kRestartLog2Default, .stepped = false,
 	 .unit = fx::ParamUnit::LogSeconds, .names = {}, .modulatable = true, .offsetsMayLeaveRange = false,
@@ -906,6 +930,7 @@ struct Settings {
 	bool poisson = false;
 	float trig = 0.0f;
 	float catchLog2 = static_cast<float>(kCatchLog2Default);
+	float soak = 0.0f;
 	float restart = static_cast<float>(kRestartLog2Default);
 	float heat = kHeatDefault;
 	float stopTime = static_cast<float>(kStopTimeLog2Default);

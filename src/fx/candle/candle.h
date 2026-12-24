@@ -135,6 +135,7 @@ private:
 		double running = 0.0;  ///< of that, the power that moved
 		bool smoke = false;    ///< it carries smoke
 		double place = 0.0;    ///< a droplet's place on the turning pool, 0..1 of a turn
+		bool letGo = false;    ///< a held layer a later light let go: it fades over kHoldLetGoSeconds
 	};
 	/// A CLICK OF THE RECORD's: a decaying sinusoid, z rotating and shrinking by c each sample, its imaginary part heard.
 	struct Click {
@@ -178,6 +179,8 @@ private:
 	void startMelt() noexcept;
 	void analyse() noexcept;
 	void gatherFrame(Layer& l, int index) noexcept;
+	/// SOAK, one hop: the newest frozen layer (or a new one) takes its share of the input's spectrum.
+	void soakFrame(double dt) noexcept;
 	void release(int index) noexcept;
 	int freeLayer() noexcept;
 	void fold() noexcept;

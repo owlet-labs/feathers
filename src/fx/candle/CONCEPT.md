@@ -29,7 +29,10 @@ middle.
   its own toggle — Hits (every onset in the input), Notes (every note played into the lane, on its own sample), Clock
   (every Rate on the song's grid while sound comes in, or with Poisson at random, Rate apart on average) — and Trig (the
   house trigger, a rise from a route or a press on the pad, whatever the feeds are), and Catch (how much of the moment a
-  light takes, from one instant to a short phrase averaged into one layer; Freeze only), and Restart (how the tape comes back
+  light takes, from one instant to a short phrase averaged into one layer; Freeze only), Soak (how fast the frozen wax
+  drinks in the sound still coming in, the louder the faster, so a held moment slowly becomes the passage around it and
+  keeps it when the sound stops; Freeze only — and at Burn's top, the Hold, a held moment lasts until the next light,
+  which lets it go over a second and a half as the new catch takes its place), and Restart (how the tape comes back
   after a Stop: a spin-up of that time, or a cut at 0; Stop only).
 - **The melt** (how the wax falls): Heat (how fast drips run; a handle on the picture, the flame), Burn (how long the
   wax lasts before it is spent; at its top, never: in Freeze it is a true hold; in Stop, how long a hit holds the tape stopped), Drip (how differently each part of

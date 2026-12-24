@@ -9240,7 +9240,6 @@ TEST_CASE("Candle's window: every control, inside it, nothing overlapping, each 
 			// EVERY KIND OF EACH KIND CELL, walked together: the noise's kind, its filter and its grit.
 			const int filter = kind % static_cast<int>(cdl::kNoiseFilterZones);
 			const int grit = kind % static_cast<int>(cdl::kGritZones);
-			const int shape = kind % static_cast<int>(cdl::kNoiseShapes);
 			CAPTURE(wick);
 			CAPTURE(kind);
 			Fixture f;
@@ -9250,7 +9249,6 @@ TEST_CASE("Candle's window: every control, inside it, nothing overlapping, each 
 			f.bridge.setField(id, static_cast<size_t>(cdl::Param::NoiseKind), static_cast<float>(kind));
 			f.bridge.setField(id, static_cast<size_t>(cdl::Param::NoiseFilterKind), static_cast<float>(filter));
 			f.bridge.setField(id, static_cast<size_t>(cdl::Param::GritKind), static_cast<float>(grit));
-			f.bridge.setField(id, static_cast<size_t>(cdl::Param::NoiseShape), static_cast<float>(shape));
 			f.bridge.drain();
 			ui::WidgetRegistry registry;
 			ui::CandleExpanded window(f.bridge, registry, id);
@@ -9282,9 +9280,21 @@ TEST_CASE("Candle's window: every control, inside it, nothing overlapping, each 
 				return cell->activeParam();
 			};
 			CHECK(active(cdl::Param::NoiseKind) == static_cast<long>(cdl::Param::NoiseCrackle) + kind);
-			CHECK(active(cdl::Param::NoiseFilterKind) == static_cast<long>(cdl::Param::NoiseFilterOpen) + filter);
+			// THE FILTER's OPEN HAS NO VALUE: no follower live, the cell muted; every other kind its own box.
+			if (filter == 0) {
+				CHECK(active(cdl::Param::NoiseFilterKind) < 0);
+			}
+			else {
+				CHECK(active(cdl::Param::NoiseFilterKind) == static_cast<long>(cdl::Param::NoiseFilterLow) + filter - 1);
+			}
 			CHECK(active(cdl::Param::GritKind) == static_cast<long>(cdl::Param::GritWarm) + grit);
-			CHECK(active(cdl::Param::NoiseShape) == static_cast<long>(cdl::Param::NoiseDensity) + shape);
+			// THE SHAPE's THREE PILLS, each its own control, all in one stack.
+			auto* stack = dynamic_cast<ui::PillStack*>(window.widgetForTest(cdl::Param::NoiseDensity));
+			REQUIRE(stack != nullptr);
+			CHECK(stack->count() == 3u);
+			CHECK(window.widgetForTest(cdl::Param::NoiseSize) == stack);
+			CHECK(window.widgetForTest(cdl::Param::NoiseAmbient) == stack);
+			CHECK(stack->pill(0).caption() == "Density");
 			auto* seg = dynamic_cast<ui::SegmentedControl*>(window.widgetForTest(cdl::Param::Wick));
 			REQUIRE(seg != nullptr);
 			CHECK(seg->labelsFit());

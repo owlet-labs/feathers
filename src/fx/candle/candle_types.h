@@ -83,8 +83,8 @@ enum class Param : int {
 	NoiseSputter,
 	NoiseRecord,
 	NoiseFilterKind,  ///< the noise's filter (`NoiseFilterZone`), a mode cell: each kind keeps its own value below
-	NoiseFilterOpen,  ///< each filter kind's own value, unbounded: it sweeps that kind's corner and back (`sweepOf`)
-	NoiseFilterLow,
+	NoiseFilterLow,   ///< each filter kind's own value (Open has none: it is no filter), unbounded: it sweeps that kind's
+	                  ///< corner and back (`sweepOf`)
 	NoiseFilterBand,
 	NoiseFilterHigh,
 	NoiseFilterPhone,
@@ -93,10 +93,9 @@ enum class Param : int {
 	GritFuzz,
 	GritCrush,
 	GritDecimate,
-	NoiseShape,   ///< which of the noise's shape the cell below edits (`NoiseShapeKind`): Density, Size or Width
 	NoiseDensity, ///< 0..1: how often the record crackles and spits, a quarter as often to four times; a half is as made
 	NoiseSize,    ///< 0..1: how big its clicks, pops and spits are, a third as big to three times; a half is as made
-	NoiseWidth,   ///< 0..1: how wide the noise is, from one place in the middle to both sides apart; a half is as made
+	NoiseAmbient, ///< 0..1: how loud the record's steady bed (its hiss and rumble) is against its crackle; a half is as made
 	Cut,      ///< 0..1: the lacquer cut — the wet's band narrowed and its level pressed together; 0 none
 	Wear,     ///< 0..1: each layer's highs fade faster than its lows (Freeze, Melt); 0 none
 	Wow,      ///< 0..1: the pitch drifting, a warped plate's wow and, higher, flutter; 0 none
@@ -126,7 +125,7 @@ inline constexpr const char* kNoiseKindNames[] = { "Crackle", "Digicrack", "Hiss
 inline constexpr double kNoiseGain = 8.0;
 
 /// THE NOISE's FILTER: a kind with its own value per kind (Marble Run's Clack Material, a mode cell), so turning a
-/// value never rolls into the next kind. Open (none at 0, then a gentle top closing), Low (a lowpass coming down),
+/// value never rolls into the next kind. Open (no filter, and no value), Low (a lowpass coming down),
 /// Band (a bandpass going up), High (a highpass going up), Phone (a telephone's band, narrowing and driven).
 enum class NoiseFilterZone : int { Open, Low, Band, High, Phone, kCount };
 inline constexpr uint32_t kNoiseFilterZones = static_cast<uint32_t>(NoiseFilterZone::kCount);
@@ -137,7 +136,6 @@ enum class GritZone : int { Warm, Fuzz, Crush, Decimate, kCount };
 inline constexpr uint32_t kGritZones = static_cast<uint32_t>(GritZone::kCount);
 inline constexpr const char* kGritNames[] = { "Warm", "Fuzz", "Crush", "Decimate" };
 inline constexpr int16_t kNoiseFilterControl = static_cast<int16_t>(Param::NoiseFilterKind);
-inline constexpr int16_t kNoiseShapeControl = static_cast<int16_t>(Param::NoiseShape);
 inline constexpr int16_t kGritControl = static_cast<int16_t>(Param::GritKind);
 /// A KIND's VALUE IS UNBOUNDED, a drag window as Marble Run's are; it is heard as a sweep that goes there and back:
 /// 0 at 0, 1 at 1, 0 again at 2, and so on, so turning it never runs off an end.
@@ -157,7 +155,7 @@ struct NoiseFilter {
 	const auto sweep = [&](double a, double b) { return a * std::pow(b / a, at); };
 	NoiseFilter f;
 	switch (kind) {
-	case NoiseFilterZone::Open: f.lowpass = at > 0.0 ? sweep(16000.0, 8000.0) : 0.0; break;
+	case NoiseFilterZone::Open: break; // no filter
 	case NoiseFilterZone::Low: f.lowpass = at > 0.0 ? sweep(20000.0, 600.0) : 0.0; break;
 	case NoiseFilterZone::Band: f.bandHz = sweep(200.0, 6000.0); break;
 	case NoiseFilterZone::High: f.highpass = at > 0.0 ? sweep(20.0, 4000.0) : 0.0; break;
@@ -177,18 +175,16 @@ struct NoiseFilter {
 [[nodiscard]] inline double densityOf(float density) noexcept {
 	return std::exp2(4.0 * (std::clamp(static_cast<double>(density), 0.0, 1.0) - 0.5));
 }
-/// THE NOISE's SHAPE, a cell of three: which one its value edits.
-enum class NoiseShapeKind : int { Density, Size, Width, kCount };
-inline constexpr uint32_t kNoiseShapes = static_cast<uint32_t>(NoiseShapeKind::kCount);
-inline constexpr const char* kNoiseShapeNames[] = { "Density", "Size", "Width" };
+/// THE NOISE's SHAPE is three controls in one cell (a `PillStack`, Spectral's three-slider cell): Density, Size, Ambient.
 /// SIZE: every click's, pop's and spit's size x 3^(2 (Size - 1/2)), a third to three times.
 [[nodiscard]] inline double sizeOf(float size) noexcept {
 	return std::pow(3.0, 2.0 * (std::clamp(static_cast<double>(size), 0.0, 1.0) - 0.5));
 }
-/// WIDTH: how far apart the noise's two sides are, 0 (both the same, in the middle) .. 1; at a half, as made (a
-/// record's crackle mostly the same in both, its hiss partly).
-[[nodiscard]] inline double widthOf(float width) noexcept {
-	return 2.0 * std::clamp(static_cast<double>(width), 0.0, 1.0);
+/// AMBIENT: the steady bed's level (the hiss and the rumble, the record turning with nothing on it), (2 x Ambient)^2 —
+/// none at 0, as made at a half, four times at 1 — so the crackle can stand alone or sit in a room of surface noise.
+[[nodiscard]] inline double ambientOf(float ambient) noexcept {
+	const double a = 2.0 * std::clamp(static_cast<double>(ambient), 0.0, 1.0);
+	return a * a;
 }
 inline constexpr int16_t kNoiseKindControl = static_cast<int16_t>(Param::NoiseKind);
 [[nodiscard]] constexpr uint32_t noiseBit(NoiseKind k) noexcept {
@@ -514,6 +510,13 @@ inline constexpr double kHpNyquistFraction = 0.45;
 
 inline constexpr const char* kTags[] = { "spectral", "freeze", "pitch", "fx" };
 
+/// KEYS THAT NO LONGER NAME A CONTROL, never to be reused.
+inline constexpr device::RetiredKey kRetiredKeys[] = {
+	{ "candle_noise_width", "2026-12-24", "the noise's width, in the Shape cell; its place there went to Ambient, the bed's level" },
+	{ "candle_noise_filter_open", "2026-12-24", "Open's own value, a gentle top; Open is now no filter, and has no value" },
+	{ "candle_noise_shape", "2026-12-24", "which of Density, Size and Width the Shape cell edited; the three are one stack of pills now, each always shown" },
+};
+
 inline constexpr device::Traits kTraits {
 	.tag = "candle",
 	.name = "Wax",
@@ -524,6 +527,7 @@ inline constexpr device::Traits kTraits {
 	.amountControl = -1,
 	.faceControls = 0,
 	.tags = kTags,
+	.retiredKeys = kRetiredKeys,
 };
 
 /// EVERY ROW BY FIELD NAME. The keys are new with the device; a key is never reused.
@@ -665,13 +669,8 @@ inline constexpr fx::ParamDesc kParamDescs[] = {
 	{.key = "candle_noise_filter", .name = "Wax Noise Filter",
 	 .min = 0.0, .max = static_cast<double>(kNoiseFilterZones - 1), .def = 0.0, .stepped = true,
 	 .unit = fx::ParamUnit::Choice, .names = kNoiseFilterNames, .modulatable = true, .offsetsMayLeaveRange = false,
-	 .tooltip = "The noise's filter: Open, Low, Band, High or Phone, each keeping its own value",
+	 .tooltip = "The noise's filter: Open (none), Low, Band, High or Phone, each but Open keeping its own value",
 	 .shortName = "Filter", .modeCell = true},
-	{.key = "candle_noise_filter_open", .name = "Wax Filter Open",
-	 .min = -kKindCoordMax, .max = kKindCoordMax, .def = 0.0, .stepped = false, .unit = fx::ParamUnit::Number,
-	 .names = {}, .modulatable = true, .offsetsMayLeaveRange = false,
-	 .tooltip = "Open: no filter at 0; turning, a gentle top closes from 16 kHz to 8 kHz. It keeps turning, there and back",
-	 .zones = 0, .modSpan = 1.0, .gateControl = kNoiseFilterControl, .gateMask = (1u << static_cast<unsigned>(NoiseFilterZone::Open)), .shortName = "Open"},
 	{.key = "candle_noise_filter_low", .name = "Wax Filter Low",
 	 .min = -kKindCoordMax, .max = kKindCoordMax, .def = 0.0, .stepped = false, .unit = fx::ParamUnit::Number,
 	 .names = {}, .modulatable = true, .offsetsMayLeaveRange = false,
@@ -717,29 +716,22 @@ inline constexpr fx::ParamDesc kParamDescs[] = {
 	 .names = {}, .modulatable = true, .offsetsMayLeaveRange = false,
 	 .tooltip = "Decimate: a lower rate, from the full rate down to about 2 kHz; none at 0. It keeps turning, there and back",
 	 .zones = 0, .modSpan = 1.0, .gateControl = kGritControl, .gateMask = (1u << static_cast<unsigned>(GritZone::Decimate)), .shortName = "Decimate"},
-	{.key = "candle_noise_shape", .name = "Wax Noise Shape",
-	 .min = 0.0, .max = static_cast<double>(kNoiseShapes - 1), .def = 0.0, .stepped = true,
-	 .unit = fx::ParamUnit::Choice, .names = kNoiseShapeNames, .modulatable = false, .offsetsMayLeaveRange = false,
-	 .tooltip = "The noise's shape: Density (how often), Size (how big each click and pop is) or Width (how far apart "
-	            "its sides are), each keeping its own value", .shortName = "Shape", .modeCell = true},
 	{.key = "candle_noise_density", .name = "Wax Noise Density",
 	 .min = 0.0, .max = 1.0, .def = 0.5, .stepped = false, .unit = fx::ParamUnit::Percent, .names = {},
 	 .modulatable = true, .offsetsMayLeaveRange = false,
 	 .tooltip = "How often the record crackles, pops and spits: a quarter as often at the bottom, four times at the top",
-	 .gateControl = kNoiseShapeControl, .gateMask = 1u << static_cast<unsigned>(NoiseShapeKind::Density),
 	 .shortName = "Density"},
 	{.key = "candle_noise_size", .name = "Wax Noise Size",
 	 .min = 0.0, .max = 1.0, .def = 0.5, .stepped = false, .unit = fx::ParamUnit::Percent, .names = {},
 	 .modulatable = true, .offsetsMayLeaveRange = false,
 	 .tooltip = "How big the record's clicks, pops and spits are: a third as big at the bottom, three times at the top",
-	 .gateControl = kNoiseShapeControl, .gateMask = 1u << static_cast<unsigned>(NoiseShapeKind::Size),
 	 .shortName = "Size"},
-	{.key = "candle_noise_width", .name = "Wax Noise Width",
+	{.key = "candle_noise_ambient", .name = "Wax Noise Ambient",
 	 .min = 0.0, .max = 1.0, .def = 0.5, .stepped = false, .unit = fx::ParamUnit::Percent, .names = {},
 	 .modulatable = true, .offsetsMayLeaveRange = false,
-	 .tooltip = "How wide the record's noise is: at the bottom one place in the middle, at the top its two sides apart",
-	 .gateControl = kNoiseShapeControl, .gateMask = 1u << static_cast<unsigned>(NoiseShapeKind::Width),
-	 .shortName = "Width"},
+	 .tooltip = "How loud the record's steady bed is — its hiss and rumble, the record turning with nothing on it — "
+	            "against its crackle: none at the bottom, four times at the top",
+	 .shortName = "Ambient"},
 	{.key = "candle_cut", .name = "Wax Cut",
 	 .min = 0.0, .max = 1.0, .def = 0.0, .stepped = false, .unit = fx::ParamUnit::Percent, .names = {},
 	 .modulatable = true, .offsetsMayLeaveRange = false,
@@ -814,10 +806,9 @@ struct Settings {
 	std::array<float, kNoiseFilterZones> noiseFilterValues {}; ///< by `NoiseFilterZone`
 	int gritKind = 0;
 	std::array<float, kGritZones> gritValues {}; ///< by `GritZone`
-	int noiseShape = 0;
 	float noiseDensity = 0.5f;
 	float noiseSize = 0.5f;
-	float noiseWidth = 0.5f;
+	float noiseAmbient = 0.5f;
 	float cut = 0.0f;
 	float wear = 0.0f;
 	float wow = 0.0f;

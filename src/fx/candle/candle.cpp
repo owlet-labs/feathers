@@ -1532,16 +1532,8 @@ void Candle::processFrames(float* left, float* right, int frames, bool mono) noe
 			wetL *= swell;
 			wetR *= swell;
 		}
-		double speed = 1.0;
-		if (stop) {
-			double sl = 0.0;
-			double sr = 0.0;
-			stopSample(xl, xr, mono, sl, sr);
-			wetL += sl;
-			wetR += sr;
-			speed = bands_[0].phase == StopPhase::Live ? 1.0 : std::max(0.0, bands_[0].v);
-		}
 		// THE RECORD TURNS, and plays while the candle burns: the input sounding, wax still out, or a tape not live.
+		const double speed = stop && bands_[0].phase != StopPhase::Live ? std::max(0.0, bands_[0].v) : 1.0;
 		turn_ = std::fmod(turn_ + speed / (kTurnSeconds * sampleRate_), 1.0);
 		const bool burning = target_.play || std::fabs(xl) > 1.0e-4f || std::fabs(xr) > 1.0e-4f || olaLive_ > 0
 		                     || (stop && bands_[0].phase != StopPhase::Live);
@@ -1549,12 +1541,26 @@ void Candle::processFrames(float* left, float* right, int frames, bool mono) noe
 		if (presence_ < 1.0e-3 && !burning) {
 			presence_ = 0.0; // -60 dB of the noise: the record has stopped
 		}
+		double nl = 0.0;
+		double nr = 0.0;
 		if (target_.noise > 0.0f || presence_ > 0.0) {
-			double nl = 0.0;
-			double nr = 0.0;
-			noiseSample(speed, nl, nr);
+			// IN STOP THE NOISE IS ON THE TAPE: made at the platter's full speed and recorded with the sound, so it slows,
+			// falls in pitch, stops, spins back up and backspins with it — every layer of it, its filter and grit too.
+			noiseSample(1.0, nl, nr);
+			if (mono) {
+				nr = nl;
+			}
+		}
+		if (stop) {
+			double sl = 0.0;
+			double sr = 0.0;
+			stopSample(static_cast<float>(xl + nl), static_cast<float>(xr + nr), mono, sl, sr);
+			wetL += sl;
+			wetR += sr;
+		}
+		else {
 			wetL += nl;
-			wetR += mono ? nl : nr;
+			wetR += nr;
 		}
 		// THE CUT, on the whole wet.
 		if (target_.cut > 0.0f) {
@@ -1797,7 +1803,7 @@ void Candle::noiseSample(double speed, double& outL, double& outR) noexcept {
 				hissLow2_[c] += (hissLow_[c] - hissLow2_[c]) * topStep;
 				side[c] = hissLow2_[c];
 			}
-			const double level = hissScale_ * amount * wh * breath * speed;
+			const double level = hissScale_ * amount * wh * breath * speed * ambientOf(target_.noiseAmbient);
 			outL += level * side[0];
 			outR += level * (0.6 * side[0] + 0.8 * side[1]);
 		}
@@ -1809,8 +1815,8 @@ void Candle::noiseSample(double speed, double& outL, double& outR) noexcept {
 			humPhase_ = std::fmod(humPhase_ + kHumHz * speed / sampleRate_, 1.0);
 			const double y = rumbleScale_ * rumbleB_ * (1.0 + 0.5 * std::sin(kTwoPi * turn_))
 			                 + hum * kHumLevel * (0.6 * std::sin(kTwoPi * humPhase_) + 0.4 * std::sin(2.0 * kTwoPi * humPhase_));
-			outL += amount * wr * speed * y;
-			outR += amount * wr * speed * y;
+			outL += amount * wr * speed * ambientOf(target_.noiseAmbient) * y;
+			outR += amount * wr * speed * ambientOf(target_.noiseAmbient) * y;
 		}
 		if (ws > 0.0) {
 			// THE WICK SPITTING: bursts, more of them as the flame flares, each a run of crisp spits; a wet wick bubbles.
@@ -1909,13 +1915,6 @@ void Candle::noiseSample(double speed, double& outL, double& outR) noexcept {
 		};
 		outL = run(0, outL);
 		outR = run(1, outR);
-	}
-	// WIDTH: the sides' difference scaled — 0 one place in the middle, a half as made, 1 twice as far apart.
-	{
-		const double mid = 0.5 * (outL + outR);
-		const double side = 0.5 * (outL - outR) * widthOf(target_.noiseWidth);
-		outL = mid + side;
-		outR = mid - side;
 	}
 	outL *= kNoiseGain;
 	outR *= kNoiseGain;

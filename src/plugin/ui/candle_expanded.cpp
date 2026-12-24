@@ -65,9 +65,15 @@ CandleExpanded::CandleExpanded(backplane::DeviceHost& host, WidgetRegistry& regi
 	// THE KINDS, each a kind with a value per kind (Marble Run's Clack Material cell; the UI guide's rule): what the noise
 	// is, its filter, its grit.
 	noiseKind_ = kindCell(cdl::Param::NoiseKind, "Kind", cdl::kNoiseKindNames, cdl::Param::NoiseCrackle);
-	noiseFilter_ = kindCell(cdl::Param::NoiseFilterKind, "Filter", cdl::kNoiseFilterNames, cdl::Param::NoiseFilterOpen);
+	noiseFilter_ = kindCell(cdl::Param::NoiseFilterKind, "Filter", cdl::kNoiseFilterNames, cdl::Param::NoiseFilterLow);
 	grit_ = kindCell(cdl::Param::GritKind, "Grit", cdl::kGritNames, cdl::Param::GritWarm);
-	shape_ = kindCell(cdl::Param::NoiseShape, "Shape", cdl::kNoiseShapeNames, cdl::Param::NoiseDensity);
+	// THE NOISE's SHAPE: three pills in one cell, each its own control (Spectral's stacks).
+	shape_ = std::make_unique<PillStack>(
+	    std::array<PillStack::Spec, PillStack::kCount> {
+	        PillStack::Spec { &control(cdl::Param::NoiseDensity), nullptr, "Density" },
+	        PillStack::Spec { &control(cdl::Param::NoiseSize), nullptr, "Size" },
+	        PillStack::Spec { &control(cdl::Param::NoiseAmbient), nullptr, "Ambient" } },
+	    "Shape");
 	cut_ = knob(cdl::Param::Cut, "Cut");
 	wear_ = knob(cdl::Param::Wear, "Wear");
 	wow_ = knob(cdl::Param::Wow, "Wow");
@@ -94,7 +100,10 @@ std::unique_ptr<ModeValueCell> CandleExpanded::kindCell(cdl::Param kind, const c
 	}
 	auto cell = std::make_unique<ModeValueCell>(control(kind), caption, std::move(zones),
 	                                            [this](size_t param) { return isLive(static_cast<cdl::Param>(param)); });
-	for (size_t k = 0; k < names.size(); ++k) {
+	// A KIND WITH NO VALUE (the Filter's Open) has no follower: on it the cell shows the next one muted, no drag there
+	// changing the sound (`ModeValueCell`).
+	const size_t valueless = kind == cdl::Param::NoiseFilterKind ? 1 : 0;
+	for (size_t k = 0; k + valueless < names.size(); ++k) {
 		const auto p = static_cast<cdl::Param>(static_cast<int>(firstValue) + static_cast<int>(k));
 		auto box = std::make_unique<ValueBox>(control(p), "");
 		box->setCompact(true);
@@ -272,8 +281,7 @@ bool CandleExpanded::updateContent() {
 	const bool kinds = noiseKind_->refresh();
 	const bool filters = noiseFilter_->refresh();
 	const bool grits = grit_->refresh();
-	const bool shapes = shape_->refresh(); // every kind cell refreshed, every time
-	bool changed = kinds || filters || grits || shapes || relaid; // the chosen kinds' value boxes shown
+	bool changed = kinds || filters || grits || relaid; // every kind cell refreshed, every time // the chosen kinds' value boxes shown
 	if (trig_->poll()) {
 		changed = true;
 	}
@@ -332,7 +340,6 @@ visage::Frame* CandleExpanded::widgetForTest(cdl::Param p) const {
 	case cdl::Param::NoiseSputter:
 	case cdl::Param::NoiseRecord: return noiseKind_.get();
 	case cdl::Param::NoiseFilterKind:
-	case cdl::Param::NoiseFilterOpen:
 	case cdl::Param::NoiseFilterLow:
 	case cdl::Param::NoiseFilterBand:
 	case cdl::Param::NoiseFilterHigh:
@@ -342,10 +349,9 @@ visage::Frame* CandleExpanded::widgetForTest(cdl::Param p) const {
 	case cdl::Param::GritFuzz:
 	case cdl::Param::GritCrush:
 	case cdl::Param::GritDecimate: return grit_.get();
-	case cdl::Param::NoiseShape:
 	case cdl::Param::NoiseDensity:
 	case cdl::Param::NoiseSize:
-	case cdl::Param::NoiseWidth: return shape_.get();
+	case cdl::Param::NoiseAmbient: return shape_.get();
 	case cdl::Param::Cut: return cut_.get();
 	case cdl::Param::Wear: return wear_.get();
 	case cdl::Param::Wow: return wow_.get();

@@ -29,7 +29,6 @@ param candle candle_noise_rumble unit=percent min=0 max=1 stepped=0
 param candle candle_noise_sputter unit=percent min=0 max=1 stepped=0
 param candle candle_noise_record unit=percent min=0 max=1 stepped=0
 param candle candle_noise_filter unit=choice choice=Open|Low|Band|High|Phone
-param candle candle_noise_filter_open unit=number min=-8388608 max=8388608 stepped=0
 param candle candle_noise_filter_low unit=number min=-8388608 max=8388608 stepped=0
 param candle candle_noise_filter_band unit=number min=-8388608 max=8388608 stepped=0
 param candle candle_noise_filter_high unit=number min=-8388608 max=8388608 stepped=0
@@ -39,10 +38,9 @@ param candle candle_grit_warm unit=number min=-8388608 max=8388608 stepped=0
 param candle candle_grit_fuzz unit=number min=-8388608 max=8388608 stepped=0
 param candle candle_grit_crush unit=number min=-8388608 max=8388608 stepped=0
 param candle candle_grit_decimate unit=number min=-8388608 max=8388608 stepped=0
-param candle candle_noise_shape unit=choice choice=Density|Size|Width
 param candle candle_noise_density unit=percent min=0 max=1 stepped=0
 param candle candle_noise_size unit=percent min=0 max=1 stepped=0
-param candle candle_noise_width unit=percent min=0 max=1 stepped=0
+param candle candle_noise_ambient unit=percent min=0 max=1 stepped=0
 param candle candle_cut unit=percent min=0 max=1 stepped=0
 param candle candle_wear unit=percent min=0 max=1 stepped=0
 param candle candle_wow unit=percent min=0 max=1 stepped=0
@@ -51,3 +49,6 @@ param candle candle_hp_wet unit=log_hertz min=4.321928094887362 max=12.965784284
 param candle candle_sub_thru unit=choice choice=Off|On
 param candle candle_mix unit=percent min=0 max=1 stepped=0
 param candle candle_seed unit=number min=0 max=9999 stepped=1
+retired candle candle_noise_width 2026-12-24 the noise's width, in the Shape cell; its place there went to Ambient, the bed's level
+retired candle candle_noise_filter_open 2026-12-24 Open's own value, a gentle top; Open is now no filter, and has no value
+retired candle candle_noise_shape 2026-12-24 which of Density, Size and Width the Shape cell edited; the three are one stack of pills now, each always shown

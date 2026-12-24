@@ -76,17 +76,16 @@ Row rowOf(const State& state) {
 		row[static_cast<size_t>(Param::NoiseCrackle) + k] = s.noiseValues[k];
 	}
 	put(Param::NoiseFilterKind, static_cast<float>(s.noiseFilterKind));
-	for (size_t k = 0; k < kNoiseFilterZones; ++k) {
-		row[static_cast<size_t>(Param::NoiseFilterOpen) + k] = s.noiseFilterValues[k];
+	for (size_t k = 1; k < kNoiseFilterZones; ++k) { // Open (0) has no value
+		row[static_cast<size_t>(Param::NoiseFilterLow) + k - 1] = s.noiseFilterValues[k];
 	}
 	put(Param::GritKind, static_cast<float>(s.gritKind));
 	for (size_t k = 0; k < kGritZones; ++k) {
 		row[static_cast<size_t>(Param::GritWarm) + k] = s.gritValues[k];
 	}
-	put(Param::NoiseShape, static_cast<float>(s.noiseShape));
 	put(Param::NoiseDensity, s.noiseDensity);
 	put(Param::NoiseSize, s.noiseSize);
-	put(Param::NoiseWidth, s.noiseWidth);
+	put(Param::NoiseAmbient, s.noiseAmbient);
 	put(Param::Cut, s.cut);
 	put(Param::Wear, s.wear);
 	put(Param::Wow, s.wow);
@@ -135,17 +134,16 @@ State stateOf(const Row& row, size_t fieldsPresent) {
 		s.noiseValues[k] = read(static_cast<Param>(static_cast<int>(Param::NoiseCrackle) + static_cast<int>(k)));
 	}
 	s.noiseFilterKind = std::clamp(readInt(Param::NoiseFilterKind), 0, static_cast<int>(kNoiseFilterZones) - 1);
-	for (size_t k = 0; k < kNoiseFilterZones; ++k) {
-		s.noiseFilterValues[k] = read(static_cast<Param>(static_cast<int>(Param::NoiseFilterOpen) + static_cast<int>(k)));
+	for (size_t k = 1; k < kNoiseFilterZones; ++k) { // Open (0) has no value
+		s.noiseFilterValues[k] = read(static_cast<Param>(static_cast<int>(Param::NoiseFilterLow) + static_cast<int>(k) - 1));
 	}
 	s.gritKind = std::clamp(readInt(Param::GritKind), 0, static_cast<int>(kGritZones) - 1);
 	for (size_t k = 0; k < kGritZones; ++k) {
 		s.gritValues[k] = read(static_cast<Param>(static_cast<int>(Param::GritWarm) + static_cast<int>(k)));
 	}
-	s.noiseShape = std::clamp(readInt(Param::NoiseShape), 0, static_cast<int>(kNoiseShapes) - 1);
 	s.noiseDensity = read(Param::NoiseDensity);
 	s.noiseSize = read(Param::NoiseSize);
-	s.noiseWidth = read(Param::NoiseWidth);
+	s.noiseAmbient = read(Param::NoiseAmbient);
 	s.cut = read(Param::Cut);
 	s.wear = read(Param::Wear);
 	s.wow = read(Param::Wow);

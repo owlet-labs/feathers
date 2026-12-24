@@ -29,6 +29,7 @@
 #include "plugin/ui/expanded_overlay.h"
 #include "plugin/ui/knob.h"
 #include "plugin/ui/mode_value_cell.h"
+#include "plugin/ui/pill_stack.h"
 #include "plugin/ui/switch_chip.h"
 #include "plugin/ui/trig_pad.h"
 #include "plugin/ui/value_box.h"
@@ -139,7 +140,7 @@ private:
 	std::unique_ptr<Knob> noise_;
 	std::unique_ptr<SwitchChip> play_;
 	std::unique_ptr<ModeValueCell> noiseKind_;   ///< the kind, and each kind's own value as a follower box
-	std::unique_ptr<ModeValueCell> shape_;       ///< the noise's shape (Density, Size, Width), each its own value
+	std::unique_ptr<PillStack> shape_;           ///< the noise's shape: Density, Size and Ambient, three pills in one cell
 	std::unique_ptr<ModeValueCell> noiseFilter_; ///< the noise's filter, each kind its own value
 	std::unique_ptr<ModeValueCell> grit_;        ///< the noise's grit, each kind its own value
 	std::unique_ptr<Knob> cut_;

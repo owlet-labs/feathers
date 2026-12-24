@@ -717,6 +717,7 @@ void Featherverb::processStereo(float* left, float* right, int frames) noexcept 
 			limiterGr_.push(0.0f);
 		}
 		cloud_.reset();
+		centre_.reset(); // off holds no lean: on again starts from the middle
 		publish();
 		return;
 	}

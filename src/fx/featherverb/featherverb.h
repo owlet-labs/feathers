@@ -115,6 +115,8 @@ public:
 	/// Back to the generated room (`conv::generateTestIr`).
 	void useGeneratedIr(int which = conv::kGeneratedRoom);
 	/// Which generated room runs while `irPath` is empty (`conv::generateRoom`).
+	/// TEST SEAM: Balance's state.
+	[[nodiscard]] const fx::CentreBalance& centreForTest() const noexcept { return centre_; }
 	[[nodiscard]] int generatedRoom() const noexcept { return generated_; }
 	/// The file the IR came from; empty for the generated room.
 	[[nodiscard]] const std::string& irPath() const noexcept { return irPath_; }

@@ -4887,6 +4887,29 @@ TEST_CASE("Centre balance does not depend on where the blocks are cut") {
 	CHECK(r == r2);
 }
 
+TEST_CASE("Featherverb switched off holds nothing of Balance's lean: its gains are the middle's and its total empty") {
+	fv::Settings s;
+	s.sizeMode = 0; // Mouse, the most lopsided engine
+	s.mix = 1.0f;
+	fv::Featherverb dev;
+	dev.setTarget(s);
+	dev.prepare(48000.0);
+	std::vector<float> l(96000), r(96000);
+	StereoNoise noise;
+	noise.fill(l, r, 1.0f, 1.0f);
+	dev.processStereo(l.data(), r.data(), 96000);
+	// NOT VACUOUS: it had moved.
+	CHECK(std::fabs(dev.centreForTest().gainLeft() - dev.centreForTest().gainRight()) > 0.2f);
+	CHECK(dev.centreForTest().heldForTest() > 0.0);
+	s.enabled = false;
+	dev.setTarget(s);
+	std::vector<float> a(256, 0.1f), b(256, 0.1f);
+	dev.processStereo(a.data(), b.data(), 256);
+	CHECK(dev.centreForTest().gainLeft() == 1.0f);
+	CHECK(dev.centreForTest().gainRight() == 1.0f);
+	CHECK(dev.centreForTest().heldForTest() == 0.0);
+}
+
 TEST_CASE("Featherverb's Balance, per engine: the wet's left and right even out over 3 s windows and its width stays") {
 	constexpr size_t kSecond = 48000;
 	constexpr size_t kTotal = 24 * kSecond;

@@ -102,6 +102,13 @@ private:
 		gain = (next == gain || std::fabs(target - next) < 1.0e-5f) ? target : next;
 	}
 
+public:
+	/// TEST SEAMS: the two gains as they stand, and how much the running total holds.
+	[[nodiscard]] float gainLeft() const noexcept { return gainLeft_; }
+	[[nodiscard]] float gainRight() const noexcept { return gainRight_; }
+	[[nodiscard]] double heldForTest() const noexcept { return total_; }
+
+private:
 	/// ONE CONTROL PERIOD: take its power into the total, and aim the gains.
 	void step() noexcept {
 		const double dt = kPeriod / rate_;

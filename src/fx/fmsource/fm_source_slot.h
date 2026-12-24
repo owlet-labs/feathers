@@ -135,8 +135,18 @@ namespace feathers::fx::fmsource {
 	if (s.kind == static_cast<int>(Kind::Sample) && oscStorage != nullptr) {
 		a.sample = adoptedSample(oscStorage, &a.sampleSerial);
 		const double frames = a.sample.frames;
-		a.sampleStart = static_cast<double>(s.sampleStart) * frames;
-		a.sampleEnd = static_cast<double>(s.sampleEnd) * frames; // at or before the start: the voice plays to the file's end
+		// THE OFFSET SLIDES THE REGION: Start and End by the same shift, kept inside the file (an End at or before Start was the file's end, which the region now names).
+		double start = static_cast<double>(s.sampleStart);
+		double end = static_cast<double>(s.sampleEnd);
+		const double shift = sampleOffsetShift(start, end, static_cast<double>(s.sampleOffset));
+		if (shift != 0.0) {
+			const double from = std::clamp(start, 0.0, 1.0);
+			const double to = end > from ? std::min(end, 1.0) : 1.0;
+			start = from + shift;
+			end = to + shift;
+		}
+		a.sampleStart = start * frames;
+		a.sampleEnd = end * frames; // at or before the start: the voice plays to the file's end
 		a.sampleFadeIn = sampleFadeFrames(s.sampleFadeIn, a.sample.rate, false);
 		a.sampleFadeOut = sampleFadeFrames(s.sampleFadeOut, a.sample.rate, true);
 	}

@@ -196,6 +196,8 @@ FmSourceCard::FmSourceCard(backplane::DeviceHost& host, WidgetRegistry& registry
 			return s != nullptr ? fsrc::sampleSerial(s) : uint64_t { 0 };
 		};
 		roads.zoomable = true;
+		roads.offset = &control(fsrc::Param::SampleOffset);
+		roads.shiftOf = [](double start, double end, double offset) { return fsrc::sampleOffsetShift(start, end, offset); };
 		roads.paintOverlay = [this](visage::Canvas& canvas) {
 			if (sampleLineFrame_ == nullptr || load_ == nullptr || sampleStrip_ == nullptr || !sampleLineFrame_->isVisible()) {
 				return;
@@ -1150,7 +1152,7 @@ std::vector<fsrc::Param> FmSourceCard::addressedParamsForTest() const {
 	return { fsrc::Param::Enabled, fsrc::Param::Kind, fsrc::Param::Sine, fsrc::Param::Triangle, fsrc::Param::Saw, fsrc::Param::Square, fsrc::Param::PitchOct, fsrc::Param::PitchSemi,
 		     fsrc::Param::Coarse, fsrc::Param::Fine, fsrc::Param::Level, fsrc::Param::Phase, fsrc::Param::Color, fsrc::Param::Octave, fsrc::Param::Warp1Type, fsrc::Param::Warp1Amount, fsrc::Param::Warp1Var, fsrc::Param::Warp1In, fsrc::Param::Warp2Type, fsrc::Param::Warp2Var, fsrc::Param::Warp2Amount, fsrc::Param::Warp2In, fsrc::Param::RatioNum, fsrc::Param::RatioDen, fsrc::Param::StackCount, fsrc::Param::StackDetune, fsrc::Param::StackSpread, fsrc::Param::Table, fsrc::Param::Position, fsrc::Param::RemoveFund, fsrc::Param::FrameNorm, fsrc::Param::Poly,
 		     fsrc::Param::SampleRoot, fsrc::Param::SampleStart, fsrc::Param::SampleEnd, fsrc::Param::SampleLoop, fsrc::Param::SamplePlay, fsrc::Param::SampleLoopStart, fsrc::Param::SampleLoopEnd,
-		     fsrc::Param::SampleCrossfade, fsrc::Param::SampleFadeIn, fsrc::Param::SampleFadeOut, fsrc::Param::SampleSpeed, fsrc::Param::SampleReverse, fsrc::Param::SampleKeyFollow, fsrc::Param::SamplePlayStyle };
+		     fsrc::Param::SampleCrossfade, fsrc::Param::SampleFadeIn, fsrc::Param::SampleFadeOut, fsrc::Param::SampleSpeed, fsrc::Param::SampleReverse, fsrc::Param::SampleKeyFollow, fsrc::Param::SamplePlayStyle, fsrc::Param::SampleOffset };
 }
 
 visage::Frame* FmSourceCard::frameOfForTest(size_t index) const {
@@ -1198,6 +1200,9 @@ visage::Frame* FmSourceCard::frameOfForTest(size_t index) const {
 		if (index == static_cast<size_t>(p) && sampleBoxForTest(p) != nullptr) {
 			return sampleBoxForTest(p);
 		}
+	}
+	if (index == static_cast<size_t>(fsrc::Param::SampleOffset) && sampleStrip_ != nullptr) {
+		return sampleStrip_.get(); // the bar along the plot's bottom edge
 	}
 	if (index == static_cast<size_t>(fsrc::Param::SamplePlayStyle) && sampleStyle_ != nullptr) {
 		return sampleStyle_.get();
@@ -1267,6 +1272,7 @@ visage::Frame* FmSourceCard::widgetForTest(fsrc::Param p) const {
 	case fsrc::Param::SampleKeyFollow: return sampleKeyFollow_.get();
 	case fsrc::Param::SampleLoop: return sampleLoop_.get();
 	case fsrc::Param::SamplePlayStyle: return sampleStyle_.get();
+	case fsrc::Param::SampleOffset: return sampleStrip_.get();
 	case fsrc::Param::Warp1Type:
 	case fsrc::Param::Warp1Var:
 	case fsrc::Param::Warp1In:

@@ -93,6 +93,10 @@ public:
 		std::function<std::vector<float>(double lo, double hi, int columns)> peaksIn;
 		std::function<uint64_t()> serial;
 		bool zoomable = false;
+		/// **THE OFFSET** (the FM Oscillator's Sample row): the control that slides the region, and the shift it makes of the live Start, End and Offset (the device's own function, so the plot draws what plays).
+		/// The bar along the plot's bottom edge IS the region: dragging it writes the Offset; the flags and dots stand at their effective places, a ghost line marks the base.
+		DeviceControl* offset = nullptr;
+		std::function<double(double start, double end, double offset)> shiftOf;
 	};
 	SampleStrip(Roads roads, DeviceControl& start, DeviceControl& end, DeviceControl& loopStart, DeviceControl& loopEnd, DeviceControl& loop);
 
@@ -108,8 +112,10 @@ public:
 	/// before a Loop End standing on it (the loop's default), and Start before a Loop Start.
 	[[nodiscard]] int markerAt(float x) const;
 	/// WHICH MARKER A PRESS AT `p` CATCHES, the fade and crossfade dots (4 Fade In, 5 Fade Out, 6 Crossfade) first, by distance on the plot, then the flags by x; -1 for none.
-	static constexpr int kMarkerCount = 7;
+	static constexpr int kMarkerCount = 8;
 	[[nodiscard]] int grabAt(visage::Point p) const;
+	/// THE SHIFT THE OFFSET MAKES NOW (0 with none), in fractions of the file.
+	[[nodiscard]] double shift() const;
 	/// WHERE MARKER `m`'S HANDLE IS DRAWN (the flags' cap, a dot's centre), in the plot's frame.
 	[[nodiscard]] visage::Point markerCentre(int m) const;
 	[[nodiscard]] bool markerShown(int m) const;
@@ -150,6 +156,8 @@ public:
 
 	static constexpr float kInset = 4.0f;
 	static constexpr float kDotRadius = 3.5f;
+	static constexpr float kDotGrab = 6.0f; ///< a dot is taken within this many pixels of its centre
+	static constexpr float kBarHeight = 5.0f; ///< the Offset bar, along the plot's bottom edge
 	static constexpr float kLabelHeight = 12.0f;
 	static constexpr float kGrabPixels = 7.0f;
 	/// THE LEAST SHARE OF THE FILE BETWEEN START AND END that a hand leaves (`Roads::endAfterStart`).
@@ -186,6 +194,8 @@ private:
 	bool panning_ = false;
 	float panAnchorX_ = 0.0f;
 	double panAnchorLo_ = 0.0;
+	double offsetAnchorF_ = 0.0;     ///< where the hand took the Offset bar, as a fraction of the file, and the Offset it held
+	double offsetAnchorValue_ = 0.0;
 	int hover_ = -1;
 	TypeIn typeIn_ { *this };
 	mutable std::vector<float> zoomPeaks_; ///< the span's peaks, kept while the view, the width and the sample stand

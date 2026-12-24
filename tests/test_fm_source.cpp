@@ -961,6 +961,42 @@ TEST_CASE("fm source: the sample's length, its serial and the peaks of any span 
 	CHECK(*std::max_element(half.begin(), half.end()) > 0.0f); // not vacuous: the first half sounds
 }
 
+TEST_CASE("fm source: an Offset slides Start and End together by its shift, kept where the region lies inside the file: it never shortens the region; an End at or before Start is the file's end") {
+	Instance a;
+	REQUIRE(fs::loadSample(a.storage, feathers::test::fixtureSamplePath()).ok);
+	fs::adoptSample(a.storage);
+	const auto region = [&](float start, float end, float offset) {
+		fs::Settings s;
+		s.kind = static_cast<int>(fs::Kind::Sample);
+		s.sampleStart = start;
+		s.sampleEnd = end;
+		s.sampleOffset = offset;
+		const feathers::fmx::SlotControls c = fs::slotControlsOfOscillator(s, a.storage);
+		const double frames = c.sample.frames;
+		return std::pair { c.sampleStart / frames, c.sampleEnd / frames };
+	};
+	// NO OFFSET IS THE REGION AS IT WAS, bit for bit.
+	CHECK(region(0.2f, 0.8f, 0.0f).first == doctest::Approx(0.2));
+	CHECK(region(0.2f, 0.8f, 0.0f).second == doctest::Approx(0.8));
+	// IN THE FILE: both ends move by the offset.
+	CHECK(region(0.2f, 0.8f, 0.1f).first == doctest::Approx(0.3));
+	CHECK(region(0.2f, 0.8f, 0.1f).second == doctest::Approx(0.9));
+	CHECK(region(0.2f, 0.8f, -0.15f).first == doctest::Approx(0.05));
+	// AT THE FILE'S ENDS THE SHIFT STOPS, the length kept: End reaches 1.0 and no further (Offset 0.5 asks for 0.5, 0.2 is all there is), Start reaches 0.
+	CHECK(region(0.2f, 0.8f, 0.5f).first == doctest::Approx(0.4));
+	CHECK(region(0.2f, 0.8f, 0.5f).second == doctest::Approx(1.0));
+	CHECK(region(0.2f, 0.8f, -0.5f).first == doctest::Approx(0.0));
+	CHECK(region(0.2f, 0.8f, -0.5f).second == doctest::Approx(0.6));
+	// AN END AT OR BEFORE START IS THE FILE'S END: the region 0.5 .. 1.0 can only slide down, and does so with its end made explicit.
+	CHECK(region(0.5f, 0.0f, 0.3f).first == doctest::Approx(0.5));
+	CHECK(region(0.5f, 0.0f, -0.3f).first == doctest::Approx(0.2));
+	CHECK(region(0.5f, 0.0f, -0.3f).second == doctest::Approx(0.7));
+	// THE SHIFT FUNCTION, by its own restatement.
+	CHECK(fs::sampleOffsetShift(0.2, 0.8, 0.5) == doctest::Approx(0.2));
+	CHECK(fs::sampleOffsetShift(0.2, 0.8, -0.5) == doctest::Approx(-0.2));
+	CHECK(fs::sampleOffsetShift(0.2, 0.8, 0.05) == doctest::Approx(0.05));
+}
+
 // THE SAMPLE KIND AND THE WARP SLOTS: a route reaches a Sample as it reaches a Basic slot; a phase warp stored on a Sample is inert and kept.
 namespace {
 

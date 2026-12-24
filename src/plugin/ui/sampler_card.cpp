@@ -39,7 +39,7 @@ SampleStrip::SampleStrip(Roads roads, DeviceControl& start, DeviceControl& end, 
                          DeviceControl& loop)
     : roads_(std::move(roads)), start_(&start), end_(&end), loopStart_(&loopStart), loopEnd_(&loopEnd), loop_(&loop) {
 	for (int m = 0; m < kMarkerCount; ++m) {
-		DeviceControl* control = m < 4 ? &marker(m) : m == 4 ? roads_.fadeIn : m == 5 ? roads_.fadeOut : roads_.crossfade;
+		DeviceControl* control = m < 4 ? &marker(m) : m == 4 ? roads_.fadeIn : m == 5 ? roads_.fadeOut : m == 6 ? roads_.crossfade : roads_.offset;
 		if (control != nullptr) {
 			mods_[static_cast<size_t>(m)] = ModHandle({ ModHandleAxis { control, true, [this, m](double v) { return xOf(fractionOfValue(m, v)); } } });
 		}
@@ -101,11 +101,14 @@ SampleStrip::SampleStrip(Roads roads, DeviceControl& start, DeviceControl& end, 
 
 bool SampleStrip::markerShown(int m) const {
 	if (m >= 4) {
-		DeviceControl* c = m == 4 ? roads_.fadeIn : m == 5 ? roads_.fadeOut : roads_.crossfade;
+		DeviceControl* c = m == 4 ? roads_.fadeIn : m == 5 ? roads_.fadeOut : m == 6 ? roads_.crossfade : roads_.offset;
 		if (c == nullptr || !roads_.seconds || roads_.seconds() <= 0.0) { // a file is there when it has a length
 			return false;
 		}
-		return m < 6 || (loopShown() && static_cast<int>(std::lround(loop_->value())) == 1); // the seam is a Forward loop's
+		if (m == 6) {
+			return loopShown() && static_cast<int>(std::lround(loop_->value())) == 1; // the seam is a Forward loop's
+		}
+		return m != 7 || static_cast<bool>(roads_.shiftOf); // the Offset bar needs the shift it draws
 	}
 	if (m >= 2) {
 		return loopShown();
@@ -119,12 +122,17 @@ bool SampleStrip::markerShown(int m) const {
 	return roads_.peaks && !roads_.peaks().empty();
 }
 
+double SampleStrip::shift() const {
+	return roads_.offset != nullptr && roads_.shiftOf ? roads_.shiftOf(start_->value(), end_->value(), roads_.offset->value()) : 0.0;
+}
+
 float SampleStrip::plotTop() const { return roads_.labelOverWave ? kInset : kLabelHeight + 2.0f; }
 float SampleStrip::plotWave() const { return std::max(1.0f, static_cast<float>(height()) - plotTop() - kInset); }
 
 double SampleStrip::fractionOfValue(int m, double v) const {
-	const double lo = std::clamp(std::min(start_->value(), end_->value()), 0.0, 1.0);
-	const double hi = std::clamp(std::max(start_->value(), end_->value()), 0.0, 1.0);
+	const double d = shift(); // THE OFFSET'S SHIFT: every place on the plot is the base value's, moved by it
+	const double lo = std::clamp(std::min(start_->value(), end_->value()), 0.0, 1.0) + d;
+	const double hi = std::clamp(std::max(start_->value(), end_->value()), 0.0, 1.0) + d;
 	const double seconds = roads_.seconds ? std::max(roads_.seconds(), 1.0e-9) : 1.0;
 	if (m == 4) {
 		return std::min(lo + std::exp2(v) / seconds, hi); // Fade In: from Start by its time
@@ -137,12 +145,16 @@ double SampleStrip::fractionOfValue(int m, double v) const {
 		const double l1 = std::max(markerFraction(2), markerFraction(3));
 		return l1 - std::clamp(v, 0.0, 0.5) * (l1 - l0); // the seam window's start
 	}
+	if (m == 7) {
+		// THE OFFSET BAR'S LEFT EDGE at this Offset: the base Start moved by the shift this value would make.
+		return std::clamp(start_->value(), 0.0, 1.0) + (roads_.shiftOf ? roads_.shiftOf(start_->value(), end_->value(), v) : 0.0);
+	}
 	if (m < 2 || !roads_.loopOfRegion) {
-		return v;
+		return std::clamp(v + d, 0.0, 1.0);
 	}
 	const double s = std::clamp(start_->value(), 0.0, 1.0);
 	const double e = end_->value() > s ? std::min(end_->value(), 1.0) : 1.0; // an End at or before Start: the file's end
-	return s + std::clamp(v, 0.0, 1.0) * (e - s);
+	return s + d + std::clamp(v, 0.0, 1.0) * (e - s);
 }
 
 visage::Point SampleStrip::markerCentre(int m) const {
@@ -150,6 +162,9 @@ visage::Point SampleStrip::markerCentre(int m) const {
 	const float wave = plotWave();
 	if (m < 4) {
 		return { xOf(markerFraction(m)), top - 1.5f };
+	}
+	if (m == 7) {
+		return { xOf(0.5 * (markerFraction(0) + markerFraction(1))), static_cast<float>(height()) - 3.0f - 0.5f * kBarHeight }; // the bar's middle
 	}
 	return { xOf(markerFraction(m)), top + (m == 6 ? 0.68f : 0.3f) * wave };
 }
@@ -188,7 +203,7 @@ std::string SampleStrip::readout() const {
 	if (m < 0 || !markerShown(m)) {
 		return {};
 	}
-	static constexpr const char* kNames[kMarkerCount] = { "Start", "End", "Loop Start", "Loop End", "Fade In", "Fade Out", "Crossfade" };
+	static constexpr const char* kNames[kMarkerCount] = { "Start", "End", "Loop Start", "Loop End", "Fade In", "Fade Out", "Crossfade", "Offset" };
 	return std::string(kNames[m]) + ' ' + marker(m).text();
 }
 
@@ -202,7 +217,8 @@ DeviceControl& SampleStrip::marker(int m) const {
 	case 3: return *loopEnd_;
 	case 4: return *roads_.fadeIn;
 	case 5: return *roads_.fadeOut;
-	default: return *roads_.crossfade;
+	case 6: return *roads_.crossfade;
+	default: return *roads_.offset;
 	}
 }
 
@@ -220,30 +236,32 @@ double SampleStrip::fractionOf(float x) const {
 double SampleStrip::markerFraction(int m) const { return fractionOfValue(m, marker(m).value()); }
 
 double SampleStrip::valueAt(int m, double f) const {
+	const double d = shift(); // a place on the plot is the base value's, moved by the Offset's shift: the base is the place less the shift
 	if (m >= 4) {
-		const double lo = std::clamp(std::min(start_->value(), end_->value()), 0.0, 1.0);
-		const double hi = std::clamp(std::max(start_->value(), end_->value()), 0.0, 1.0);
+		const double lo = std::clamp(std::min(start_->value(), end_->value()), 0.0, 1.0) + d;
+		const double hi = std::clamp(std::max(start_->value(), end_->value()), 0.0, 1.0) + d;
 		const double seconds = roads_.seconds ? std::max(roads_.seconds(), 1.0e-9) : 1.0;
-		const device::ParamDesc& d = marker(m).desc();
+		const device::ParamDesc& desc = marker(m).desc();
 		if (m == 6) {
 			const double l0 = std::min(markerFraction(2), markerFraction(3));
 			const double l1 = std::max(markerFraction(2), markerFraction(3));
 			return l1 > l0 ? std::clamp((l1 - f) / (l1 - l0), 0.0, 0.5) : 0.0;
 		}
 		const double time = (m == 4 ? f - lo : hi - f) * seconds; // the fade's length in seconds: a LogSeconds control holds its log2
-		return time <= std::exp2(d.min) ? d.min : std::clamp(std::log2(time), d.min, d.max);
+		return time <= std::exp2(desc.min) ? desc.min : std::clamp(std::log2(time), desc.min, desc.max);
 	}
+	const double base = std::clamp(f - d, 0.0, 1.0);
 	if (roads_.endAfterStart && m == 0) {
-		return std::min(f, std::max(0.0, end_->value() - kMinSpan));
+		return std::min(base, std::max(0.0, end_->value() - kMinSpan));
 	}
 	if (roads_.endAfterStart && m == 1) {
-		return std::max(f, std::min(start_->value() + kMinSpan, 1.0));
+		return std::max(base, std::min(start_->value() + kMinSpan, 1.0));
 	}
 	if (m < 2 || !roads_.loopOfRegion) {
-		return f;
+		return base;
 	}
-	const double s = std::clamp(start_->value(), 0.0, 1.0);
-	const double e = end_->value() > s ? std::min(end_->value(), 1.0) : 1.0;
+	const double s = std::clamp(start_->value(), 0.0, 1.0) + d;
+	const double e = (end_->value() > start_->value() ? std::min(end_->value(), 1.0) : 1.0) + d;
 	return e - s > 0.0 ? std::clamp((f - s) / (e - s), 0.0, 1.0) : 0.0;
 }
 
@@ -276,25 +294,35 @@ int SampleStrip::markerAt(float x) const {
 }
 
 int SampleStrip::grabAt(visage::Point p) const {
-	// THE DOTS FIRST, by distance on the plot (they sit inside the flags' reach), then the flags by x alone.
-	std::vector<visage::Point> centres;
-	std::vector<int> ids;
-	for (int m = 4; m < kMarkerCount; ++m) {
-		if (markerShown(m)) {
-			centres.push_back(markerCentre(m));
-			ids.push_back(m);
+	// THE OFFSET BAR: the strip along the plot's bottom edge, inside the region and clear of its flags (they are caught by x at any height, this edge included).
+	if (markerShown(7) && p.y >= static_cast<float>(height()) - kBarHeight - 4.0f) {
+		const float a = xOf(std::min(markerFraction(0), markerFraction(1)));
+		const float b = xOf(std::max(markerFraction(0), markerFraction(1)));
+		if (p.x > a + kGrabPixels && p.x < b - kGrabPixels) {
+			return 7;
 		}
 	}
-	if (!centres.empty()) {
-		const size_t at = ModHandle::nearest(centres, p, kDotRadius);
-		if (at != ModHandle::npos) {
-			return ids[at];
+	// THE DOTS FIRST, by distance on the plot (a dot's reach is its own, short of the flags' height so a press at a flag's cap is the flag's): the nearest within `kDotGrab`.
+	int best = -1;
+	float bestDistance = kDotGrab;
+	for (int m = 4; m < 7; ++m) {
+		if (!markerShown(m)) {
+			continue;
 		}
+		const visage::Point c = markerCentre(m);
+		const float d = std::hypot(p.x - c.x, p.y - c.y);
+		if (d < bestDistance) {
+			best = m;
+			bestDistance = d;
+		}
+	}
+	if (best >= 0) {
+		return best;
 	}
 	return markerAt(p.x);
 }
 
-void SampleStrip::press(float x) { press(visage::Point { x, plotTop() }); }
+void SampleStrip::press(float x) { press(visage::Point { x, plotTop() - 1.5f }); } // at a flag's cap, clear of the dots below it
 
 void SampleStrip::press(visage::Point p) {
 	dragging_ = grabAt(p);
@@ -305,6 +333,13 @@ void SampleStrip::press(visage::Point p) {
 		return;
 	}
 	marker(dragging_).beginGesture();
+	if (dragging_ == 7) {
+		// THE OFFSET BAR IS TAKEN, NOT SET: the hand's place on the file and the Offset it held; the move carries the Offset by how far the hand goes.
+		offsetAnchorF_ = fractionOf(p.x);
+		offsetAnchorValue_ = marker(7).value();
+		redraw();
+		return;
+	}
 	marker(dragging_).setValue(valueAt(dragging_, fractionOf(p.x)));
 	redraw();
 }
@@ -399,6 +434,14 @@ void SampleStrip::move(float x) {
 		const float over = x < kInset ? x - kInset : x - (w - kInset);
 		panBy(static_cast<double>(over) / static_cast<double>(std::max(1.0f, w - 2.0f * kInset)) * (viewHi_ - viewLo_) * 0.25);
 	}
+	if (dragging_ == 7) {
+		// THE REGION SLIDES BY THE HAND'S TRAVEL, kept where it still lies in the file (the shift's own limits), so a drag past the end writes the limit and not more.
+		const double s = std::clamp(start_->value(), 0.0, 1.0);
+		const double e = end_->value() > s ? std::min(end_->value(), 1.0) : 1.0;
+		marker(7).setValue(std::clamp(offsetAnchorValue_ + (fractionOf(x) - offsetAnchorF_), -s, std::max(1.0 - e, 0.0)));
+		redraw();
+		return;
+	}
 	marker(dragging_).setValue(valueAt(dragging_, fractionOf(x)));
 	redraw();
 }
@@ -451,7 +494,7 @@ const char* SampleStrip::tooltipAt(visage::Point local) const {
 }
 
 void SampleStrip::offeredControls(std::vector<Offered>& out) const {
-	for (DeviceControl* c : { start_, end_, loopStart_, loopEnd_, roads_.fadeIn, roads_.fadeOut, roads_.crossfade }) {
+	for (DeviceControl* c : { start_, end_, loopStart_, loopEnd_, roads_.fadeIn, roads_.fadeOut, roads_.crossfade, roads_.offset }) {
 		if (c != nullptr) {
 			out.push_back({ c, Road::Gesture });
 		}
@@ -484,8 +527,8 @@ void SampleStrip::draw(visage::Canvas& canvas) {
 	const float wave = plotWave();
 	const float mid = top + 0.5f * wave;
 	const std::vector<float> peaks = roads_.peaks ? roads_.peaks() : std::vector<float> {};
-	const float x0 = xOf(std::min(start_->value(), end_->value()));
-	const float x1 = xOf(std::max(start_->value(), end_->value()));
+	const float x0 = xOf(std::min(markerFraction(0), markerFraction(1))); // THE FLAGS STAND WHERE THE OFFSET PUTS THEM
+	const float x1 = xOf(std::max(markerFraction(0), markerFraction(1)));
 	const float span = std::max(1.0f, w - 2.0f * kInset);
 	if (!peaks.empty()) {
 		if (zoomed() && roads_.peaksIn) {
@@ -535,6 +578,23 @@ void SampleStrip::draw(visage::Canvas& canvas) {
 		canvas.segment(x0, bottom, markerCentre(4).x, markerCentre(4).y, 1.2f, true);
 		canvas.segment(markerCentre(5).x, markerCentre(5).y, x1, bottom, 1.2f, true);
 	}
+	// THE OFFSET, while it moves the region: a faint line where Start and End stand without it (the ghost, not grabbable), and the bar along the bottom edge that IS the region.
+	if (markerShown(7)) {
+		const double d = shift();
+		if (d != 0.0) {
+			const float g0 = xOf(std::min(start_->value(), end_->value()));
+			const float g1 = xOf(std::max(start_->value(), end_->value()));
+			canvas.setColor(withAlpha(kAccent, 0.3f));
+			for (const float x : { g0, g1 }) {
+				canvas.segment(x, top, x, top + wave, 1.0f, true);
+			}
+		}
+		const float barTop = h - 3.0f - kBarHeight;
+		canvas.setColor(withAlpha(kMuted, 0.25f));
+		canvas.roundedRectangle(kInset, barTop, span, kBarHeight, 2.0f);
+		canvas.setColor(withAlpha(kAccent, dragging_ == 7 ? 0.8f : 0.55f));
+		canvas.roundedRectangle(x0, barTop, std::max(2.0f, x1 - x0), kBarHeight, 2.0f);
+	}
 	// THE FILE'S NAME AND LOAD (the FM Oscillator's Sample row), painted here so the markers go over them: a handle is never under the name.
 	if (roads_.paintOverlay) {
 		roads_.paintOverlay(canvas);
@@ -580,9 +640,10 @@ void SampleStrip::draw(visage::Canvas& canvas) {
 		const std::string tag = "x" + std::to_string(static_cast<int>(std::lround(1.0 / (viewHi_ - viewLo_))));
 		const float tw = textWidth(tag, font(kKnobReadoutSize)) + 8.0f;
 		canvas.setColor(withAlpha(kVoid, 0.8f));
-		canvas.roundedRectangle(2.0f, h - 14.0f, tw, 12.0f, 3.0f);
+		const float ty = h - 14.0f - (markerShown(7) ? kBarHeight + 3.0f : 0.0f); // above the Offset bar when there is one
+		canvas.roundedRectangle(2.0f, ty, tw, 12.0f, 3.0f);
 		canvas.setColor(kAccent);
-		canvas.text(tag, font(kKnobReadoutSize), visage::Font::kCenter, 2.0f, h - 14.0f, tw, 12.0f);
+		canvas.text(tag, font(kKnobReadoutSize), visage::Font::kCenter, 2.0f, ty, tw, 12.0f);
 	}
 	// THE MARKER'S OWN READING while it is hovered or dragged: its name and the control's own text, over the plot's bottom edge by the handle.
 	if (const std::string reading = readout(); !reading.empty()) {
@@ -590,9 +651,10 @@ void SampleStrip::draw(visage::Canvas& canvas) {
 		const float tw = textWidth(reading, font(kKnobReadoutSize)) + 8.0f;
 		const float x = std::clamp(markerCentre(m).x - 0.5f * tw, 2.0f, std::max(2.0f, w - tw - 2.0f));
 		canvas.setColor(withAlpha(kVoid, 0.88f));
-		canvas.roundedRectangle(x, h - 15.0f, tw, 13.0f, 3.0f);
+		const float ry = h - 15.0f - (markerShown(7) ? kBarHeight + 3.0f : 0.0f);
+		canvas.roundedRectangle(x, ry, tw, 13.0f, 3.0f);
 		canvas.setColor(kInk);
-		canvas.text(reading, font(kKnobReadoutSize), visage::Font::kCenter, x, h - 15.0f, tw, 13.0f);
+		canvas.text(reading, font(kKnobReadoutSize), visage::Font::kCenter, x, ry, tw, 13.0f);
 	}
 }
 

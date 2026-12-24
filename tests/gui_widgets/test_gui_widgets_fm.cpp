@@ -156,7 +156,7 @@ std::set<fs::Param> cardShows(int kind) {
 		// A SAMPLE: its file's controls, a Basic slot's pitch and its stack; no start phase, no shapes.
 		for (const fs::Param p : { fs::Param::StackCount, fs::Param::StackDetune, fs::Param::StackSpread, fs::Param::Level, fs::Param::PitchOct, fs::Param::PitchSemi, fs::Param::Coarse, fs::Param::Fine, fs::Param::RatioNum, fs::Param::RatioDen, fs::Param::SampleRoot, fs::Param::SampleStart, fs::Param::SampleEnd, fs::Param::SampleLoop,
 		                         fs::Param::SamplePlay, fs::Param::SampleLoopStart, fs::Param::SampleLoopEnd, fs::Param::SampleCrossfade, fs::Param::SampleFadeIn, fs::Param::SampleFadeOut,
-		                         fs::Param::SampleSpeed, fs::Param::SampleReverse, fs::Param::SampleKeyFollow, fs::Param::SamplePlayStyle }) {
+		                         fs::Param::SampleSpeed, fs::Param::SampleReverse, fs::Param::SampleKeyFollow, fs::Param::SamplePlayStyle, fs::Param::SampleOffset }) {
 			out.insert(p);
 		}
 	}
@@ -170,11 +170,11 @@ std::set<fs::Param> cardShows(int kind) {
 	return out;
 }
 
-constexpr std::array<fs::Param, 38> kCardParams { fs::Param::Warp1Type, fs::Param::Warp1Amount, fs::Param::Warp1In, fs::Param::Warp2Type, fs::Param::Warp2Amount, fs::Param::Warp2In, fs::Param::Kind, fs::Param::Sine, fs::Param::Triangle, fs::Param::Saw, fs::Param::Square, fs::Param::PitchOct, fs::Param::PitchSemi, fs::Param::Coarse, fs::Param::Fine,
+constexpr std::array<fs::Param, 39> kCardParams { fs::Param::Warp1Type, fs::Param::Warp1Amount, fs::Param::Warp1In, fs::Param::Warp2Type, fs::Param::Warp2Amount, fs::Param::Warp2In, fs::Param::Kind, fs::Param::Sine, fs::Param::Triangle, fs::Param::Saw, fs::Param::Square, fs::Param::PitchOct, fs::Param::PitchSemi, fs::Param::Coarse, fs::Param::Fine,
 	                                               fs::Param::Level, fs::Param::Phase, fs::Param::Color, fs::Param::Octave, fs::Param::RatioNum, fs::Param::RatioDen, fs::Param::StackCount, fs::Param::StackDetune, fs::Param::StackSpread,
 	                                               fs::Param::SampleRoot, fs::Param::SampleStart, fs::Param::SampleEnd, fs::Param::SampleLoop, fs::Param::SamplePlay, fs::Param::SampleLoopStart,
 	                                               fs::Param::SampleLoopEnd, fs::Param::SampleCrossfade, fs::Param::SampleFadeIn, fs::Param::SampleFadeOut, fs::Param::SampleSpeed, fs::Param::SampleReverse,
-	                                               fs::Param::SampleKeyFollow, fs::Param::SamplePlayStyle };
+	                                               fs::Param::SampleKeyFollow, fs::Param::SamplePlayStyle, fs::Param::SampleOffset };
 /// THE KINDS THE CARD CASES WALK (the Wavetable has its own cases): Basic Shapes, Noise, Sub and Sample.
 constexpr std::array<int, 4> kCardKinds { 0, 1, 2, static_cast<int>(fs::Kind::Sample) };
 
@@ -4217,6 +4217,40 @@ TEST_CASE("fm card: a marker's readout names it and says the control's own text 
 	s.processMouseDown(clicks(s.xOf(0.0), 30.0f, 3));
 	s.processMouseUp(clicks(s.xOf(0.0), 30.0f, 3));
 	CHECK(s.typeInEditingForTest()); // the third click opens the field
+}
+
+TEST_CASE("fm card: with an Offset the flags and dots stand where the offset puts them, a handle written there writes its base, and the bar slides the region and stops at the file's ends") {
+	MarkerRig m("offset.wav"); // Start 0.2, End 0.8
+	feathers::ui::SampleStrip& s = *m.strip;
+	m.r.f.head.setSource(0, fs::Param::SampleOffset, 0.1);
+	m.refit();
+	// THE FLAGS STAND AT BASE PLUS THE SHIFT (0.1, inside the file): Start 0.3, End 0.9.
+	CHECK(s.markerFraction(0) == doctest::Approx(0.3).epsilon(1e-6));
+	CHECK(s.markerFraction(1) == doctest::Approx(0.9).epsilon(1e-6));
+	CHECK(s.shift() == doctest::Approx(0.1).epsilon(1e-6));
+	// DRAGGED, START WRITES ITS BASE: the place 0.4 less the shift 0.1.
+	s.dragForTest(0, s.xOf(0.3), s.xOf(0.4));
+	CHECK(fieldNow(m, fs::Param::SampleStart) == doctest::Approx(0.3).epsilon(0.01));
+	m.r.f.head.setSource(0, fs::Param::SampleStart, 0.2);
+	m.refit();
+	// THE BAR SLIDES THE REGION BY THE HAND'S TRAVEL: 0.05 of the file to the right adds 0.05 to the Offset.
+	const visage::Point centre = s.markerCentre(7);
+	REQUIRE(s.grabAt(centre) == 7);
+	s.dragForTest(7, centre, visage::Point { s.xOf(s.fractionOf(centre.x) + 0.05), centre.y });
+	CHECK(fieldNow(m, fs::Param::SampleOffset) == doctest::Approx(0.15).epsilon(0.02));
+	// AT THE FILE'S END IT STOPS: End 0.8 can go no further than 1.0, so the Offset is at most 0.2; at the start, at most -0.2 (Start 0.2).
+	s.dragForTest(7, s.markerCentre(7), visage::Point { s.xOf(1.0) + 30.0f, s.markerCentre(7).y });
+	CHECK(fieldNow(m, fs::Param::SampleOffset) == doctest::Approx(0.2).epsilon(1e-4));
+	m.refit();
+	s.dragForTest(7, s.markerCentre(7), visage::Point { -30.0f, s.markerCentre(7).y });
+	CHECK(fieldNow(m, fs::Param::SampleOffset) == doctest::Approx(-0.2).epsilon(1e-4));
+	// A DOUBLE-CLICK ON THE BAR RESETS IT.
+	m.refit();
+	s.processMouseDown(clicks(s.markerCentre(7).x, s.markerCentre(7).y, 1));
+	s.processMouseUp(clicks(s.markerCentre(7).x, s.markerCentre(7).y, 1));
+	s.processMouseDown(clicks(s.markerCentre(7).x, s.markerCentre(7).y, 2));
+	s.processMouseUp(clicks(s.markerCentre(7).x, s.markerCentre(7).y, 2));
+	CHECK(fieldNow(m, fs::Param::SampleOffset) == doctest::Approx(0.0).epsilon(1e-4));
 }
 
 TEST_CASE("fm card: Loop is an index (0 Off, 1 Forward, 2 Ping-pong): the strip shows the loop's markers for 1 and 2 and not for 0, and is told at each change") {

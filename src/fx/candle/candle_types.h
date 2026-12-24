@@ -498,8 +498,8 @@ inline constexpr const char* kTags[] = { "spectral", "freeze", "pitch", "fx" };
 inline constexpr device::Traits kTraits {
 	.tag = "candle",
 	.name = "Candle",
-	.hasCard = false,
-	.hasExpanded = false,
+	.hasCard = true,     // the hand-written card (`plugin/ui/candle_card.h`): the candle as the hero, Heat and Pool its handles
+	.hasExpanded = true, // the window (`plugin/ui/candle_expanded.h`, registered in `expanded_views.cpp`) offers every control
 	.perVoiceControl = -1,
 	.enableControl = static_cast<int>(Param::Enabled),
 	.amountControl = -1,

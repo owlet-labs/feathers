@@ -1,0 +1,350 @@
+/*
+ * Copyright © 2026 Owlet Records
+ *
+ * This file is part of Feathers.
+ *
+ * Feathers is free software: you can redistribute it and/or modify it under the
+ * terms of the GNU General Public License as published by the Free Software Foundation,
+ * either version 3 of the License, or (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY;
+ * without even the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+ * See the GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License along with this program.
+ * If not, see <https://www.gnu.org/licenses/>.
+ *
+ * --- Additional terms under GNU GPL version 3 section 7 ---
+ * This file requires preservation of the above copyright notice and author attribution
+ * in all copies or substantial portions of this file.
+ */
+
+#include "plugin/ui/candle_expanded.h"
+
+#include "plugin/ui/candle_card.h"
+#include "plugin/ui/plot_grid.h"
+#include "plugin/ui/theme.h"
+
+#include <algorithm>
+#include <cmath>
+
+namespace feathers::ui {
+
+namespace cdl = fx::candle;
+
+CandleExpanded::CandleExpanded(backplane::DeviceHost& host, WidgetRegistry& registry, DeviceInstanceId id, Notifier* notifier)
+    : host_(host), device_(id), notifier_(notifier) {
+	controls_.resize(static_cast<size_t>(cdl::Param::kCount));
+	view_ = std::make_unique<CandleView>(host_, device_, control(cdl::Param::Heat), control(cdl::Param::Pool));
+	const auto knob = [&](cdl::Param p, const char* caption) {
+		auto k = std::make_unique<Knob>(control(p), caption, notifier_);
+		k->setFaceDiameter(kKnobDiameter);
+		return k;
+	};
+	wick_ = std::make_unique<SegmentedControl>(control(cdl::Param::Wick), registry, cdl::kWickNames, notifier_);
+	trig_ = std::make_unique<TrigPad>(control(cdl::Param::Trig),
+	                                  [&host, id](uint32_t& fires) { return candleLightFires(host, id, fires); });
+	hits_ = std::make_unique<SwitchChip>(control(cdl::Param::FeedHits), "Hits");
+	catch_ = candleBox(control(cdl::Param::Catch), "Catch");
+	restart_ = candleBox(control(cdl::Param::Restart), "Restart");
+	back_ = std::make_unique<SwitchChip>(control(cdl::Param::Back), "Back");
+	halo_ = knob(cdl::Param::Halo, "Halo");
+	heat_ = knob(cdl::Param::Heat, "Heat");
+	wax_ = candleBox(control(cdl::Param::Wax), "Wax");
+	drip_ = knob(cdl::Param::Drip, "Drip");
+	smear_ = knob(cdl::Param::Smear, "Smear");
+	blobs_ = knob(cdl::Param::Blobs, "Blobs");
+	blobSize_ = knob(cdl::Param::BlobSize, "Blob Size");
+	splat_ = knob(cdl::Param::Splat, "Splat");
+	pool_ = candleBox(control(cdl::Param::Pool), "Pool");
+	smoke_ = knob(cdl::Param::Smoke, "Smoke");
+	flicker_ = knob(cdl::Param::Flicker, "Flicker");
+	noise_ = knob(cdl::Param::Noise, "Noise");
+	play_ = std::make_unique<SwitchChip>(control(cdl::Param::Play), "Play");
+	// THE KINDS, each a kind with a value per kind (Marble Run's Clack Material cell; the UI guide's rule): what the noise
+	// is, its filter, its grit.
+	noiseKind_ = kindCell(cdl::Param::NoiseKind, "Kind", cdl::kNoiseKindNames, cdl::Param::NoiseCrackle);
+	noiseFilter_ = kindCell(cdl::Param::NoiseFilterKind, "Filter", cdl::kNoiseFilterNames, cdl::Param::NoiseFilterOpen);
+	grit_ = kindCell(cdl::Param::GritKind, "Grit", cdl::kGritNames, cdl::Param::GritWarm);
+	density_ = knob(cdl::Param::NoiseDensity, "Density");
+	cut_ = knob(cdl::Param::Cut, "Cut");
+	wear_ = knob(cdl::Param::Wear, "Wear");
+	wow_ = knob(cdl::Param::Wow, "Wow");
+	seed_ = candleBox(control(cdl::Param::Seed), "Seed");
+	mix_ = knob(cdl::Param::Mix, "Mix");
+	hp_ = std::make_unique<WetHighpassControl>(control(cdl::Param::HpWet), nullptr, control(cdl::Param::SubThru), notifier_,
+	                                           kKnobDiameter);
+	for (visage::Frame* f : std::initializer_list<visage::Frame*> {
+	         view_.get(), wick_.get(), trig_.get(), hits_.get(), catch_.get(), restart_.get(), back_.get(), halo_.get(),
+	         heat_.get(), wax_.get(), drip_.get(), smear_.get(), blobs_.get(), blobSize_.get(), splat_.get(), pool_.get(),
+	         smoke_.get(), flicker_.get(), noise_.get(), play_.get(), noiseKind_.get(), density_.get(), noiseFilter_.get(),
+	         grit_.get(), cut_.get(), wear_.get(), wow_.get(),
+	         seed_.get(), mix_.get() }) {
+		addChild(f);
+	}
+	hp_->addTo(*this);
+}
+
+std::unique_ptr<ModeValueCell> CandleExpanded::kindCell(cdl::Param kind, const char* caption,
+                                                       std::span<const char* const> names, cdl::Param firstValue) {
+	std::vector<ZoneSelect::ZoneName> zones;
+	for (const char* name : names) {
+		zones.push_back({ name, {}, name });
+	}
+	auto cell = std::make_unique<ModeValueCell>(control(kind), caption, std::move(zones),
+	                                            [this](size_t param) { return isLive(static_cast<cdl::Param>(param)); });
+	for (size_t k = 0; k < names.size(); ++k) {
+		const auto p = static_cast<cdl::Param>(static_cast<int>(firstValue) + static_cast<int>(k));
+		auto box = std::make_unique<ValueBox>(control(p), "");
+		box->setCompact(true);
+		box->setAccelerated(true);
+		box->setNearestDigitPress(true);
+		cell->addFollower(static_cast<size_t>(p), std::move(box));
+	}
+	cell->setFaceDiameter(kKnobDiameter);
+	(void)cell->refresh();
+	return cell;
+}
+
+DeviceControl& CandleExpanded::control(cdl::Param p) const {
+	const size_t i = static_cast<size_t>(p);
+	if (controls_[i] == nullptr) {
+		controls_[i] = std::make_unique<DeviceControl>(host_, device_, cdl::kDescriptor, i, nullptr, nullptr);
+	}
+	return *controls_[i];
+}
+
+bool CandleExpanded::isLive(cdl::Param p) const {
+	const device::ParamDesc& d = cdl::kParamDescs[static_cast<size_t>(p)];
+	if (d.gateControl < 0) {
+		return true;
+	}
+	return device::relevantFor(d, host_.fieldAt(device_, static_cast<size_t>(d.gateControl)));
+}
+
+int CandleExpanded::stateKey() const {
+	// EVERY WICK-GATED CONTROL, bit by bit: a change of wick that changes what is shown relays the window.
+	int key = 0;
+	int bit = 0;
+	for (const cdl::Param p : { cdl::Param::Catch, cdl::Param::Restart, cdl::Param::Back, cdl::Param::Smear,
+	                            cdl::Param::BlobSize, cdl::Param::Pool, cdl::Param::Smoke, cdl::Param::Wear }) {
+		key |= (isLive(p) ? 1 : 0) << bit++;
+	}
+	return key;
+}
+
+void CandleExpanded::modulationBound(ModState* mod, EditHistory* history) {
+	for (Knob* k : { halo_.get(), heat_.get(), drip_.get(), smear_.get(), blobs_.get(), blobSize_.get(), splat_.get(),
+	                 smoke_.get(), flicker_.get(), noise_.get(), density_.get(), cut_.get(), wear_.get(), wow_.get(), mix_.get() }) {
+		k->setModulation(mod, history);
+	}
+	hp_->setModulation(mod, history);
+	for (size_t i = 0; i < static_cast<size_t>(cdl::Param::kCount); ++i) {
+		control(static_cast<cdl::Param>(i)).setModulation(mod, history);
+	}
+	view_->refreshWatch(); // after the adapters: the picture finds the state through them
+}
+
+visage::Point CandleExpanded::minimumSize() const {
+	const float h = kPad + kPictureHeight + kRowGap + 3.0f * (kLabelHeight + kCellHeight + kRowGap) + kCellHeight + kPad;
+	return { kPad * 2.0f + kContentWidth, h };
+}
+
+visage::Point CandleExpanded::maximumSize() const {
+	const visage::Point natural = minimumSize();
+	return { natural.x + 240.0f, natural.y + 160.0f };
+}
+
+std::string CandleExpanded::title() const {
+	return cdl::kTraits.name;
+}
+
+void CandleExpanded::resized() { layOut(); }
+
+void CandleExpanded::layOut() {
+	laidOutKey_ = stateKey();
+	const float left = kPad;
+	const float width = std::max(kContentWidth, visage::Frame::width() - 2.0f * kPad);
+	float y = kPad;
+
+	// THE HERO, as wide as the window and as tall as the rows below leave it.
+	const float below = kRowGap + 3.0f * (kLabelHeight + kCellHeight + kRowGap) + kCellHeight + kPad;
+	const float pictureHeight = std::max(kPictureHeight, height() - y - below);
+	view_->setBounds(left, y, width, pictureHeight);
+	y += pictureHeight + kRowGap;
+
+	// WICK: what becomes wax, what lights it, and the wick's own controls (Catch in Freeze; Restart and Back in Stop,
+	// Restart in Catch's cell). HEAD: where around you.
+	wickY_ = y;
+	y += kLabelHeight;
+	const float boxY = y + (kCellHeight - ValueBox::kHeight) * 0.5f;
+	const float chipY = y + (kCellHeight - SwitchChip::kHeight) * 0.5f;
+	wick_->setBounds(left + 4.0f, y + (kCellHeight - kSegmentHeight) * 0.5f, 3.0f * kCell - 8.0f, kSegmentHeight);
+	trig_->setBounds(left + 3.0f * kCell + 0.5f * (kCell - TrigPad::kDiameter), y + 0.5f * (kCellHeight - TrigPad::kDiameter),
+	                 TrigPad::kDiameter, TrigPad::kDiameter);
+	hits_->setBounds(left + 4.0f * kCell + 4.0f, chipY, kCell - 8.0f, SwitchChip::kHeight);
+	catch_->setBounds(left + 5.0f * kCell, boxY, kCell - 6.0f, ValueBox::kHeight);
+	restart_->setBounds(left + 5.0f * kCell, boxY, kCell - 6.0f, ValueBox::kHeight);
+	back_->setBounds(left + 6.0f * kCell + 4.0f, chipY, kCell - 8.0f, SwitchChip::kHeight);
+	catch_->setVisible(isLive(cdl::Param::Catch));
+	restart_->setVisible(isLive(cdl::Param::Restart));
+	back_->setVisible(isLive(cdl::Param::Back));
+	headX_ = left + 7.0f * kCell + kGroupGap;
+	halo_->setBounds(headX_, y, kCell, kCellHeight);
+	y += kCellHeight + kRowGap;
+
+	// MELT: how fast the wax runs, how long it lasts, how differently each height runs, how it blurs. BLOBS: how often a
+	// clump breaks off, how wide, how hard it lands.
+	meltY_ = y;
+	y += kLabelHeight;
+	const float meltBoxY = y + (kCellHeight - ValueBox::kHeight) * 0.5f;
+	heat_->setBounds(left, y, kCell, kCellHeight);
+	wax_->setBounds(left + kCell, meltBoxY, kCell - 6.0f, ValueBox::kHeight);
+	drip_->setBounds(left + 2.0f * kCell, y, kCell, kCellHeight);
+	smear_->setBounds(left + 3.0f * kCell, y, kCell, kCellHeight);
+	smear_->setVisible(isLive(cdl::Param::Smear));
+	blobsX_ = left + 4.0f * kCell + kGroupGap;
+	blobs_->setBounds(blobsX_, y, kCell, kCellHeight);
+	blobSize_->setBounds(blobsX_ + kCell, y, kCell, kCellHeight);
+	blobSize_->setVisible(isLive(cdl::Param::BlobSize));
+	splat_->setBounds(blobsX_ + 2.0f * kCell, y, kCell, kCellHeight);
+	// POOL & SMOKE: where the drips gather, how much rises.
+	poolX_ = blobsX_ + 3.0f * kCell + kGroupGap;
+	pool_->setBounds(poolX_, meltBoxY, kCell - 6.0f, ValueBox::kHeight);
+	pool_->setVisible(isLive(cdl::Param::Pool));
+	smoke_->setBounds(poolX_ + kCell, y, kCell, kCellHeight);
+	smoke_->setVisible(isLive(cdl::Param::Smoke));
+	y += kCellHeight + kRowGap;
+
+	// FLAME & RECORD: the flicker, the record's noise, whether it plays all the time, what it is, how often it crackles.
+	// NOISE TONE: its filter and its grit. DUBPLATE: the cut, the wear, the wow.
+	recordY_ = y;
+	y += kLabelHeight;
+	flicker_->setBounds(left, y, kCell, kCellHeight);
+	noise_->setBounds(left + kCell, y, kCell, kCellHeight);
+	play_->setBounds(left + 2.0f * kCell + 4.0f, y + (kCellHeight - SwitchChip::kHeight) * 0.5f, kCell - 8.0f,
+	                 SwitchChip::kHeight);
+	noiseKind_->setBounds(left + 3.0f * kCell, y, kCell, kCellHeight);
+	density_->setBounds(left + 4.0f * kCell, y, kCell, kCellHeight);
+	toneX_ = left + 5.0f * kCell + kGroupGap;
+	noiseFilter_->setBounds(toneX_, y, kCell, kCellHeight);
+	grit_->setBounds(toneX_ + kCell, y, kCell, kCellHeight);
+	dubX_ = toneX_ + 2.0f * kCell + kGroupGap;
+	cut_->setBounds(dubX_, y, kCell, kCellHeight);
+	wear_->setBounds(dubX_ + kCell, y, kCell, kCellHeight);
+	wear_->setVisible(isLive(cdl::Param::Wear));
+	wow_->setBounds(dubX_ + 2.0f * kCell, y, kCell, kCellHeight);
+	y += kCellHeight + kRowGap;
+
+	// THE MASTER STRIP: Seed on the left; Mix — the one reached for most — last; HP Wet and Sub Thru beside it.
+	stripY_ = y - 0.5f * kRowGap;
+	seed_->setBounds(left, y + (kCellHeight - ValueBox::kHeight) * 0.5f, kCell - 6.0f, ValueBox::kHeight);
+	mix_->setBounds(left + width - kCell, y, kCell, kCellHeight);
+	const float hpX = left + width - 3.0f * kCell - kChipWidth - kRowGap;
+	hp_->hertz()->setBounds(hpX, y, kCell, kCellHeight);
+	hp_->subThru()->setBounds(hpX + kCell + kRowGap, y + (kCellHeight - SwitchChip::kHeight) * 0.5f, kChipWidth,
+	                          SwitchChip::kHeight);
+	hp_->showFaces(true, false);
+	refreshHp();
+}
+
+void CandleExpanded::refreshHp() {
+	hp_->refresh(host_.fieldAt(device_, static_cast<size_t>(cdl::Param::HpWet)) > static_cast<float>(fx::kWetHighpassLog2Min),
+	             host_.fieldAt(device_, static_cast<size_t>(cdl::Param::Mix)) > 0.0f);
+}
+
+bool CandleExpanded::updateContent() {
+	bool relaid = false;
+	if (stateKey() != laidOutKey_) {
+		layOut();
+		redraw();
+		relaid = true;
+	}
+	if (!isVisible()) {
+		return false;
+	}
+	refreshHp(); // Sub Thru greyed while there is no filter or no dry
+	const bool kinds = noiseKind_->refresh();
+	const bool filters = noiseFilter_->refresh();
+	const bool grits = grit_->refresh(); // every kind cell refreshed, every time
+	bool changed = kinds || filters || grits || relaid; // the chosen kinds' value boxes shown
+	if (trig_->poll()) {
+		changed = true;
+	}
+	if (view_->refresh()) {
+		view_->redraw();
+		changed = true;
+	}
+	if (changed) {
+		redraw();
+	}
+	return changed;
+}
+
+void CandleExpanded::draw(visage::Canvas& canvas) {
+	canvas.setColor(kMuted);
+	const visage::Font label = font(kKnobLabelSize);
+	canvas.text("WICK", label, visage::Font::kLeft, kPad, wickY_, 7.0f * kCell, kLabelHeight);
+	canvas.text("HEAD", label, visage::Font::kLeft, headX_, wickY_, kCell, kLabelHeight);
+	canvas.text("MELT", label, visage::Font::kLeft, kPad, meltY_, 4.0f * kCell, kLabelHeight);
+	canvas.text("BLOBS", label, visage::Font::kLeft, blobsX_, meltY_, 3.0f * kCell, kLabelHeight);
+	canvas.text("POOL & SMOKE", label, visage::Font::kLeft, poolX_, meltY_, 2.0f * kCell, kLabelHeight);
+	canvas.text("FLAME & RECORD", label, visage::Font::kLeft, kPad, recordY_, 5.0f * kCell, kLabelHeight);
+	canvas.text("NOISE TONE", label, visage::Font::kLeft, toneX_, recordY_, 2.0f * kCell, kLabelHeight);
+	canvas.text("DUBPLATE", label, visage::Font::kLeft, dubX_, recordY_, 3.0f * kCell, kLabelHeight);
+	canvas.setColor(withAlpha(kLine, plot::kCoarseAlpha));
+	canvas.segment(kPad, stripY_, width() - kPad, stripY_, plot::kLineWidth, true);
+}
+
+visage::Frame* CandleExpanded::widgetForTest(cdl::Param p) const {
+	switch (p) {
+	case cdl::Param::Wick: return wick_.get();
+	case cdl::Param::FeedHits: return hits_.get();
+	case cdl::Param::Trig: return trig_.get();
+	case cdl::Param::Catch: return catch_.get();
+	case cdl::Param::Restart: return restart_.get();
+	case cdl::Param::Back: return back_.get();
+	case cdl::Param::Halo: return halo_.get();
+	case cdl::Param::Heat: return heat_.get();
+	case cdl::Param::Wax: return wax_.get();
+	case cdl::Param::Drip: return drip_.get();
+	case cdl::Param::Smear: return smear_.get();
+	case cdl::Param::Blobs: return blobs_.get();
+	case cdl::Param::BlobSize: return blobSize_.get();
+	case cdl::Param::Splat: return splat_.get();
+	case cdl::Param::Pool: return pool_.get();
+	case cdl::Param::Smoke: return smoke_.get();
+	case cdl::Param::Flicker: return flicker_.get();
+	case cdl::Param::Noise: return noise_.get();
+	case cdl::Param::Play: return play_.get();
+	case cdl::Param::NoiseKind:
+	case cdl::Param::NoiseCrackle:
+	case cdl::Param::NoiseDigicrack:
+	case cdl::Param::NoiseHiss:
+	case cdl::Param::NoiseRumble:
+	case cdl::Param::NoiseSputter:
+	case cdl::Param::NoiseRecord: return noiseKind_.get();
+	case cdl::Param::NoiseFilterKind:
+	case cdl::Param::NoiseFilterOpen:
+	case cdl::Param::NoiseFilterLow:
+	case cdl::Param::NoiseFilterBand:
+	case cdl::Param::NoiseFilterHigh:
+	case cdl::Param::NoiseFilterPhone: return noiseFilter_.get();
+	case cdl::Param::GritKind:
+	case cdl::Param::GritWarm:
+	case cdl::Param::GritFuzz:
+	case cdl::Param::GritCrush:
+	case cdl::Param::GritDecimate: return grit_.get();
+	case cdl::Param::NoiseDensity: return density_.get();
+	case cdl::Param::Cut: return cut_.get();
+	case cdl::Param::Wear: return wear_.get();
+	case cdl::Param::Wow: return wow_.get();
+	case cdl::Param::HpWet: return hp_->hertz();
+	case cdl::Param::SubThru: return hp_->subThru();
+	case cdl::Param::Mix: return mix_.get();
+	case cdl::Param::Seed: return seed_.get();
+	default: return nullptr;
+	}
+}
+
+} // namespace feathers::ui

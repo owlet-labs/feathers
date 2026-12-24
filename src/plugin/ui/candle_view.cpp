@@ -1,0 +1,710 @@
+/*
+ * Copyright © 2026 Owlet Records
+ *
+ * This file is part of Feathers.
+ *
+ * Feathers is free software: you can redistribute it and/or modify it under the
+ * terms of the GNU General Public License as published by the Free Software Foundation,
+ * either version 3 of the License, or (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY;
+ * without even the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+ * See the GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License along with this program.
+ * If not, see <https://www.gnu.org/licenses/>.
+ *
+ * --- Additional terms under GNU GPL version 3 section 7 ---
+ * This file requires preservation of the above copyright notice and author attribution
+ * in all copies or substantial portions of this file.
+ */
+
+#include "plugin/ui/candle_view.h"
+
+#include "plugin/ui/mod_route_menu.h"
+#include "plugin/ui/theme.h"
+#include "plugin/ui/value_announce.h"
+
+#include <algorithm>
+#include <cmath>
+
+namespace feathers::ui {
+
+namespace cdl = fx::candle;
+
+namespace {
+
+constexpr float kTwoPi = 6.2831853f;
+constexpr float kPi = 3.14159265f;
+/// THE SHORTEST FLAME, Heat 0's: its tip this far above the top ring's back.
+constexpr float kLowestFlame = 6.0f;
+/// THE POOL's ELLIPSES, as multiples of the candle's radius: the inner edge, the groove the marks ride, the rim.
+constexpr std::array<float, 3> kPoolRings { 1.15f, 1.45f, CandleView::kPoolSpread };
+/// THE MERIDIANS, at these angles round the front (0 the right edge, pi the left).
+constexpr std::array<float, 4> kMeridians { 0.0f, kPi / 3.0f, 2.0f * kPi / 3.0f, kPi };
+
+/// AN ELLIPSE's ARC from `a0` to `a1` radians, as a polyline (angle 0 at the right, pi/2 at the front); every other piece
+/// left out when `dashed`.
+void ellipseArc(visage::Canvas& canvas, float cx, float cy, float rx, float ry, float a0, float a1, int steps,
+                float thickness, bool dashed) {
+	float px = cx + rx * std::cos(a0);
+	float py = cy + ry * std::sin(a0);
+	for (int i = 1; i <= steps; ++i) {
+		const float a = a0 + (a1 - a0) * static_cast<float>(i) / static_cast<float>(steps);
+		const float x = cx + rx * std::cos(a);
+		const float y = cy + ry * std::sin(a);
+		if (!dashed || i % 2 == 1) {
+			canvas.segment(px, py, x, y, thickness, true);
+		}
+		px = x;
+		py = y;
+	}
+}
+
+/// A WIRE DIAMOND centred at (x, y), `r` from its centre to each point.
+void wireDiamond(visage::Canvas& canvas, float x, float y, float r, float thickness) {
+	canvas.segment(x, y - r, x + r, y, thickness, true);
+	canvas.segment(x + r, y, x, y + r, thickness, true);
+	canvas.segment(x, y + r, x - r, y, thickness, true);
+	canvas.segment(x - r, y, x, y - r, thickness, true);
+}
+
+} // namespace
+
+CandleView::CandleView(const backplane::DeviceHost& host, DeviceInstanceId device, device::Modulatable& heat,
+                       device::Modulatable& pool)
+    : host_(host), device_(device), controls_ { &heat, &pool } {
+	// EACH HANDLE IS A ONE-AXIS `ModHandle` along y.
+	mods_[Heat] = ModHandle({ ModHandleAxis { &heat, false, [this](double v) { return heatY(v); } } });
+	mods_[Pool] = ModHandle({ ModHandleAxis { &pool, false, [this](double v) { return poolY(v); } } });
+
+	onMouseDown() = [this](const visage::MouseEvent& e) {
+		const int which = handleAt(e.position);
+		if (which < 0) {
+			return;
+		}
+		if (e.repeatClickCount() >= 2) {
+			(void)controlOf(which).resetToDefault();
+			redraw();
+			return;
+		}
+		ModHandle& mod = mods_[static_cast<size_t>(which)];
+		if (e.shouldTriggerPopup() && mod.showMenu(*this)) {
+			return;
+		}
+		dragging_ = which;
+		gestureOpen_ = false;
+		const visage::Point at = handleCentre(which);
+		if (const size_t axis = mod.routeAxisFor(e.isAltDown(), e.position, at.x, at.y); axis != ModHandle::npos) {
+			mod.beginRoute(axis, e);
+		}
+		redraw();
+	};
+	onMouseDrag() = [this](const visage::MouseEvent& e) {
+		if (dragging_ < 0) {
+			return;
+		}
+		ModHandle& mod = mods_[static_cast<size_t>(dragging_)];
+		if (mod.routing()) {
+			mod.dragRoute(e);
+		}
+		else {
+			if (!gestureOpen_) {
+				controlOf(dragging_).beginGesture();
+				gestureOpen_ = true;
+			}
+			controlOf(dragging_).setValue(dragging_ == Heat ? heatOf(e.position.y) : poolOf(e.position.y));
+		}
+		redraw();
+	};
+	onMouseUp() = [this](const visage::MouseEvent&) {
+		if (dragging_ < 0) {
+			return;
+		}
+		if (mods_[static_cast<size_t>(dragging_)].endRoute()) {
+			// the route gesture is closed
+		}
+		else if (gestureOpen_) {
+			controlOf(dragging_).endGesture();
+			announceControl(*this, controlOf(dragging_));
+		}
+		gestureOpen_ = false;
+		dragging_ = -1;
+		redraw();
+	};
+	const auto hover = [this](const visage::MouseEvent& e) {
+		const int under = handleAt(e.position);
+		if (!hovering_ || under != hovered_) {
+			hovering_ = true;
+			hovered_ = under;
+			redraw();
+		}
+	};
+	onMouseEnter() = hover;
+	onMouseMove() = hover;
+	onMouseExit() = [this](const visage::MouseEvent&) {
+		hovering_ = false;
+		hovered_ = -1;
+		redraw();
+	};
+	installTooltipHover(*this, *this);
+}
+
+device::Modulatable& CandleView::controlOf(int handle) const {
+	return *controls_[static_cast<size_t>(std::clamp(handle, 0, kHandles - 1))];
+}
+
+float CandleView::fieldOf(cdl::Param p) const {
+	return host_.fieldAt(device_, static_cast<size_t>(p));
+}
+
+//--------------------------------------------------------------------------------------------------//
+// GEOMETRY.                                                                                          //
+//--------------------------------------------------------------------------------------------------//
+
+visage::Bounds CandleView::plotBounds() const {
+	const float inset = 2.0f;
+	return { inset, inset, std::max(0.0f, width() - 2.0f * inset), std::max(0.0f, height() - 2.0f * inset) };
+}
+
+float CandleView::axisX() const {
+	return plotBounds().x() + kAxisWidth;
+}
+
+/// THE CANDLE IS CENTRED in the room right of the axis: from a little past it to the Pool handle's furthest reach.
+float CandleView::centreX() const {
+	const float left = axisX() + 4.0f;
+	const float right = std::max(left + 2.0f, plotBounds().right() - kHandleRadius - 2.0f);
+	return 0.5f * (left + right);
+}
+
+float CandleView::radiusX() const {
+	const float half = std::max(1.0f, plotBounds().right() - kHandleRadius - 2.0f - centreX());
+	return std::max(1.0f, std::min(half / kPoolSpread, 0.3f * plotBounds().height()));
+}
+
+float CandleView::radiusY() const {
+	return radiusX() * kTilt;
+}
+
+float CandleView::cylinderTop() const {
+	const visage::Bounds plot = plotBounds();
+	return plot.y() + kFlameShare * plot.height() + radiusY();
+}
+
+float CandleView::cylinderBottom() const {
+	// ROOM UNDER THE BASE for the pool's widest ellipse's front, where the pool sits when it is off.
+	return std::max(cylinderTop() + 1.0f, plotBounds().bottom() - radiusY() * kPoolSpread - 3.0f);
+}
+
+float CandleView::yOfHz(double hz) const {
+	const double t = std::clamp(std::log(std::max(hz, 1.0e-9) / cdl::kRingLowHz) / std::log(cdl::kRingHighHz / cdl::kRingLowHz),
+	                            0.0, 1.0);
+	return cylinderBottom() - static_cast<float>(t) * (cylinderBottom() - cylinderTop());
+}
+
+double CandleView::hzOf(float y) const {
+	const float span = std::max(1.0f, cylinderBottom() - cylinderTop());
+	const double t = std::clamp(static_cast<double>((cylinderBottom() - y) / span), 0.0, 1.0);
+	return cdl::kRingLowHz * std::pow(cdl::kRingHighHz / cdl::kRingLowHz, t);
+}
+
+double CandleView::ringHz(int r) {
+	const double t = (static_cast<double>(std::clamp(r, 0, cdl::kRings - 1)) + 0.5) / static_cast<double>(cdl::kRings);
+	return cdl::kRingLowHz * std::pow(cdl::kRingHighHz / cdl::kRingLowHz, t);
+}
+
+float CandleView::ringY(int r) const {
+	return yOfHz(ringHz(r));
+}
+
+int CandleView::ringAtY(float y) const {
+	const float span = std::max(1.0f, cylinderBottom() - cylinderTop());
+	const float t = std::clamp((cylinderBottom() - y) / span, 0.0f, 1.0f);
+	return std::clamp(static_cast<int>(t * static_cast<float>(cdl::kRings)), 0, cdl::kRings - 1);
+}
+
+uint32_t CandleView::warmAt(float t) {
+	// THE HOUSE's WARM TOKENS, low to high: the warm nebula's ridge (deep rose), the ember (orange), the value colour
+	// (peach), the warm nebula's pale gold.
+	constexpr std::array<uint32_t, 4> kStops { tokens::kNebWarmRidge, tokens::kSeed3, tokens::kValue, tokens::kNebWarmB };
+	const float u = std::clamp(t, 0.0f, 1.0f) * static_cast<float>(kStops.size() - 1);
+	const size_t i = std::min(static_cast<size_t>(u), kStops.size() - 2);
+	return blendColour(kStops[i], kStops[i + 1], u - static_cast<float>(i));
+}
+
+uint32_t CandleView::ringColour(int r) {
+	return warmAt(static_cast<float>(std::clamp(r, 0, cdl::kRings - 1)) / static_cast<float>(cdl::kRings - 1));
+}
+
+int CandleView::stopBandOf(int r) {
+	const double hz = ringHz(r);
+	int b = 0;
+	for (const double split : cdl::kStopSplitHz) {
+		b += hz >= split ? 1 : 0;
+	}
+	return b;
+}
+
+float CandleView::heatY(double heat) const {
+	const float low = ringY(cdl::kRings - 1) - radiusY() - kLowestFlame;
+	const float high = plotBounds().y() + kHandleRadius + 2.0f;
+	return low + static_cast<float>(std::clamp(heat, 0.0, 1.0)) * (high - low);
+}
+
+double CandleView::heatOf(float y) const {
+	const float low = ringY(cdl::kRings - 1) - radiusY() - kLowestFlame;
+	const float high = plotBounds().y() + kHandleRadius + 2.0f;
+	return std::clamp(static_cast<double>((y - low) / std::min(-1.0f, high - low)), 0.0, 1.0);
+}
+
+float CandleView::poolY(double poolLog2) const {
+	return yOfHz(std::exp2(std::clamp(poolLog2, cdl::kPoolLog2Min, cdl::kPoolLog2Max)));
+}
+
+double CandleView::poolOf(float y) const {
+	return std::clamp(std::log2(hzOf(y)), cdl::kPoolLog2Min, cdl::kPoolLog2Max);
+}
+
+float CandleView::poolRadiusX() const {
+	return radiusX() * kPoolSpread;
+}
+
+visage::Point CandleView::handleCentre(int which) const {
+	if (which == Heat) {
+		return { centreX(), heatY(controlOf(Heat).value()) };
+	}
+	return { centreX() + poolRadiusX(), poolY(controlOf(Pool).value()) };
+}
+
+bool CandleView::handleShown(int which) const {
+	if (which != Pool) {
+		return true;
+	}
+	const device::ParamDesc& d = cdl::kParamDescs[static_cast<size_t>(cdl::Param::Pool)];
+	return device::relevantFor(d, host_.fieldAt(device_, static_cast<size_t>(d.gateControl)));
+}
+
+bool CandleView::stopping() const {
+	return static_cast<int>(std::lround(fieldOf(cdl::Param::Wick))) == static_cast<int>(cdl::Wick::Stop);
+}
+
+int CandleView::handleAt(visage::Point p) const {
+	std::array<visage::Point, kHandles> centres {};
+	for (int h = 0; h < kHandles; ++h) {
+		// A HANDLE NOT DRAWN TAKES NO PRESS: parked far outside, where `nearest` never reaches it.
+		centres[static_cast<size_t>(h)] = handleShown(h) ? handleCentre(h) : visage::Point { -1.0e6f, -1.0e6f };
+	}
+	const size_t at = ModHandle::nearest(centres, p, kHandleRadius);
+	return at == ModHandle::npos ? -1 : static_cast<int>(at);
+}
+
+std::string CandleView::labelOf(int handle, bool withValue) const {
+	const char* name = handle == Heat ? "Heat" : "Pool";
+	if (!withValue) {
+		return name;
+	}
+	return std::string(name) + " " + controlOf(handle).text();
+}
+
+visage::Point CandleView::markAt(double place) const {
+	const bool on = handleShown(Pool) && cdl::poolOn(static_cast<float>(controlOf(Pool).value()));
+	const float py = on ? poolY(controlOf(Pool).value()) : cylinderBottom();
+	const double a = static_cast<double>(kTwoPi) * (place + static_cast<double>(model_.turn));
+	return { centreX() + radiusX() * kPoolRings[1] * static_cast<float>(std::cos(a)),
+		     py + radiusY() * kPoolRings[1] * static_cast<float>(std::sin(a)) };
+}
+
+void CandleView::refreshWatch() {
+	ModState* state = routingStateOf(*controls_[0]);
+	if (state == watched_) {
+		return;
+	}
+	watched_ = state;
+	watch_ = state != nullptr ? state->watch(this) : Watch {};
+}
+
+void CandleView::offeredControls(std::vector<Offered>& out) const {
+	for (int h = 0; h < kHandles; ++h) {
+		if (handleShown(h)) {
+			out.push_back({ controls_[static_cast<size_t>(h)], Road::Gesture });
+		}
+	}
+}
+
+const char* CandleView::tooltipAt(visage::Point local) const {
+	const int which = handleAt(local);
+	if (which == Heat) {
+		return "Heat: how fast the wax runs down in pitch — drag the flame up for hotter. In Stop, how quickly the tape runs "
+		       "down";
+	}
+	if (which == Pool) {
+		return "Pool: where the drips gather and ring until they fade, on the candle's pitch scale. At the base there is no "
+		       "pool";
+	}
+	if (stopping()) {
+		return "The tape stop: each band of the sound with a bar for its speed as it brakes. Drag the flame for how quickly "
+		       "it stops";
+	}
+	return "The candle: your sound's spectrum as wax, low pitches at the base and high ones at the top, each ring as bright "
+	       "as that band is loud. Drips run down it, blobs fall, and splats ride round on the turning pool. Drag the flame "
+	       "for Heat, the pool's edge for Pool";
+}
+
+//--------------------------------------------------------------------------------------------------//
+// THE READINGS.                                                                                      //
+//--------------------------------------------------------------------------------------------------//
+
+bool CandleView::refresh() {
+	refreshWatch(); // a state installed after the card or window bound one is found here
+	const size_t count = host_.readingCountAt(device_);
+	if (count < static_cast<size_t>(cdl::Reading::kCount)) {
+		const bool had = model_.live;
+		model_ = {};
+		lastSplatSeq_ = -1;
+		return had;
+	}
+	const auto reading = [&](cdl::Reading r, size_t offset = 0) {
+		const float v = host_.readingAt(device_, static_cast<size_t>(r) + offset);
+		return std::isfinite(v) ? v : 0.0f;
+	};
+	const Model was = model_;
+	model_.live = true;
+	model_.flame = std::clamp(reading(cdl::Reading::Flame), -1.0f, 1.0f);
+	model_.turn = std::clamp(reading(cdl::Reading::Turn), 0.0f, 1.0f);
+	for (size_t r = 0; r < static_cast<size_t>(cdl::kRings); ++r) {
+		model_.rings[r] = std::clamp(reading(cdl::Reading::Rings, r), 0.0f, 1.0f);
+		model_.running[r] = std::clamp(reading(cdl::Reading::Running, r), 0.0f, 1.0f);
+	}
+	for (size_t b = 0; b < static_cast<size_t>(cdl::kShownBlobs); ++b) {
+		const float h = reading(cdl::Reading::Blobs, 2 * b);
+		model_.blobs[b] = { h < 0.0f ? -1.0f : std::min(h, 1.0f), std::clamp(reading(cdl::Reading::Blobs, 2 * b + 1), -1.0f, 1.0f) };
+	}
+	for (size_t b = 0; b < static_cast<size_t>(cdl::kStopBands); ++b) {
+		model_.stopSpeeds[b] = std::clamp(reading(cdl::Reading::StopSpeeds, b), 0.0f, 1.0f);
+	}
+	// THE MARKS ON THE POOL, kept here: a droplet lives for tens of milliseconds in the engine, a mark for a turn or so on
+	// the picture. Each splat (a new SplatSeq) leaves a mark at every droplet's place, riding round with the turn.
+	bool marksAlive = false;
+	for (Mark& m : model_.marks) {
+		if (m.age < kMarkLife) {
+			++m.age;
+			marksAlive = true;
+		}
+	}
+	const int splatSeq = static_cast<int>(std::lround(reading(cdl::Reading::SplatSeq)));
+	if (lastSplatSeq_ >= 0 && splatSeq != lastSplatSeq_) {
+		for (size_t d = 0; d < static_cast<size_t>(cdl::kShownDrops); ++d) {
+			const float level = reading(cdl::Reading::Drops, 2 * d + 1);
+			if (level < 0.0f) {
+				continue;
+			}
+			const float place = reading(cdl::Reading::Drops, 2 * d);
+			model_.marks[nextMark_] = { place - std::floor(place), std::clamp(level, 0.0f, 1.0f), 0 };
+			nextMark_ = (nextMark_ + 1) % model_.marks.size();
+			marksAlive = true;
+		}
+	}
+	lastSplatSeq_ = splatSeq;
+	const bool moved = model_.flame != was.flame || model_.turn != was.turn || model_.rings != was.rings
+	                   || model_.running != was.running || model_.stopSpeeds != was.stopSpeeds;
+	bool blobsMoved = false;
+	for (size_t b = 0; b < model_.blobs.size(); ++b) {
+		blobsMoved = blobsMoved || model_.blobs[b].height != was.blobs[b].height || model_.blobs[b].side != was.blobs[b].side;
+	}
+	return moved || blobsMoved || marksAlive || !was.live;
+}
+
+//--------------------------------------------------------------------------------------------------//
+// THE DRAWING.                                                                                       //
+//--------------------------------------------------------------------------------------------------//
+
+void CandleView::drawAxis(visage::Canvas& canvas) const {
+	const float x = axisX();
+	canvas.setColor(withAlpha(kLine, 0.9f));
+	canvas.segment(x, cylinderTop(), x, cylinderBottom(), 1.0f, true);
+	const visage::Font label = font(kKnobLabelSize);
+	for (double decade = 10.0; decade <= 10000.0; decade *= 10.0) {
+		for (int m = 1; m <= 9; ++m) {
+			const double hz = decade * m;
+			if (hz < cdl::kRingLowHz || hz > cdl::kRingHighHz) {
+				continue;
+			}
+			const float y = yOfHz(hz);
+			const bool major = m == 1;
+			canvas.setColor(withAlpha(major ? kMuted : kLine, major ? 0.9f : 0.8f));
+			canvas.segment(x - (major ? 4.0f : 2.0f), y, x, y, 1.0f, true);
+			if (major && decade >= 100.0) {
+				const char* text = decade >= 10000.0 ? "10k" : decade >= 1000.0 ? "1k" : "100";
+				canvas.setColor(kMuted);
+				canvas.text(text, label, visage::Font::kRight, plotBounds().x(), y - 5.0f, kAxisWidth - 6.0f, 10.0f);
+			}
+		}
+	}
+}
+
+void CandleView::drawRings(visage::Canvas& canvas) const {
+	const float cx = centreX();
+	const float rx = radiusX();
+	const float ry = radiusY();
+	const bool stop = stopping();
+	const auto levelOf = [&](int r) {
+		const float level = model_.live ? model_.rings[static_cast<size_t>(r)] : 0.0f;
+		// IN STOP A BAND IS AS BRIGHT AS IT IS FAST: a stopped band goes dark.
+		return stop ? level * (0.3f + 0.7f * model_.stopSpeeds[static_cast<size_t>(stopBandOf(r))]) : level;
+	};
+	// THE MERIDIANS, ring to ring, each piece in the colour of the ring it leaves.
+	for (const float a : kMeridians) {
+		const float x = cx + rx * std::cos(a);
+		const float dy = ry * std::sin(a);
+		for (int r = 0; r + 1 < cdl::kRings; ++r) {
+			canvas.setColor(withAlpha(ringColour(r), 0.22f + 0.3f * levelOf(r)));
+			canvas.segment(x, ringY(r) + dy, x, ringY(r + 1) + dy, 0.8f, true);
+		}
+	}
+	// THE RINGS: the back half dashed and dim, the front half bright, as bright and as heavy as the band is loud.
+	for (int r = 0; r < cdl::kRings; ++r) {
+		const float level = levelOf(r);
+		const float y = ringY(r);
+		const uint32_t colour = ringColour(r);
+		canvas.setColor(withAlpha(colour, 0.12f + 0.25f * level));
+		ellipseArc(canvas, cx, y, rx, ry, kPi, kTwoPi, 16, 0.8f, true);
+		canvas.setColor(withAlpha(colour, 0.3f + 0.7f * level));
+		ellipseArc(canvas, cx, y, rx, ry, 0.0f, kPi, 16, 0.8f + 1.2f * level, false);
+		// THE VERTICES: a dot where each meridian meets the ring.
+		for (const float a : kMeridians) {
+			const float vx = cx + rx * std::cos(a);
+			const float vy = y + ry * std::sin(a);
+			const float d = 1.2f + 0.8f * level;
+			canvas.circle(vx - 0.5f * d, vy - 0.5f * d, d);
+		}
+	}
+}
+
+void CandleView::drawDrips(visage::Canvas& canvas) const {
+	if (!model_.live) {
+		return;
+	}
+	const float cx = centreX();
+	const float rx = radiusX();
+	const float ry = radiusY();
+	const float gap = (cylinderBottom() - cylinderTop()) / static_cast<float>(cdl::kRings);
+	for (int r = 0; r < cdl::kRings; ++r) {
+		// A RING's DRIP: its running share of its level, a streak down the front whose tip (the diamond) is where the wax
+		// is now and whose trail goes back up the rings it has run past.
+		const float share = model_.running[static_cast<size_t>(r)] * model_.rings[static_cast<size_t>(r)];
+		if (share < 0.04f) {
+			continue;
+		}
+		const float golden = static_cast<float>(r) * 0.618034f + 0.37f;
+		const float a = kPi * (0.18f + 0.64f * (golden - std::floor(golden)));
+		const float x = cx + rx * std::cos(a);
+		const float dy = ry * std::sin(a);
+		const float tip = ringY(r) + dy;
+		const float top = std::max(cylinderTop() + dy, tip - share * 4.0f * gap);
+		if (tip - top < 2.0f) {
+			continue;
+		}
+		const float step = std::max(1.0f, 0.5f * gap);
+		for (float y = top; y < tip; y += step) {
+			const float y1 = std::min(tip, y + step);
+			const float along = (y1 - top) / (tip - top); // fainter towards the trail's top
+			canvas.setColor(withAlpha(ringColour(ringAtY(y1 - dy)), 0.2f + 0.7f * along));
+			canvas.segment(x, y, x, y1, 1.2f, true);
+		}
+		canvas.setColor(withAlpha(ringColour(r), 0.95f));
+		wireDiamond(canvas, x, tip, 2.5f, 1.0f);
+	}
+}
+
+void CandleView::drawStop(visage::Canvas& canvas) const {
+	// THE BANDS' EDGES: a dashed ellipse at each split, and a speed bar per band right of the candle.
+	const float cx = centreX();
+	const float rx = radiusX();
+	const float ry = radiusY();
+	canvas.setColor(withAlpha(kMuted, 0.7f));
+	for (const double split : cdl::kStopSplitHz) {
+		ellipseArc(canvas, cx, yOfHz(split), rx + 3.0f, ry, 0.0f, kTwoPi, 24, 0.8f, true);
+	}
+	const float x0 = cx + rx + 8.0f;
+	const float maxW = std::max(4.0f, plotBounds().right() - 2.0f - x0);
+	for (int b = 0; b < cdl::kStopBands; ++b) {
+		const double lo = b == 0 ? cdl::kRingLowHz : cdl::kStopSplitHz[static_cast<size_t>(b - 1)];
+		const double hi = b + 1 == cdl::kStopBands ? cdl::kRingHighHz : cdl::kStopSplitHz[static_cast<size_t>(b)];
+		const float yTop = yOfHz(hi);
+		const float yBot = yOfHz(lo);
+		const float h = std::clamp(yBot - yTop - 3.0f, 2.0f, 7.0f);
+		const float y = 0.5f * (yTop + yBot) - 0.5f * h;
+		const float t = static_cast<float>(std::log(std::sqrt(lo * hi) / cdl::kRingLowHz) / std::log(cdl::kRingHighHz / cdl::kRingLowHz));
+		const uint32_t colour = warmAt(t);
+		const float speed = model_.live ? model_.stopSpeeds[static_cast<size_t>(b)] : 1.0f;
+		canvas.setColor(withAlpha(colour, 0.55f));
+		canvas.rectangleBorder(x0, y, maxW, h, 1.0f);
+		canvas.setColor(withAlpha(colour, 0.85f));
+		canvas.rectangle(x0, y, speed * maxW, h);
+	}
+}
+
+void CandleView::drawPool(visage::Canvas& canvas) const {
+	const float cx = centreX();
+	const float rx = radiusX();
+	const float ry = radiusY();
+	const double value = controlOf(Pool).value();
+	const bool on = cdl::poolOn(static_cast<float>(value));
+	const float py = on ? poolY(value) : cylinderBottom();
+	const float alpha = on ? 0.85f : 0.3f;
+	const uint32_t colour = warmAt(static_cast<float>((cylinderBottom() - py) / std::max(1.0f, cylinderBottom() - cylinderTop())));
+	// THE POOL's RINGS: wire ellipses round the candle, the back halves dashed; dashed all round while it is off.
+	for (const float s : kPoolRings) {
+		canvas.setColor(withAlpha(colour, alpha * 0.45f));
+		ellipseArc(canvas, cx, py, rx * s, ry * s, kPi, kTwoPi, 20, 0.8f, true);
+		canvas.setColor(withAlpha(colour, alpha));
+		ellipseArc(canvas, cx, py, rx * s, ry * s, 0.0f, kPi, 20, 1.0f, !on);
+	}
+	if (!on) {
+		canvas.setColor(kMuted);
+		canvas.text("Off", font(kKnobLabelSize), visage::Font::kCenter, cx - poolRadiusX(), py - 5.0f, poolRadiusX() - rx, 10.0f);
+	}
+	// THE RECORD's TURN: a groove marker from the inner edge to the rim, going round with the platter.
+	const float a = kTwoPi * model_.turn;
+	canvas.setColor(withAlpha(warmAt(0.9f), alpha));
+	canvas.segment(cx + rx * kPoolRings[0] * std::cos(a), py + ry * kPoolRings[0] * std::sin(a),
+	               cx + rx * kPoolRings[2] * std::cos(a), py + ry * kPoolRings[2] * std::sin(a), 1.2f, true);
+	// THE SPLATS' MARKS, riding round with the turn and fading.
+	for (const Mark& m : model_.marks) {
+		if (m.age >= kMarkLife) {
+			continue;
+		}
+		const float fade = 1.0f - static_cast<float>(m.age) / static_cast<float>(kMarkLife);
+		const visage::Point p = markAt(m.place);
+		const float d = 1.6f + 2.0f * m.level;
+		canvas.setColor(withAlpha(warmAt(0.95f), fade * (0.4f + 0.6f * m.level)));
+		canvas.circle(p.x - 0.5f * d, p.y - 0.5f * d, d);
+	}
+}
+
+void CandleView::drawBlobs(visage::Canvas& canvas) const {
+	if (!model_.live) {
+		return;
+	}
+	const float cx = centreX();
+	const float rx = radiusX();
+	for (const Blob& b : model_.blobs) {
+		if (b.height < 0.0f) {
+			continue;
+		}
+		const float y = cylinderBottom() - b.height * (cylinderBottom() - cylinderTop());
+		const float x = cx + b.side * rx * 0.9f;
+		const uint32_t colour = blendColour(ringColour(ringAtY(y)), tokens::kBone, 0.25f);
+		// A DOTTED TRAIL above it, back up the way it fell.
+		for (int k = 1; k <= 4; ++k) {
+			canvas.setColor(withAlpha(colour, 0.7f - 0.15f * static_cast<float>(k)));
+			const float ty = y - kBlobRadius - 1.0f - 4.0f * static_cast<float>(k);
+			canvas.circle(x - 0.7f, ty - 0.7f, 1.4f);
+		}
+		// A WIRE SPHERE: the outline and two ellipses through it.
+		canvas.setColor(withAlpha(colour, 0.95f));
+		canvas.ring(x - kBlobRadius, y - kBlobRadius, 2.0f * kBlobRadius, 1.0f);
+		ellipseArc(canvas, x, y, kBlobRadius, 0.35f * kBlobRadius, 0.0f, kTwoPi, 12, 0.7f, false);
+		ellipseArc(canvas, x, y, 0.35f * kBlobRadius, kBlobRadius, 0.0f, kTwoPi, 12, 0.7f, false);
+	}
+}
+
+void CandleView::drawFlame(visage::Canvas& canvas) const {
+	// NESTED OUTLINE TEARDROPS from the top ring up to Heat's handle, the tip swaying with the engine's flicker.
+	const float cx = centreX();
+	const float base = ringY(cdl::kRings - 1);
+	const float tipY = heatY(controlOf(Heat).value());
+	const float h = std::max(2.0f, base - tipY);
+	const float w = std::clamp(0.32f * h, 3.0f, 0.5f * radiusX());
+	const float flicker = model_.live ? model_.flame : 0.0f;
+	constexpr std::array<float, 3> kScales { 1.0f, 0.68f, 0.38f };
+	constexpr int kSteps = 14;
+	for (size_t k = 0; k < kScales.size(); ++k) {
+		const float s = kScales[k] * (1.0f + 0.06f * flicker * static_cast<float>(k));
+		const float th = h * s;
+		const float tw = w * kScales[k];
+		canvas.setColor(withAlpha(warmAt(0.05f + 0.47f * static_cast<float>(k)), 0.95f));
+		for (const float side : { -1.0f, 1.0f }) {
+			float px = cx;
+			float py = base;
+			for (int i = 1; i <= kSteps; ++i) {
+				const float u = static_cast<float>(i) / static_cast<float>(kSteps);
+				const float half = tw * 2.0f * std::sqrt(u * (1.0f - u)) * std::pow(1.0f - u, 0.4f);
+				const float x = cx + side * half + 3.0f * flicker * u * u;
+				const float y = base - u * th;
+				canvas.segment(px, py, x, y, 1.0f, true);
+				px = x;
+				py = y;
+			}
+		}
+	}
+}
+
+void CandleView::draw(visage::Canvas& canvas) {
+	const visage::Bounds plot = plotBounds();
+	if (plot.width() <= 0.0f || plot.height() <= 0.0f) {
+		return;
+	}
+	canvas.setColor(kSurfaceRaised);
+	canvas.roundedRectangle(plot.x(), plot.y(), plot.width(), plot.height(), 2.0f);
+	drawAxis(canvas);
+	const bool stop = stopping();
+	if (!stop && handleShown(Pool)) {
+		drawPool(canvas);
+	}
+	drawRings(canvas);
+	if (stop) {
+		drawStop(canvas);
+	}
+	else {
+		drawDrips(canvas);
+		drawBlobs(canvas);
+	}
+	drawFlame(canvas);
+
+	// THE HANDLES, last: modulation under and over each, as every plot handle draws it.
+	for (int h = 0; h < kHandles; ++h) {
+		if (!handleShown(h)) {
+			continue;
+		}
+		const visage::Point at = handleCentre(h);
+		const ModHandle& mod = mods_[static_cast<size_t>(h)];
+		mod.drawUnder(canvas, at.x, at.y, kHandleRadius);
+		canvas.setColor(h == Heat ? kAccent : kSurfaceRaised);
+		canvas.circle(at.x - kHandleRadius, at.y - kHandleRadius, 2.0f * kHandleRadius);
+		if (h == Pool) {
+			canvas.setColor(kAccent);
+			canvas.ring(at.x - kHandleRadius, at.y - kHandleRadius, 2.0f * kHandleRadius, 1.5f);
+		}
+		mod.drawOver(canvas, at.x, at.y, kHandleRadius);
+	}
+
+	// THE LABELS, while the picture is hovered or a handle is in the hand: the names, the active one with its value.
+	if (hovering_ || dragging_ >= 0) {
+		const visage::Font label = font(kKnobLabelSize);
+		constexpr float kW = 90.0f;
+		constexpr float kH = 11.0f;
+		const int active = dragging_ >= 0 ? dragging_ : hovered_;
+		for (int h = 0; h < kHandles; ++h) {
+			if (!handleShown(h)) {
+				continue;
+			}
+			const visage::Point at = handleCentre(h);
+			const bool isActive = h == active;
+			float x = at.x + kHandleRadius + 4.0f;
+			const float y = std::clamp(at.y - 0.5f * kH - (h == Pool ? kH : 0.0f), plot.y() + 2.0f,
+			                           std::max(plot.y() + 2.0f, plot.bottom() - kH - 2.0f));
+			bool rightAligned = false;
+			if (x + kW > plot.right() - 2.0f) {
+				x = at.x - kHandleRadius - 4.0f - kW;
+				rightAligned = true;
+			}
+			x = std::clamp(x, plot.x() + 2.0f, std::max(plot.x() + 2.0f, plot.right() - kW - 2.0f));
+			canvas.setColor(isActive ? kInk : withAlpha(kMuted, 0.9f));
+			canvas.text(labelOf(h, isActive), label, rightAligned ? visage::Font::kRight : visage::Font::kLeft, x, y, kW, kH);
+		}
+	}
+}
+
+} // namespace feathers::ui

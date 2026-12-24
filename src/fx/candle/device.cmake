@@ -14,6 +14,8 @@ feathers_register_device(
 	DESCRIPTOR fx::candle::kDescriptor
 	CODEC_INCLUDE device_codecs/candle.h
 	CODEC_REG feathers::codecs::kCandleCodec
+	CARD_INCLUDE plugin/ui/cards/candle.h
+	CARD_REG feathers::ui::cards::kCandleCard
 	INCLUDES fx/candle/candle_types.h
 	TARGET feathers-fx
 	SOURCES src/fx/candle/candle_types.cpp
@@ -21,4 +23,5 @@ feathers_register_device(
 
 # --- CANDLE — the sound's spectrum is a candle's wax, and it melts. ---
 # ORDER 650, APPENDED AT THE END (test_device_browser pins the prefix). A Pitch device: a spectral freeze whose wax runs
-# down in pitch (Freeze, Melt), and a tape stop (Stop). No card yet: the generic card offers every control.
+# down in pitch (Freeze, Melt), and a tape stop (Stop). The card is hand-written (`candle_card.h`): the candle with the
+# flame (Heat) and the pool (Pool) as handles, and the main story's controls. The window (`candle_expanded.h`, registered in `expanded_views.cpp`) offers every control.

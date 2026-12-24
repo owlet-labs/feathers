@@ -57,6 +57,9 @@ middle.
   (in Stop, as the sound going onto the tape), up to the whole of Noise from about -12 dBFS, so a quiet tail carries
   quiet noise and it fades out as the tail does; in Stop it slows and stops with the platter. **Play** keeps it whole
   over silence.
+- **The tone**: Filter (Open, or a Low, Band, High or Phone filter, each its own sweeping value) and Grit (Warm, Fuzz,
+  Crush or Decimate, each its own sweeping value), and what they shape — On: the noise alone, or All, the whole wet,
+  the wax and the noise with it, so the candle itself goes down the phone line or through the fuzz.
 - **The dubplate**: Cut (how the wax was cut to the plate: the lows thinned and the highs rolled off into a narrower,
   warmer band, and the level pressed together a little, as a lacquer cut squeezes a mix), Wear (a dubplate dulls
   every time it is played: each layer of wax loses its highs faster than its lows as it ages, so a tail darkens as it

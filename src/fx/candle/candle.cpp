@@ -311,9 +311,7 @@ void Candle::reset() noexcept {
 	bedA_ = bedB_ = bedC_ = digiLow_ = {};
 	roar_ = roar2_ = grain_ = thump_ = thumpPhase_ = 0.0;
 	dustBand_ = popLow_ = playLow_ = {};
-	nfLow_ = nfHigh_ = nfBand_ = {};
-	decimateLeft_ = 0;
-	heldL_ = heldR_ = 0.0;
+	toneNoise_ = toneWet_ = {};
 	playHigh_ = {};
 	popLeft_ = 0;
 	popEnv_ = 0.0;
@@ -1785,6 +1783,14 @@ void Candle::processFrames(float* left, float* right, int frames, bool mono) noe
 			wetL += nl;
 			wetR += nr;
 		}
+		// THE TONE ON ALL OF THE WET (`ToneOn::All`): the wax and the noise together, at the noise's scale.
+		if (static_cast<ToneOn>(target_.toneOn) == ToneOn::All) {
+			double tl = wetL / kNoiseGain;
+			double tr = wetR / kNoiseGain;
+			toneSample(toneWet_, tl, tr);
+			wetL = tl * kNoiseGain;
+			wetR = mono ? wetL : tr * kNoiseGain;
+		}
 		// THE CUT, on the whole wet.
 		if (target_.cut > 0.0f) {
 			cutSample(wetL, wetR);
@@ -2155,7 +2161,17 @@ void Candle::noiseSample(double speed, double& outL, double& outR) noexcept {
 			c = Click {};
 		}
 	}
-	// THE GRIT, then the FILTER, then the noise's level (`kNoiseGain`).
+	// THE TONE (when it is the noise's alone), then the noise's level (`kNoiseGain`).
+	if (static_cast<ToneOn>(target_.toneOn) == ToneOn::Noise) {
+		toneSample(toneNoise_, outL, outR);
+	}
+	outL *= kNoiseGain;
+	outR *= kNoiseGain;
+	noiseL_ = outL;
+}
+
+void Candle::toneSample(ToneState& t, double& outL, double& outR) noexcept {
+	// THE GRIT, then the FILTER.
 	const auto gritKind = static_cast<GritZone>(std::clamp(target_.gritKind, 0, static_cast<int>(kGritZones) - 1));
 	const double gritAt = sweepOf(target_.gritValues[static_cast<size_t>(gritKind)]);
 	if (gritAt > 0.0) {
@@ -2181,13 +2197,13 @@ void Candle::noiseSample(double speed, double& outL, double& outR) noexcept {
 			}
 		};
 		if (static_cast<GritZone>(g.zone) == GritZone::Decimate) {
-			if (--decimateLeft_ <= 0) {
-				decimateLeft_ = decimateHoldOf(g.at);
-				heldL_ = outL;
-				heldR_ = outR;
+			if (--t.decimateLeft <= 0) {
+				t.decimateLeft = decimateHoldOf(g.at);
+				t.heldL = outL;
+				t.heldR = outR;
 			}
-			outL = heldL_;
-			outR = heldR_;
+			outL = t.heldL;
+			outR = t.heldR;
 		}
 		else {
 			outL = dirt(outL);
@@ -2201,22 +2217,19 @@ void Candle::noiseSample(double speed, double& outL, double& outR) noexcept {
 				y = static_cast<float>(std::tanh(noiseFilter_.drive * y) / noiseFilter_.drive);
 			}
 			if (noiseFilter_.highpass > 0.0) {
-				y = svfRun(nfHigh_[c].ic1, nfHigh_[c].ic2, nfHighCoef_, y)[2];
+				y = svfRun(t.high[c].ic1, t.high[c].ic2, nfHighCoef_, y)[2];
 			}
 			if (noiseFilter_.bandHz > 0.0) {
-				y = svfRun(nfBand_[c].ic1, nfBand_[c].ic2, nfBandCoef_, y)[1] * 1.41421356f;
+				y = svfRun(t.band[c].ic1, t.band[c].ic2, nfBandCoef_, y)[1] * 1.41421356f;
 			}
 			if (noiseFilter_.lowpass > 0.0) {
-				y = svfRun(nfLow_[c].ic1, nfLow_[c].ic2, nfLowCoef_, y)[0];
+				y = svfRun(t.low[c].ic1, t.low[c].ic2, nfLowCoef_, y)[0];
 			}
 			return static_cast<double>(y);
 		};
 		outL = run(0, outL);
 		outR = run(1, outR);
 	}
-	outL *= kNoiseGain;
-	outR *= kNoiseGain;
-	noiseL_ = outL;
 }
 
 void Candle::cutSample(double& l, double& r) noexcept {

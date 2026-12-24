@@ -101,6 +101,7 @@ enum class Param : int {
 	GritFuzz,
 	GritCrush,
 	GritDecimate,
+	ToneOn,           ///< what the noise's tone (Filter and Grit) shapes: the noise alone, or all the wet, noise and all
 	NoiseDensity, ///< 0..1: how often the record crackles and spits, a quarter as often to four times; a half is as made
 	NoiseSize,    ///< 0..1: how big its clicks, pops and spits are, a third as big to three times; a half is as made
 	NoiseAmbient, ///< 0..1: how loud the record's steady bed (its hiss and rumble) is against its crackle; a half is as made
@@ -165,6 +166,10 @@ inline constexpr const char* kNoiseFilterNames[] = { "Open", "Low", "Band", "Hig
 enum class GritZone : int { Warm, Fuzz, Crush, Decimate, kCount };
 inline constexpr uint32_t kGritZones = static_cast<uint32_t>(GritZone::kCount);
 inline constexpr const char* kGritNames[] = { "Warm", "Fuzz", "Crush", "Decimate" };
+/// WHAT THE TONE SHAPES: the noise alone, or all of the wet — the wax (in Stop, the tape) and the noise with it — through
+/// the same Filter and Grit, at the noise's scale (the wet over kNoiseGain in, and back).
+enum class ToneOn : int { Noise, All, kCount };
+inline constexpr const char* kToneOnNames[] = { "Noise", "All" };
 inline constexpr int16_t kNoiseFilterControl = static_cast<int16_t>(Param::NoiseFilterKind);
 inline constexpr int16_t kGritControl = static_cast<int16_t>(Param::GritKind);
 /// A KIND's VALUE IS UNBOUNDED, a drag window as Marble Run's are; it is heard as a sweep that goes there and back:
@@ -857,6 +862,11 @@ inline constexpr fx::ParamDesc kParamDescs[] = {
 	 .names = {}, .modulatable = true, .offsetsMayLeaveRange = false,
 	 .tooltip = "Decimate: a lower rate, from the full rate down to about 2 kHz; none at 0. It keeps turning, there and back",
 	 .zones = 0, .modSpan = 1.0, .gateControl = kGritControl, .gateMask = (1u << static_cast<unsigned>(GritZone::Decimate)), .shortName = "Decimate"},
+	{.key = "candle_tone_on", .name = "Wax Tone On",
+	 .min = 0.0, .max = 1.0, .def = 0.0, .stepped = true, .unit = fx::ParamUnit::Choice, .names = kToneOnNames,
+	 .modulatable = false, .offsetsMayLeaveRange = false,
+	 .tooltip = "What the Filter and the Grit shape: the record's noise alone, or All — the whole wet, the wax and the "
+	            "noise with it, so the candle itself goes down the phone line or through the fuzz", .shortName = "On"},
 	{.key = "candle_noise_density", .name = "Wax Noise Density",
 	 .min = 0.0, .max = 1.0, .def = 0.5, .stepped = false, .unit = fx::ParamUnit::Percent, .names = {},
 	 .modulatable = true, .offsetsMayLeaveRange = false,
@@ -954,6 +964,7 @@ struct Settings {
 	int noiseFilterKind = 0;
 	std::array<float, kNoiseFilterZones> noiseFilterValues {}; ///< by `NoiseFilterZone`
 	int gritKind = 0;
+	int toneOn = 0; ///< `ToneOn`
 	std::array<float, kGritZones> gritValues {}; ///< by `GritZone`
 	float noiseDensity = 0.5f;
 	float noiseSize = 0.5f;

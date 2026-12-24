@@ -75,6 +75,7 @@ CandleExpanded::CandleExpanded(backplane::DeviceHost& host, WidgetRegistry& regi
 	noiseKind_ = kindCell(cdl::Param::NoiseKind, "Kind", cdl::kNoiseKindNames, cdl::Param::NoiseCrackle);
 	noiseFilter_ = kindCell(cdl::Param::NoiseFilterKind, "Filter", cdl::kNoiseFilterNames, cdl::Param::NoiseFilterLow);
 	grit_ = kindCell(cdl::Param::GritKind, "Grit", cdl::kGritNames, cdl::Param::GritWarm);
+	toneOn_ = std::make_unique<ValueBox>(control(cdl::Param::ToneOn), "On");
 	// THE NOISE's SHAPE: three pills in one cell, each its own control (Spectral's stacks).
 	shape_ = std::make_unique<PillStack>(
 	    std::array<PillStack::Spec, PillStack::kCount> {
@@ -95,7 +96,7 @@ CandleExpanded::CandleExpanded(backplane::DeviceHost& host, WidgetRegistry& regi
 	         smoke_.get(), flicker_.get(), noise_.get(), play_.get(), noiseKind_.get(), shape_.get(), noiseFilter_.get(),
 	         grit_.get(), cut_.get(), wear_.get(), wow_.get(),
 	         seed_.get(), mix_.get(), waxLevel_.get(), blobLevel_.get(), smokeLevel_.get(), notes_.get(), clock_.get(),
-	         poisson_.get(), rate_.get(), soak_.get() }) {
+	         poisson_.get(), rate_.get(), soak_.get(), toneOn_.get() }) {
 		addChild(f);
 	}
 	hp_->addTo(*this);
@@ -254,7 +255,7 @@ void CandleExpanded::layOut() {
 
 	// FLAME & RECORD: the flicker, whether the record plays all the time, what it is, and its shape (how often it
 	// crackles, how big each crackle is, its bed). Its level is the mixer's.
-	// NOISE TONE: its filter and its grit. DUBPLATE: the cut, the wear, the wow.
+	// TONE: its filter and its grit, and what they shape (the noise, or all the wet). DUBPLATE: the cut, the wear, the wow.
 	recordY_ = y;
 	y += kLabelHeight;
 	flicker_->setBounds(left, y, kCell, kCellHeight);
@@ -264,7 +265,9 @@ void CandleExpanded::layOut() {
 	toneX_ = left + 4.0f * kCell + kGroupGap;
 	noiseFilter_->setBounds(toneX_, y, kCell, kCellHeight);
 	grit_->setBounds(toneX_ + kCell, y, kCell, kCellHeight);
-	dubX_ = toneX_ + 2.0f * kCell + kGroupGap;
+	// WHAT THE TONE SHAPES: the noise alone, or all of the wet.
+	toneOn_->setBounds(toneX_ + 2.0f * kCell, y + (kCellHeight - ValueBox::kHeight) * 0.5f, kCell - 6.0f, ValueBox::kHeight);
+	dubX_ = toneX_ + 3.0f * kCell + kGroupGap;
 	cut_->setBounds(dubX_, y, kCell, kCellHeight);
 	wear_->setBounds(dubX_ + kCell, y, kCell, kCellHeight);
 	wear_->setVisible(isLive(cdl::Param::Wear));
@@ -335,7 +338,7 @@ void CandleExpanded::draw(visage::Canvas& canvas) {
 	canvas.text("BLOBS", label, visage::Font::kLeft, blobsX_, meltY_, 3.0f * kCell, kLabelHeight);
 	canvas.text("POOL & SMOKE", label, visage::Font::kLeft, poolX_, meltY_, 2.0f * kCell, kLabelHeight);
 	canvas.text("FLAME & RECORD", label, visage::Font::kLeft, kPad, recordY_, 5.0f * kCell, kLabelHeight);
-	canvas.text("NOISE TONE", label, visage::Font::kLeft, toneX_, recordY_, 2.0f * kCell, kLabelHeight);
+	canvas.text("TONE", label, visage::Font::kLeft, toneX_, recordY_, 3.0f * kCell, kLabelHeight);
 	canvas.text("DUBPLATE", label, visage::Font::kLeft, dubX_, recordY_, 3.0f * kCell, kLabelHeight);
 	canvas.text("MIXER", label, visage::Font::kLeft, mixerX_, mixerY_, 4.0f * kCell, kLabelHeight);
 	canvas.setColor(withAlpha(kLine, plot::kCoarseAlpha));
@@ -389,6 +392,7 @@ visage::Frame* CandleExpanded::widgetForTest(cdl::Param p) const {
 	case cdl::Param::GritFuzz:
 	case cdl::Param::GritCrush:
 	case cdl::Param::GritDecimate: return grit_.get();
+	case cdl::Param::ToneOn: return toneOn_.get();
 	case cdl::Param::NoiseDensity:
 	case cdl::Param::NoiseSize:
 	case cdl::Param::NoiseAmbient: return shape_.get();

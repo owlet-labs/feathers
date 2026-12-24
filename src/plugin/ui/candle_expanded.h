@@ -128,6 +128,7 @@ private:
 	std::unique_ptr<SwitchChip> hits_;
 	std::unique_ptr<SwitchChip> notes_;
 	std::unique_ptr<Knob> soak_;
+	std::unique_ptr<ValueBox> toneOn_;
 	std::unique_ptr<SwitchChip> clock_;
 	std::unique_ptr<SwitchChip> poisson_;
 	std::unique_ptr<ValueBox> rate_;

@@ -88,6 +88,7 @@ Row rowOf(const State& state) {
 		row[static_cast<size_t>(Param::NoiseFilterLow) + k - 1] = s.noiseFilterValues[k];
 	}
 	put(Param::GritKind, static_cast<float>(s.gritKind));
+	put(Param::ToneOn, static_cast<float>(s.toneOn));
 	for (size_t k = 0; k < kGritZones; ++k) {
 		row[static_cast<size_t>(Param::GritWarm) + k] = s.gritValues[k];
 	}
@@ -154,6 +155,7 @@ State stateOf(const Row& row, size_t fieldsPresent) {
 		s.noiseFilterValues[k] = read(static_cast<Param>(static_cast<int>(Param::NoiseFilterLow) + static_cast<int>(k) - 1));
 	}
 	s.gritKind = std::clamp(readInt(Param::GritKind), 0, static_cast<int>(kGritZones) - 1);
+	s.toneOn = std::clamp(readInt(Param::ToneOn), 0, static_cast<int>(ToneOn::kCount) - 1);
 	for (size_t k = 0; k < kGritZones; ++k) {
 		s.gritValues[k] = read(static_cast<Param>(static_cast<int>(Param::GritWarm) + static_cast<int>(k)));
 	}

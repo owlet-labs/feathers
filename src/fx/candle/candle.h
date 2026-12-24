@@ -148,6 +148,12 @@ private:
 		float ic1 = 0.0f;
 		float ic2 = 0.0f;
 	};
+	/// THE TONE's STATE, one for the noise alone and one for all of the wet (`ToneOn`).
+	struct ToneState {
+		std::array<Svf, 2> low {}, high {}, band {};
+		int decimateLeft = 0;
+		double heldL = 0.0, heldR = 0.0;
+	};
 	struct Band {
 		StopPhase phase = StopPhase::Live;
 		double t = 0.0;        ///< seconds into the brake or the spin
@@ -195,6 +201,8 @@ private:
 	void publish() noexcept;
 	void flickerTick() noexcept;
 	void noiseSample(double speed, double& outL, double& outR) noexcept;
+	/// THE TONE: the Grit, then the Filter, at the noise's own scale (before kNoiseGain).
+	void toneSample(ToneState& t, double& outL, double& outR) noexcept;
 	void startClick(double size, double hz, double seconds, double place, double phase) noexcept;
 	void startPop(double size, double place) noexcept;
 	void cutSample(double& l, double& r) noexcept;
@@ -325,10 +333,9 @@ private:
 	// THE NOISE's FILTER AND GRIT.
 	NoiseFilter noiseFilter_ {};
 	bool noiseFilterOn_ = false;
-	std::array<Svf, 2> nfLow_ {}, nfHigh_ {}, nfBand_ {};
 	std::array<float, 3> nfLowCoef_ {}, nfHighCoef_ {}, nfBandCoef_ {};
-	int decimateLeft_ = 0;
-	double heldL_ = 0.0, heldR_ = 0.0;
+	ToneState toneNoise_ {};
+	ToneState toneWet_ {};
 	// EACH KIND's OWN BED AND TEXTURE (the Shape's three).
 	std::array<double, 2> bedA_ {}, bedB_ {}, bedC_ {}, digiLow_ {};
 	double roar_ = 0.0, roar2_ = 0.0;

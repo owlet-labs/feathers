@@ -957,6 +957,63 @@ TEST_CASE("Soak: a frozen layer drinks in the input at soakShareOf, the louder t
 	}
 }
 
+TEST_CASE("Tone On All: the Filter and the Grit shape the whole wet, not the noise alone; at a neutral tone All is Noise to the bit") {
+	// STOP, TAPE LIVE: the wet is the input, so the tone on it is all there is to hear (no noise).
+	const size_t frames = static_cast<size_t>(0.5 * kSampleRate);
+	const std::vector<float> low = sine(frames, 100.0, 0.3f);
+	const auto through = [&](candle::Settings s) {
+		Engine e;
+		e.prepare(kSampleRate);
+		return render(e, s, low);
+	};
+	candle::Settings s = allWet(candle::Wick::Stop);
+	const Run plain = through(s);
+	CHECK(plain.left == low);
+	s.toneOn = static_cast<int>(candle::ToneOn::All);
+	CHECK(through(s).left == low); // a neutral tone: nothing, to the bit
+	// THE HIGH FILTER AT ITS TOP: a 100 Hz tone down by 20 dB and more under All; under Noise the wet untouched.
+	candle::Settings high = s;
+	high.noiseFilterKind = static_cast<int>(candle::NoiseFilterZone::High);
+	high.noiseFilterValues[static_cast<size_t>(candle::NoiseFilterZone::High)] = 1.0f;
+	const double cut = rms(through(high).left, frames / 2, frames) / rms(low, frames / 2, frames);
+	MESSAGE("High at its top under All: 100 Hz at " << 20.0 * std::log10(cut) << " dB");
+	CHECK(cut < 0.1);
+	high.toneOn = static_cast<int>(candle::ToneOn::Noise);
+	CHECK(through(high).left == low);
+	// CRUSH AT ITS TOP: the wet stepped, the same curve the noise gets, at the noise's scale.
+	candle::Settings crush = s;
+	crush.gritKind = static_cast<int>(candle::GritZone::Crush);
+	crush.gritValues[static_cast<size_t>(candle::GritZone::Crush)] = 1.0f;
+	const Run crushed = through(crush);
+	const double q = std::exp2(candle::crushBitsOf(1.0) - 1.0) * candle::kNoiseGain;
+	for (size_t i = 0; i < frames; i += 97) {
+		const double x = static_cast<double>(low[i]) / candle::kNoiseGain;
+		const double want = std::round(x * q) / q * candle::kNoiseGain;
+		CHECK(std::fabs(static_cast<double>(crushed.left[i]) - want) <= 1e-6 * std::fabs(want)); // a step's 0 exactly 0
+	}	// THE NOISE IS TONED ONCE UNDER ALL: over silence, with only the record playing, All and Noise are the same sound
+	// (Warm's drive is no curve that shrugs off a second pass).
+	candle::Settings rec = allWet(candle::Wick::Melt);
+	rec.noise = 1.0f;
+	rec.play = true;
+	rec.noiseKind = static_cast<int>(candle::NoiseKind::Hiss);
+	rec.gritKind = static_cast<int>(candle::GritZone::Warm);
+	rec.gritValues[static_cast<size_t>(candle::GritZone::Warm)] = 1.0f;
+	const std::vector<float> quiet(frames, 0.0f);
+	Engine n;
+	n.prepare(kSampleRate);
+	const Run byNoise = render(n, rec, quiet);
+	rec.toneOn = static_cast<int>(candle::ToneOn::All);
+	Engine w;
+	w.prepare(kSampleRate);
+	const Run byAll = render(w, rec, quiet);
+	REQUIRE(rms(byNoise.left, 0, frames) > 1.0e-3);
+	double worst = 0.0;
+	for (size_t i = 0; i < frames; ++i) {
+		worst = std::max(worst, std::fabs(static_cast<double>(byAll.left[i]) - byNoise.left[i]));
+	}
+	CHECK(worst < 1.0e-6);
+}
+
 TEST_CASE("Crackle: pops at crackleRateOf(age) a second on average, and a scratch every turn, exactly") {
 	candle::Settings s = allWet(candle::Wick::Melt);
 	s.noise = 1.0f;

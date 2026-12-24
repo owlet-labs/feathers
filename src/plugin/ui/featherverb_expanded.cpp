@@ -474,7 +474,7 @@ FeatherverbExpanded::FeatherverbExpanded(backplane::DeviceHost& host, WidgetRegi
 	cloud_ = std::make_unique<FeatherverbCloud>(host, id, controlFor(static_cast<size_t>(fv::Param::Hpf)),
 	                                            controlFor(static_cast<size_t>(fv::Param::Lpf)));
 	addChild(cloud_.get());
-	// THE MASTER STRIP holds four of the grid's own cells, moved into it.
+	// THE MASTER STRIP holds the grid's own cells, moved into it; Dub beside Mix, which it changes the meaning of.
 	master_ = std::make_unique<MasterStrip>();
 	const auto slot = [this](fv::Param p, float w, float h) {
 		visage::Frame* cell = cellOf(static_cast<size_t>(p));
@@ -482,15 +482,15 @@ FeatherverbExpanded::FeatherverbExpanded(backplane::DeviceHost& host, WidgetRegi
 		return MasterStrip::Slot { cell, w, h };
 	};
 	const float knobH = Knob::columnHeight(kKnobDiameter);
-	master_->setSlots({ slot(fv::Param::HpWet, 64.0f, knobH), slot(fv::Param::SubThru, 60.0f, SwitchChip::kHeight),
-	                    slot(fv::Param::Width, 64.0f, knobH), slot(fv::Param::Balance, 64.0f, knobH),
-	                    slot(fv::Param::Mix, 64.0f, knobH) });
+	master_->setSlots({ slot(fv::Param::HpWet, 56.0f, knobH), slot(fv::Param::SubThru, 56.0f, SwitchChip::kHeight),
+	                    slot(fv::Param::Width, 52.0f, knobH), slot(fv::Param::Balance, 56.0f, knobH),
+	                    slot(fv::Param::Dub, 40.0f, SwitchChip::kHeight), slot(fv::Param::Mix, 52.0f, knobH) });
 	addChild(master_.get());
 }
 
 FeatherverbExpanded::~FeatherverbExpanded() {
 	// THE STRIP'S CELLS belong to the base, which outlives it: taken out before either goes.
-	for (const fv::Param p : { fv::Param::HpWet, fv::Param::SubThru, fv::Param::Width, fv::Param::Balance, fv::Param::Mix }) {
+	for (const fv::Param p : { fv::Param::HpWet, fv::Param::SubThru, fv::Param::Width, fv::Param::Balance, fv::Param::Dub, fv::Param::Mix }) {
 		if (visage::Frame* cell = cellOf(static_cast<size_t>(p)); cell != nullptr && cell->parent() == master_.get()) {
 			master_->removeChild(cell);
 		}
@@ -591,21 +591,20 @@ void FeatherverbExpanded::resized() {
 	stretch_->setFaceDiameter(kConvKnobDiameter);
 	stretch_->setBounds(knobsX + 3.0f * cell, kViewY + 6.0f, cell, smallH);
 
-	// THE BOTTOM ROW: Oversample, Dub and Input, then the master strip against the right edge.
+	// THE BOTTOM ROW: Oversample and Input, then the master strip against the right edge.
 	const float chipY = kMasterY + 0.5f * (kMasterHeight - SwitchChip::kHeight);
 	seat(fv::Param::Oversample, kPad, chipY, 100.0f, SwitchChip::kHeight);
-	seat(fv::Param::Dub, kPad + 108.0f, chipY, 56.0f, SwitchChip::kHeight);
 	face(fv::Param::InputGain, kKnobDiameter);
 	seat(fv::Param::InputGain, kPad + 176.0f, kMasterY + 0.5f * (kMasterHeight - knobH), 70.0f, knobH);
 	for (const fv::Param p : { fv::Param::HpWet, fv::Param::Width, fv::Param::Balance, fv::Param::Mix }) {
 		face(p, kKnobDiameter);
 	}
-	for (const fv::Param p : { fv::Param::HpWet, fv::Param::SubThru, fv::Param::Width, fv::Param::Balance, fv::Param::Mix }) {
+	for (const fv::Param p : { fv::Param::HpWet, fv::Param::SubThru, fv::Param::Width, fv::Param::Balance, fv::Param::Dub, fv::Param::Mix }) {
 		if (visage::Frame* f = cellOf(static_cast<size_t>(p)); f != nullptr) {
 			f->setVisible(true);
 		}
 	}
-	master_->setBounds(270.0f, kMasterY, std::max(0.0f, w - 270.0f), kMasterHeight);
+	master_->setBounds(258.0f, kMasterY, std::max(0.0f, w - 258.0f), kMasterHeight);
 	master_->resized();
 	shownMode_ = -1; // what a re-seat undid is put back
 	(void)applyEnables();

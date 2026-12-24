@@ -29,6 +29,8 @@
 #include "plugin/ui/murmuration_expanded.h"
 #include "plugin/ui/pond_card.h"
 #include "plugin/ui/pond_expanded.h"
+#include "plugin/ui/marble_card.h"
+#include "plugin/ui/marble_expanded.h"
 #include "plugin/ui/tshaper_card.h"
 #include "dahdsr/dahdsr_common.h"
 
@@ -1685,6 +1687,24 @@ TEST_CASE("every control a DEVICE declares has something on one of its surfaces 
 			offeredBy(&window, pnd::kParamDescs, e.reached);
 			CHECK(e.reached.size() > onCard.size()); // the window adds controls the card does not hold
 			e.reached.insert(static_cast<size_t>(pnd::kTraits.enableControl));
+			table.push_back(std::move(e));
+		}
+		// MARBLE RUN: its own card and window, asked the same way. Height and Slope are gestures on the picture, and each
+		// kind's own value is offered by its mode cell; nothing is added here by hand except the head's Enabled square.
+		{
+			namespace mrb = feathers::fx::marble;
+			ui::WidgetRegistry registry;
+			ui::MarbleCard card { f.deviceHost, registry, kNoInstance, nullptr };
+			ui::MarbleExpanded window { f.deviceHost, registry, kNoInstance, nullptr };
+			window.setBounds(0.0f, 0.0f, window.minimumSize().x, window.minimumSize().y);
+			Entry e { mrb::kTraits.tag, {}, {}, false };
+			std::set<size_t> onCard;
+			offeredBy(&card, mrb::kParamDescs, onCard);
+			CHECK(onCard.size() >= 26); // the feeds, Trig, Levels, two gestures, Bounce, the material cell and its nine values, the knobs
+			e.reached = onCard;
+			offeredBy(&window, mrb::kParamDescs, e.reached);
+			CHECK(e.reached.size() > onCard.size()); // the window adds controls the card does not hold
+			e.reached.insert(static_cast<size_t>(mrb::kTraits.enableControl));
 			table.push_back(std::move(e));
 		}
 	}

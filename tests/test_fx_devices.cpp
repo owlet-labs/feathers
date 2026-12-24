@@ -2610,6 +2610,12 @@ HonestySweep honestySweep(const std::function<bool(const device::Descriptor&)>& 
 				sampled.field[static_cast<size_t>(fsrc::Param::SampleCrossfade)] = 0.2f;
 				arrangements.push_back(sampled);
 			}
+			// THE OFFSET SLIDES THE REGION, and a region that is the whole file has nowhere to slide (its shift is held at 0 at both ends): a base with Start and End inside the file lets it be heard.
+			DeviceRow inside = enabledRowFor(*desc);
+			inside.field[static_cast<size_t>(fsrc::Param::Kind)] = static_cast<float>(fsrc::Kind::Sample);
+			inside.field[static_cast<size_t>(fsrc::Param::SampleStart)] = 0.2f;
+			inside.field[static_cast<size_t>(fsrc::Param::SampleEnd)] = 0.6f;
+			arrangements.push_back(inside);
 		}
 		arrangementsBuilt += static_cast<int>(arrangements.size());
 

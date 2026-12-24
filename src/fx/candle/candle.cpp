@@ -1198,6 +1198,9 @@ void Candle::stopRelease() noexcept {
 			// THE BACKSPIN: from where the tape is, backwards, slowing over Restart (held to kBackMin..kBackMax seconds).
 			b.restart = std::clamp(cut ? kBackMinSeconds : r, kBackMinSeconds, kBackMaxSeconds);
 			b.t = 0.0;
+			b.backFrom = b.phase == StopPhase::Stopped ? 0.0 : b.v;
+			b.level = b.phase == StopPhase::Stopped ? 0.0 : b.v;
+			b.aa = {};
 			b.phase = StopPhase::Back;
 			continue;
 		}
@@ -1334,16 +1337,18 @@ void Candle::stopSample(float xl, float xr, bool mono, double& outL, double& out
 			break;
 		case StopPhase::Back:
 			bd.t += dt;
-			bd.v = backSpeed(bd.t, bd.restart);
+			bd.v = backSpeed(bd.t, bd.restart, bd.backFrom);
 			bd.lag = std::min(bd.lag + (1.0 - bd.v * wow), static_cast<double>(stopLen_ - 8));
-			gain = std::min(1.0, -bd.v);
+			// ITS LEVEL FOLLOWS ITS SPEED, eased, so the whip neither clicks on nor off.
+			bd.level += (std::min(1.0, std::fabs(bd.v)) - bd.level) * (1.0 - std::exp(-dt / kBackLevelSeconds));
+			gain = bd.level;
 			if (bd.t >= bd.restart) {
-				// DROPPED BACK IN: a cut to the input.
+				// DROPPED BACK IN: a short crossfade to the input.
 				bd.phase = StopPhase::Fade;
-				bd.v = 1.0;
 				bd.fade = 0.0;
-				bd.fadeFrom = 0.0;
-				bd.fadeStep = 1.0 / std::max(1.0, kCutFadeSeconds * sampleRate_);
+				bd.fadeFrom = bd.level;
+				bd.fadeStep = 1.0 / std::max(1.0, kBackDropSeconds * sampleRate_);
+				bd.v = 1.0;
 			}
 			break;
 		case StopPhase::Fade:
@@ -1370,6 +1375,15 @@ void Candle::stopSample(float xl, float xr, bool mono, double& outL, double& out
 			}
 			else {
 				y = gain == 0.0 ? 0.0 : gain * read(tape(b, c), bd.lag);
+				if (bd.phase == StopPhase::Back) {
+					// THE FAST READ's LOWPASS: its corner at 0.45 of the rate over the read's speed, so the whip does not alias.
+					const double rate = std::max(1.0, std::fabs(bd.v));
+					const double g = std::tan(kPi * std::min(0.45 / rate, 0.45));
+					const double a1 = 1.0 / (1.0 + g * (g + 1.4142135623730951));
+					const std::array<float, 3> coef { static_cast<float>(a1), static_cast<float>(g * a1), static_cast<float>(g * g * a1) };
+					Svf& f = bd.aa[static_cast<size_t>(c)];
+					y = static_cast<double>(svfRun(f.ic1, f.ic2, coef, static_cast<float>(y))[0]);
+				}
 			}
 			// HALO: a braking band at its place — the far ear late by the head's time, through its shadow.
 			if (!live && !mono && bd.side != 0.0) {

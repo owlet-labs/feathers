@@ -190,6 +190,15 @@ TEST_CASE("Candle's laws, restated: the drip, the wax, Melt's level, the head's 
 	CHECK(candle::spinSpeed(0.0, 0.4) == 0.0);
 	CHECK(candle::spinSpeed(0.4, 0.4) == 1.0);
 	CHECK(candle::spinSpeed(0.2, 0.4) == doctest::Approx(0.75));
+	// THE BACKSPIN's LAW: from the speed the tape had, through the hand's smoothstep over kBackAttackSeconds, onto the
+	// whip kBackSpeed x (1 - t/R)^2 — continuous at the release, and the whip alone once the hand is in.
+	CHECK(candle::backSpeed(0.0, 0.5, 0.0) == 0.0);
+	CHECK(candle::backSpeed(0.0, 0.5, 0.7) == doctest::Approx(0.7));
+	CHECK(std::fabs(candle::backSpeed(1.0e-4, 0.5, 0.0)) < 1.0e-4); // 3 x (t / attack)^2 x kBackSpeed, a tenth of a millisecond in
+	const double afterHand = candle::kBackAttackSeconds;
+	CHECK(candle::backSpeed(afterHand, 0.5, 0.7)
+	      == doctest::Approx(-candle::kBackSpeed * (1.0 - afterHand / 0.5) * (1.0 - afterHand / 0.5)).scale(0.0).epsilon(1.0e-9));
+	CHECK(candle::backSpeed(0.5, 0.5, 0.0) == 0.0);
 	CHECK(candle::dropletsOf(0.0f) == 1);
 	CHECK(candle::dropletsOf(1.0f) == candle::kMaxDroplets);
 }
@@ -760,13 +769,22 @@ TEST_CASE("Back: the release whips the tape backwards at backSpeed(t, R), then d
 				backFrom = i; // the release's block: the backspin's clock started on its first sample
 			}
 			const double t = static_cast<double>(i + block - backFrom) / kSampleRate;
-			CHECK(e.stopSpeedForTest(0) == doctest::Approx(candle::backSpeed(t, R)).scale(0.0).epsilon(1.0e-6));
+			// FROM A STANDSTILL (the tape was stopped): the hand's attack, then the whip slowing.
+			CHECK(e.stopSpeedForTest(0) == doctest::Approx(candle::backSpeed(t, R, 0.0)).scale(0.0).epsilon(1.0e-6));
 			CHECK(e.stopSpeedForTest(0) <= 0.0);
 			++backs;
 		}
 	}
 	CHECK(backs > 100);
-	const size_t back = backFrom + static_cast<size_t>((R + candle::kCutFadeSeconds + 0.01) * kSampleRate);
+	// SMOOTH: from the release to the input again, no step larger than the tone could make at the whip's top speed —
+	// a 500 Hz sine of 0.5 read kBackSpeed x as fast moves at most 2 pi 500 x 0.5 x 3 / 48000 a sample (0.098). A
+	// jump to full speed or full level, or the drop-in as a cut, steps by up to the tone's whole swing.
+	double worst = 0.0;
+	for (size_t i = backFrom + 1; i < backFrom + static_cast<size_t>((R + 0.05) * kSampleRate) && i < frames; ++i) {
+		worst = std::max(worst, std::fabs(static_cast<double>(l[i]) - l[i - 1]));
+	}
+	CHECK(worst < 0.12);
+	const size_t back = backFrom + static_cast<size_t>((R + candle::kBackDropSeconds + 0.01) * kSampleRate);
 	for (size_t i = back; i < frames; ++i) {
 		REQUIRE(l[i] == in[i]);
 	}

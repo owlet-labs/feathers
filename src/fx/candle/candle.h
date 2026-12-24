@@ -127,6 +127,10 @@ private:
 		double cr = 0.0, ci = 0.0;
 		double gl = 0.0, gr = 0.0;
 	};
+	struct Svf {
+		float ic1 = 0.0f;
+		float ic2 = 0.0f;
+	};
 	struct Band {
 		StopPhase phase = StopPhase::Live;
 		double t = 0.0;        ///< seconds into the brake or the spin
@@ -142,10 +146,9 @@ private:
 		float shadowL = 0.0f;  ///< the far ear's shadow, per channel
 		float shadowR = 0.0f;
 		double rms = 0.0;      ///< its input's level, followed, for a splat
-	};
-	struct Svf {
-		float ic1 = 0.0f;
-		float ic2 = 0.0f;
+		double backFrom = 0.0; ///< the speed it had when the backspin took it
+		double level = 0.0;    ///< the backspin's level, eased toward its speed
+		std::array<Svf, 2> aa {}; ///< the backspin's read lowpass, per channel
 	};
 	struct Split {
 		float low = 0.0f;

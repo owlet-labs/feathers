@@ -478,13 +478,22 @@ inline constexpr double kWarpHz = 0.13;
 inline constexpr double kFlutterCents = 8.0;
 inline constexpr double kFlutterHz = 6.5;
 
-/// BACK: the backspin's speed, from kBackSpeed backwards to nothing over Restart's time held to kBackMin..kBackMax s.
+/// BACK: the backspin. The hand pulls the platter back from the speed it had (`from`, 0 when stopped), reaching
+/// kBackSpeed backwards along a smoothstep over kBackAttackSeconds, while the whip itself, kBackSpeed x (1 - t/R)^2,
+/// slows to nothing over Restart's time held to kBackMin..kBackMax s. Its level follows its speed (eased over
+/// kBackLevelSeconds), a lowpass follows the read's rate while it is past the tape's own (so a fast read does not
+/// alias), and it drops back in to the input over kBackDropSeconds.
 inline constexpr double kBackSpeed = 3.0;
 inline constexpr double kBackMinSeconds = 0.1;
 inline constexpr double kBackMaxSeconds = 1.0;
-[[nodiscard]] inline double backSpeed(double t, double seconds) noexcept {
+inline constexpr double kBackAttackSeconds = 0.06;
+inline constexpr double kBackLevelSeconds = 0.003;
+inline constexpr double kBackDropSeconds = 0.015;
+[[nodiscard]] inline double backSpeed(double t, double seconds, double from) noexcept {
 	const double u = 1.0 - std::clamp(t / std::max(1.0e-9, seconds), 0.0, 1.0);
-	return -kBackSpeed * u * u;
+	const double a = std::clamp(t / kBackAttackSeconds, 0.0, 1.0);
+	const double hand = a * a * (3.0 - 2.0 * a);
+	return from * (1.0 - hand) - kBackSpeed * u * u * hand;
 }
 
 /// THE PREDATOR (Marble Run's): max(|L|, |R|) above 30 Hz, a fast follower against a slow one.

@@ -3903,6 +3903,79 @@ TEST_CASE("fm card: a Start handle at the plot's left edge and an End handle at 
 	home->addChild(card);
 }
 
+TEST_CASE("fm card: the plot is repainted for its name and Load only when the name or Load changed, not on every tick") {
+	SamplePictureRig r;
+	(void)r.card->updateContent();
+	const size_t base = r.card->sampleOverlayToldForTest();
+	for (int tick = 0; tick < 50; ++tick) {
+		(void)r.card->updateContent(); // nothing moved: the line says "No sample loaded." again
+	}
+	CHECK(r.card->sampleOverlayToldForTest() == base);
+	// A NEW FILE MOVES THE LINE: told once, and not again by the ticks after.
+	REQUIRE(r.load(SamplePictureRig::fileIn("fm_overlay_told", "told.wav", 3.0)));
+	const size_t afterLoad = r.card->sampleOverlayToldForTest();
+	CHECK(afterLoad > base);
+	for (int tick = 0; tick < 50; ++tick) {
+		(void)r.card->updateContent();
+	}
+	CHECK(r.card->sampleOverlayToldForTest() == afterLoad);
+}
+
+TEST_CASE("fm card: every plot handle and the plot itself answer a real click and drag through the window, at 1x and 1.75x: Start, End and the two loop handles go where the hand takes them, one after another, none stuck, and End and Start never cross") {
+	for (const float scale : { 1.0f, 1.75f }) {
+		CAPTURE(scale);
+		visage::ApplicationEditor editor;
+		editor.setDpiScale(scale);
+		editor.setBounds(0.0f, 0.0f, 400.0f, 700.0f);
+		SamplePictureRig r;
+		REQUIRE(r.load(SamplePictureRig::fileIn("fm_realclick", "real-click.wav", 3.0)));
+		feathers::ui::FmSourceCard* card = r.card;
+		visage::Frame* home = card->parent();
+		editor.addChild(card);
+		card->setPlace(-1, feathers::ui::FmLaneSends {});
+		card->setLaneAxis(feathers::ui::FxCard::LaneAxis::Horizontal);
+		card->setBounds(10.0f, 10.0f, card->laneExtent(feathers::ui::kCardUnitHeight), feathers::ui::kCardUnitHeight);
+		card->resized();
+		r.f.head.setSource(0, fs::Param::SampleStart, 0.2);
+		r.f.head.setSource(0, fs::Param::SampleEnd, 0.8);
+		r.f.head.setSource(0, fs::Param::SampleLoop, 1.0);
+		r.f.head.setSource(0, fs::Param::SampleLoopStart, 0.25);
+		r.f.head.setSource(0, fs::Param::SampleLoopEnd, 0.75);
+		(void)card->updateContent();
+		feathers::ui::SampleStrip* strip = card->sampleStripForTest();
+		REQUIRE(strip != nullptr);
+		const auto value = [&](fs::Param p) { return static_cast<double>(r.f.head.lane(0)->fieldAt(r.f.head.source(0), static_cast<size_t>(p))); };
+		const auto windowPoint = [&](float x) {
+			const visage::Point origin = strip->positionInWindow();
+			return visage::Point { origin.x + x, origin.y + 0.5f * strip->height() };
+		};
+		const auto drag = [&](double fromFraction, double toFraction) {
+			dragThroughRoot(&editor, windowPoint(strip->xOf(fromFraction)), windowPoint(strip->xOf(toFraction)));
+		};
+		// START, then END, one after another (the plot is the target at each place: nothing over it takes the press).
+		drag(0.2, 0.4);
+		CHECK(value(fs::Param::SampleStart) == doctest::Approx(0.4).epsilon(0.01));
+		drag(0.8, 0.6);
+		CHECK(value(fs::Param::SampleEnd) == doctest::Approx(0.6).epsilon(0.01));
+		// THE LOOP'S HANDLES are shares of Start .. End: at fraction f the share is (f - Start) / (End - Start).
+		const double s = value(fs::Param::SampleStart), e = value(fs::Param::SampleEnd);
+		const double ls = value(fs::Param::SampleLoopStart), le = value(fs::Param::SampleLoopEnd);
+		drag(s + ls * (e - s), s + 0.4 * (e - s));
+		CHECK(value(fs::Param::SampleLoopStart) == doctest::Approx(0.4).epsilon(0.02));
+		drag(s + le * (e - s), s + 0.9 * (e - s));
+		CHECK(value(fs::Param::SampleLoopEnd) == doctest::Approx(0.9).epsilon(0.02));
+		// NEITHER CROSSES THE OTHER: End taken across Start stops a minimum span past it, and Start across End a span short of it; each can be taken back afterwards.
+		drag(e, 0.05);
+		CHECK(value(fs::Param::SampleEnd) == doctest::Approx(value(fs::Param::SampleStart) + feathers::ui::SampleStrip::kMinSpan).epsilon(1e-6));
+		const double e2 = value(fs::Param::SampleEnd);
+		drag(e2, 0.7);
+		CHECK(value(fs::Param::SampleEnd) == doctest::Approx(0.7).epsilon(0.01)); // not stuck
+		drag(value(fs::Param::SampleStart), 0.95);
+		CHECK(value(fs::Param::SampleStart) == doctest::Approx(value(fs::Param::SampleEnd) - feathers::ui::SampleStrip::kMinSpan).epsilon(1e-6));
+		home->addChild(card);
+	}
+}
+
 TEST_CASE("fm card: Loop is an index (0 Off, 1 Forward, 2 Ping-pong): the strip shows the loop's markers for 1 and 2 and not for 0, and is told at each change") {
 	SamplePictureRig r;
 	const std::string a = SamplePictureRig::fileIn("fm_redraw_loop", "loop.wav", 3.0);
@@ -4277,6 +4350,8 @@ TEST_CASE("fm card: captures of a Sample oscillator's card: open with a file in 
 	                      Shot { "fm_sample_rack_raw", true, 1, false, true, 2 }, Shot { "fm_sample_rack_fixed", true, 1, false, true, 1 }, Shot { "fm_sample_rack_keyed_stack4", true, 1, false, true, 0, 4 }, Shot { "fm_sample_rack_handles_at_edges", true, 0, false, true, 0, 1, 0.0, 1.0 } }) {
 		visage::ApplicationEditor editor;
 		const float w = 320.0f, h = 640.0f;
+		const float scale = std::getenv("CAP_SCALE") != nullptr ? static_cast<float>(std::atof(std::getenv("CAP_SCALE"))) : 1.0f;
+		editor.setDpiScale(scale);
 		editor.setBounds(0.0f, 0.0f, w, h);
 		editor.setWindowless(static_cast<int>(w), static_cast<int>(h));
 		if (!visage::Renderer::instance().supported()) {

@@ -25,6 +25,7 @@
 #include "fx/featherverb/featherverb.h"
 #include "fx/featherverb/featherverb_core.h"
 #include "device/format_value.h"
+#include "platform_pin.h"
 
 #include <algorithm>
 #include <chrono>
@@ -4611,11 +4612,11 @@ TEST_CASE("Featherverb publishes its wet's picture, and a click at the current s
 	CHECK(closed[3].level < 0.25f * open[3].level);
 }
 
-#if defined(__linux__) && defined(__x86_64__)
+#if FEATHERS_PINNED_PLATFORM
 constexpr uint64_t kDefaultRenderHash = 5182905286681133464ull;
 #endif
 
-#if defined(__linux__) && defined(__x86_64__)
+#if FEATHERS_PINNED_PLATFORM
 // THE DEFAULT SOUND, pinned to the bit: the hash of the device's output at its defaults, per convolution mode, as it was
 // before HP Wet, Sub Thru and Dub. The value cases above say what those do; this says that off, they do nothing.
 TEST_CASE("Featherverb's default sound is bit-identical to the pinned render, in the reverb and every convolution mode") {

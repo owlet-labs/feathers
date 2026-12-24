@@ -52,7 +52,7 @@ class SwitchChip;
 //   - SPACE (Size, Room, Predelay, Matrix, Character) and TONE (Decay, Damping);                     //
 //   - the CONVOLUTION strip, always there: mode, impulse browser, Lite, the impulse (`IrView`), and  //
 //     Blend, Predelay, Feedback, Stretch;                                                            //
-//   - the master strip (HP Wet, Sub Thru, Width, Mix), Oversample, Dub and Input beside it.          //
+//   - the master strip (HP Wet, Sub Thru, Width, Balance, Dub, Mix), Oversample and Input beside it.             //
 // The cells are `GenericExpanded`'s own, seated here (`drawnBySubclass` names them all), so binding,  //
 // modulation and printing are the grid's. Stretch and Lite are not parameters (they rebuild the IR). //
 //--------------------------------------------------------------------------------------------------//

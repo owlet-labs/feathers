@@ -23,6 +23,7 @@ param FVERB featherverb_input_gain unit=decibel min=-24 max=24 stepped=0
 param FVERB featherverb_hp_wet unit=log_hertz min=4.321928094887362 max=12.965784284662087 stepped=0
 param FVERB featherverb_sub_thru unit=choice choice=Off|On
 param FVERB featherverb_dub unit=choice choice=Off|On
+param FVERB featherverb_balance unit=log_seconds min=-2 max=3.584962500721156 stepped=0
 retired FVERB featherverb_owl_comp 2026-09-25 Owl's compressor is always on; the audition switch is gone
 retired FVERB featherverb_hpf 2026-10-10 LB: a 0..1 knob on the firmware's coefficient; now featherverb_hpf_hz, log2(Hz) over 20 Hz..20 kHz
 retired FVERB featherverb_lpf 2026-10-10 LB: a 0..1 knob on the firmware's coefficient; now featherverb_lpf_hz, log2(Hz) over 20 Hz..20 kHz

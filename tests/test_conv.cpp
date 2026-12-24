@@ -1571,8 +1571,11 @@ TEST_CASE("the browser lists a folder's IRs in the order a file browser does, an
 namespace {
 
 /// A device in Exciter at Blend `b`, Mix 1, on the generated room, over `x` (L = R = x) in 256-frame blocks.
-std::vector<float> renderExciter(float b, int mode, const std::vector<float>& x) {
+std::vector<float> renderExciter(float b, int mode, const std::vector<float>& x, bool balanced = true) {
 	fv::Settings s;
+	if (!balanced) {
+		s.balance = static_cast<float>(fv::kBalanceOffLog2);
+	}
 	s.mix = 1.0f;
 	s.convMode = mode;
 	s.convBlend = b;
@@ -1622,9 +1625,10 @@ TEST_CASE("Exciter's Blend weighs the two excitations exactly: Blend 0.5 is half
 	for (float& v : x) {
 		v *= 0.25f; // well under the ceiling
 	}
-	const std::vector<float> y0 = renderExciter(0.0f, fv::kConvExciter, x);
-	const std::vector<float> y1 = renderExciter(1.0f, fv::kConvExciter, x);
-	const std::vector<float> yh = renderExciter(0.5f, fv::kConvExciter, x);
+	// BALANCE OFF: its gains follow what the reverb puts out, so two excitations do not add exactly through it.
+	const std::vector<float> y0 = renderExciter(0.0f, fv::kConvExciter, x, false);
+	const std::vector<float> y1 = renderExciter(1.0f, fv::kConvExciter, x, false);
+	const std::vector<float> yh = renderExciter(0.5f, fv::kConvExciter, x, false);
 	double worst = 0.0;
 	double peak = 0.0;
 	for (size_t i = 0; i < x.size(); ++i) {

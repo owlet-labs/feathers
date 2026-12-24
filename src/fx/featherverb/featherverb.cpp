@@ -108,6 +108,7 @@ Row rowOf(const State& state) {
 	set(Param::HpWet, s.hpWet);
 	set(Param::SubThru, s.subThru ? 1.0f : 0.0f);
 	set(Param::Dub, s.dub ? 1.0f : 0.0f);
+	set(Param::Balance, s.balance);
 	return row;
 }
 
@@ -144,6 +145,7 @@ State stateOf(const Row& row, size_t fieldsPresent) {
 	s.hpWet = read(Param::HpWet);
 	s.subThru = read(Param::SubThru) >= 0.5f;
 	s.dub = read(Param::Dub) >= 0.5f;
+	s.balance = read(Param::Balance);
 	return out;
 }
 
@@ -207,6 +209,7 @@ void Featherverb::prepare(double sampleRate) {
 	limiterGr_.prepare(sampleRate_);
 	aurora_.prepare(sampleRate_);
 	cloud_.prepare(sampleRate_);
+	centre_.prepare(sampleRate_);
 	mixCoeff_ = static_cast<float>(1.0 - std::exp(-1.0 / (kMixSmoothingSeconds * sampleRate_)));
 	convCoeff_ = static_cast<float>(1.0 - std::exp(-1.0 / (kConvGainSeconds * sampleRate_)));
 	// THE CONVOLUTION, sized for the longest IR a file may bring, and its IR made at this rate: the file's,
@@ -277,6 +280,7 @@ void Featherverb::reset() noexcept {
 	// HP WET AND THE PICTURE, holding no past.
 	hp_.reset();
 	cloud_.reset();
+	centre_.reset();
 }
 
 void Featherverb::publish() noexcept {
@@ -713,6 +717,7 @@ void Featherverb::processStereo(float* left, float* right, int frames) noexcept 
 			limiterGr_.push(0.0f);
 		}
 		cloud_.reset();
+		centre_.reset(); // off holds no lean: on again starts from the middle
 		publish();
 		return;
 	}
@@ -755,6 +760,10 @@ void Featherverb::processStereo(float* left, float* right, int frames) noexcept 
 		cloud_.reset();
 	}
 	analysing_ = analysing;
+	// BALANCE, latched for the call. Not on the mono road, which keeps only the left channel.
+	centre_.set(left != right && target_.balance > static_cast<float>(kBalanceOffLog2) + 1.0e-6f
+	                ? std::exp2(static_cast<double>(std::min(target_.balance, static_cast<float>(kBalanceMaxLog2))))
+	                : 0.0);
 	const bool dub = target_.dub;
 	float sendGain[kChunk]; // Dub's share of what goes in: Mix, gliding; 1 without Dub
 	float inGain[kChunk];
@@ -945,6 +954,7 @@ void Featherverb::processStereo(float* left, float* right, int frames) noexcept 
 				ap.hpfHz = std::exp2(target_.hpfLog2Hz);
 				ap.lpfHz = std::exp2(target_.lpfLog2Hz);
 				ap.predelay = target_.predelay;
+				ap.wander = target_.character;
 				ap.character = characterBankOf(target_.character);
 				aurora_.set(ap);
 				aurora_.run(in, outL, outR, static_cast<size_t>(n), convDead_ ? nullptr : inj);
@@ -1111,6 +1121,9 @@ void Featherverb::processStereo(float* left, float* right, int frames) noexcept 
 			killConv();
 		}
 		}
+		// THE CENTRE: what the reverb leans is paid back, on its own output only. The convolution is never touched, so an
+		// impulse is heard as recorded.
+		centre_.process(revL, revR, n);
 		for (int k = 0; k < n; ++k) {
 			wetL[k] = revGain[k] * revL[k] + convHeard[k] * convL[k];
 			wetR[k] = revGain[k] * revR[k] + convHeard[k] * convR[k];

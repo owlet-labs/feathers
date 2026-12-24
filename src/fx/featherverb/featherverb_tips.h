@@ -27,7 +27,7 @@ namespace feathers::fx::featherverb {
 /// (a click, automation, a preset, undo) shows the right text. `nullptr` keeps the declared text.
 ///
 /// Each sentence is read from the engine: Character's four groups from `Core::refreshCharacter` and Aurora's
-/// `Aurora::set` (the shift's swing and rate, the diffusion and damping offsets); Predelay's Owl clause from the
+/// `Aurora::set` (the shift's wander and pull, the diffusion and damping offsets); Predelay's Owl clause from the
 /// servo's attack; Matrix's Aurora rate from the Size text; Conv Blend's three gates from `convBlend`.
 inline const char* tipFor(Param p, int sizeMode, int convMode) {
 	switch (p) {
@@ -45,8 +45,8 @@ inline const char* tipFor(Param p, int sizeMode, int convMode) {
 			return "In Sky and Vast, where the tail builds and how it moves. It keeps turning, and the mark beside it "
 			       "shows which lap";
 		case 6: // Aurora
-			return "In Aurora, how far its shift swings and how fast it wobbles, with a little more diffusion and damping. "
-			       "It keeps turning, and the mark beside it shows which lap";
+			return "In Aurora, turns its still shift into one that wanders up and down about zero, and sets how quickly it is "
+			       "pulled back, with a little more diffusion and damping. It keeps turning, and the mark beside it shows which lap";
 		case kOwlMenu:
 			return "In Owl, how far and how fast the tail blooms. It keeps turning, and the mark beside it shows which lap";
 		default:
@@ -57,7 +57,7 @@ inline const char* tipFor(Param p, int sizeMode, int convMode) {
 		           ? "Up to 50 ms before the reverb starts. In Owl it also sets how fast the tail swells"
 		           : "Up to 50 ms before the reverb starts";
 	case Param::Matrix:
-		return sizeMode == kAuroraMenu ? "In Aurora, how fast the tail climbs as it rings" : nullptr;
+		return sizeMode == kAuroraMenu ? "In Aurora, how fast the tail climbs at Character 0; above it, how far the shift wanders either way" : nullptr;
 	case Param::ConvBlend:
 		switch (convMode) {
 		case kConvParallel:

@@ -63,6 +63,7 @@
 #include "plugin/ui/fm_source_card.h"
 #include "plugin/ui/eq_expanded.h"
 #include "fx/featherverb/featherverb_types.h"
+#include "plugin/ui/featherverb_expanded.h"
 #include "fx/resonate/resonate_types.h"
 #include "plugin/ui/menu_anchor.h"
 #include "plugin/ui/settings_screen.h"

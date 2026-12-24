@@ -62,7 +62,7 @@ struct OpsFmSource : wavetable::UserHolder {
 	bool gateHeld = false;
 	/// THE SERIAL OF THE SAMPLE THE VOICE WAS LAST HANDED (alone, outside an FM lane).
 	uint64_t adoptedSerial = 0;
-	/// TOLD BY `setVoice`: a voice instance of the slot (a lane runs one per note). It holds no sample of its own: it reads its bus instance's (`pullHandBlocks`), as the Sampler's voices do.
+	/// PULLED FROM A BUS INSTANCE (`pullHandBlocks`): a voice instance of the slot (a lane runs one per note). It holds no sample of its own: it reads its bus instance's, as the Sampler's voices do.
 	bool isVoice = false;
 	/// A VOICE'S SAMPLE: the bus instance's running one, taken at the block's start (`pullHandBlocks`). LIFETIME: owned by the bus instance's holder, which parks a replaced sample for the message
 	/// thread to free (`service`); a voice reads it only inside a block, after the pull of that block, and is pulled again before it renders again.
@@ -352,15 +352,12 @@ const device::AudioOps kAudioOps {
     .pullHandBlocks =
         [](void* storage, const void* source) {
 	        OpsFmSource& ops = asOps(storage);
-	        if (ops.isVoice && source != storage) {
+	        if (source != storage) {
+		        ops.isVoice = true; // PULLED FROM A BUS INSTANCE: a lane's voice (`setVoice` alone says nothing: a bench instance is told its voice and has no bus instance to read)
 		        ops.borrowed = asOps(source).sample.slot.running();
 	        }
         },
-    .setVoice =
-        [](void* storage, size_t voice) {
-	        asOps(storage).voiceSlot = voice;
-	        asOps(storage).isVoice = true;
-        },
+    .setVoice = [](void* storage, size_t voice) { asOps(storage).voiceSlot = voice; },
     // THE BUS INSTANCE, WHILE ITS VOICES RUN: the one place a new sample is adopted, before any voice reads it this block.
     .beginSharedBlock =
         [](void* storage, const float*, size_t, int) {

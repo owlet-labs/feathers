@@ -13212,13 +13212,18 @@ TEST_CASE("an Oscillator of kind Sample, One-shot, in the Synth's lane sounds it
 		// attack and the release (the voice's 2 ms edges, under one 64-sample chunk): the fan ramps its weights linearly across the chunk where the voice gain ramps per sample, so a block holding
 		// an edge may differ by at most the edge's chunk, 64 of 256 samples of the 0.25 file = 0.0625.
 		CHECK(onsets[0] == onsets[1]);
+		double steadyWorst = 0.0, edgeWorst = 0.0;
 		for (size_t b = 0; b < runs[0].size() / kSamplerBlock; ++b) {
 			CAPTURE(b);
 			const int bi = static_cast<int>(b);
 			const double a = blockMean(runs[0], bi, bi + 1);
 			const double c = blockMean(runs[1], bi, bi + 1);
-			CHECK(std::fabs(a - c) < (bi >= 6 && bi < 26 ? 1e-4 : 0.0625));
+			const bool steady = bi >= 6 && bi < 26;
+			(steady ? steadyWorst : edgeWorst) = std::max(steady ? steadyWorst : edgeWorst, std::fabs(a - c));
+			CHECK(std::fabs(a - c) < (steady ? 1e-4 : 0.0625));
 		}
+		MESSAGE("mode " << mode << ": Sampler level " << level << " onset " << referenceOnset << "; Oscillator alone " << means[0] << " onset " << onsets[0] << ", behind the utility " << means[1]
+		        << " onset " << onsets[1] << "; worst steady block difference " << steadyWorst << " (bound 1e-4), worst edge block " << edgeWorst << " (bound 0.0625)");
 		CHECK(means[1] == doctest::Approx(means[0]).epsilon(0.001));
 	}
 }
@@ -13247,6 +13252,7 @@ TEST_CASE("an Oscillator of kind Sample in the Synth's lane keeps sounding throu
 		const double swapped = blockMean(run, 24, 38);
 		const double cleared = blockMean(run, 46, 56);
 		REQUIRE(before > 0.1);
+		MESSAGE("bus " << bus << ": before " << before << ", swapped " << swapped << " (ratio " << swapped / before << ", bound 2 +- 25%), cleared " << cleared << " (bound " << 0.02 * before << ")");
 		CHECK(swapped == doctest::Approx(2.0 * before).epsilon(0.25)); // the new file's 0.5 over the old one's 0.25
 		CHECK(std::fabs(cleared) < 0.02 * before);
 	}

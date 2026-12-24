@@ -324,6 +324,14 @@ int DrumDsp::soundingForTest() const noexcept {
 	return n;
 }
 
+int DrumDsp::releasedForTest() const noexcept {
+	int n = 0;
+	for (const Slot& s : slots_) {
+		n += (s.used && !s.fading && s.released) ? 1 : 0;
+	}
+	return n;
+}
+
 int DrumDsp::fadingForTest() const noexcept {
 	int n = 0;
 	for (const Slot& s : slots_) {
@@ -516,8 +524,15 @@ void DrumDsp::handle(const device::NoteEvent& e, int pos, int /*base*/) {
 	}
 	case device::NoteEvent::Kind::Off: endKey(e); break;
 	case device::NoteEvent::Kind::Choke:
+		// A CHOKE NAMES A NOTE, as every lane device's does (-1 is a wildcard on either side): the old note's choke reaches the lane AFTER the note that re-struck
+		// its key, and must never take that new hit.
+		if (e.fromSteal) {
+			// THE SYNTH'S OWN STEAL is the old note's KEY ENDING for a drum, not a cut: a One-shot rings out and a Gate drum goes to its Release (`endKey`). Only a host's choke fades.
+			endKey(e);
+			break;
+		}
 		for (Slot& s : slots_) {
-			if (s.used && (e.key < 0 || s.key == e.key)) {
+			if (s.used && (e.key < 0 || s.key == e.key) && (e.noteId < 0 || s.noteId < 0 || s.noteId == e.noteId)) {
 				fade(s);
 			}
 		}

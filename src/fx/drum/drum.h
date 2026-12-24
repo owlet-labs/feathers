@@ -96,6 +96,8 @@ public:
 	// ---- test seams ----
 	[[nodiscard]] int soundingForTest() const noexcept;
 	[[nodiscard]] int fadingForTest() const noexcept;
+	/// HITS THAT ARE NOT FADING AND WHOSE KEY WAS LET GO (a Gate drum's go to their Release; a One-shot's ring on).
+	[[nodiscard]] int releasedForTest() const noexcept;
 	[[nodiscard]] uint32_t strikesForTest() const noexcept { return strikes_; }
 	[[nodiscard]] uint32_t staleDroppedForTest() const noexcept { return staleDropped_; }
 	[[nodiscard]] uint32_t keyStrikesForTest(int key) const noexcept { return key >= 0 && key < 128 ? keyStrikes_[static_cast<size_t>(key)] : 0u; }

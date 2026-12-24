@@ -13359,7 +13359,6 @@ TEST_CASE("an Oscillator of kind Sample, One-shot, with Poly off in the Synth's 
 
 // **A KEY STRUCK AS ANOTHER'S VOICE ENDS**: the first note's One-shot (a 4800-frame file, 18.75 blocks) runs off about block 19 and its voice ends; a second key is struck at each of the blocks around that. The fan's rest
 // instance, fading in as the voice ends, must start nothing at that rise, and the voice behind the utility must sound as the voice alone does: the second note's block, loudest sample behind no more than 0.05 over alone.
-// FINDING, NOT FIXED HERE: in Legato a key struck after the first voice's One-shot has run off (block 19 on) plays NOTHING in the lane, alone or behind the utility (Mono plays it): the voice instance's `setNoteContext` has no restart on a gate rise, as the Sampler's has.
 TEST_CASE("an Oscillator of kind Sample, One-shot, in the Synth's lane: a key struck as the previous voice ends sounds as alone behind a Bus Utility, in Mono and Legato") {
 	const SamplerFolder folder;
 	const std::string shortFile = folder.write("lane-strike-short.wav", std::vector<float>(4800, 0.25f));
@@ -13386,11 +13385,44 @@ TEST_CASE("an Oscillator of kind Sample, One-shot, in the Synth's lane: a key st
 				peak[bus ? 1 : 0] = worst;
 			}
 			MESSAGE("mode " << mode << " second key at block " << second << ": loudest sample in its block alone " << peak[0] << ", behind the utility " << peak[1] << " (bound: +0.05)");
-			// THE SECOND NOTE SOUNDS, except in Legato once the first voice has ended (block 19 on): there it sounds in NEITHER road, alone or behind the utility (a finding, below), so it is not asserted.
-			if (mode == 1 || second <= 18) {
-				CHECK(peak[0] > 0.01);
-			}
+			CHECK(peak[0] > 0.01); // the second note sounds
 			CHECK(peak[1] <= peak[0] + 0.05);
+		}
+	}
+}
+
+// **LEGATO: A KEY STRUCK AFTER THE LAST ONE LET GO IS A NEW NOTE, A KEY STRUCK OVER A HELD ONE IS NOT.** The lane's voice instance has the host's voice (Legato reuses it, a One-shot holds it), so the read must begin again on
+// the gate's rise after its fall (the Sampler's and the FM Rack's rule), and go on across an overlap, where the gate never falls. A RISING RAMP file tells them apart by value: the read's position is its level.
+TEST_CASE("an Oscillator of kind Sample, One-shot, in the Synth's lane in Legato: a key struck after the last let go restarts the read, one struck over a held key does not, alone and behind a Bus Utility") {
+	const SamplerFolder folder;
+	std::vector<float> ramp(24000);
+	for (size_t i = 0; i < ramp.size(); ++i) {
+		ramp[i] = 0.05f + 0.45f * static_cast<float>(i) / static_cast<float>(ramp.size()); // 0.05 .. 0.5 over 94 blocks: 0.0048 a block
+	}
+	const std::string file = folder.write("lane-legato-ramp.wav", ramp);
+	for (const bool bus : { false, true }) {
+		for (const bool overlap : { false, true }) {
+			CAPTURE(bus);
+			CAPTURE(overlap);
+			LaneSampleScript none;
+			none.mode = 2; // Legato
+			none.busUtility = bus;
+			none.device = false;
+			none.blocks = 40;
+			none.offBlock = overlap ? 60 : 6; // the first key let go at block 6, or held throughout
+			none.secondOn = 12;
+			LaneSampleScript osc = none;
+			osc.device = true;
+			const std::vector<float> run = minus(laneSampleRun(folder, file, osc), laneSampleRun(folder, file, none));
+			const double before = blockMean(run, 9, 11);
+			const double after = blockMean(run, 14, 16);
+			MESSAGE("bus " << bus << " overlap " << overlap << ": mean before the second key " << before << ", after " << after << (overlap ? " (no restart: after > before + 0.01)" : " (restart: after < before - 0.02)"));
+			if (overlap) {
+				CHECK(after > before + 0.01); // the read goes on up the ramp: 0.0048 a block, five blocks apart
+			}
+			else {
+				CHECK(after < before - 0.02); // back at the ramp's start: the read began again
+			}
 		}
 	}
 }

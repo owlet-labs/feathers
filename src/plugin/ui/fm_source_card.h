@@ -83,12 +83,16 @@ public:
 	const char* tooltipAt(visage::Point) const override;
 	void offeredControls(std::vector<Offered>&) const override {}
 	void draw(visage::Canvas& canvas) override;
+	/// PAINT AT (x, y) in `canvas`'s own coordinates, as the plot does under the markers; the frame then paints nothing itself.
+	void paintAt(visage::Canvas& canvas, float x, float y) const;
+	void setPaintedByPlot(bool on) noexcept { paintedByPlot_ = on; }
 	static constexpr float kWidth = 36.0f;
 	static constexpr float kHeight = 13.0f;
 
 private:
 	std::function<void()> press_;
 	bool available_ = true;
+	bool paintedByPlot_ = false;
 	std::string says_;
 	mutable std::string tip_;
 };
@@ -130,12 +134,16 @@ public:
 	[[nodiscard]] float wantedWidth() const;
 	static constexpr float kHeight = 13.0f;
 	void draw(visage::Canvas& canvas) override;
+	/// PAINT AT (x, y) in `canvas`'s own coordinates, as the plot does under the markers; the frame then paints nothing itself.
+	void paintAt(visage::Canvas& canvas, float x, float y) const;
+	void setPaintedByPlot(bool on) noexcept { paintedByPlot_ = on; }
 	const char* tooltipAt(visage::Point) const override { return line_.c_str(); }
 	void offeredControls(std::vector<Offered>&) const override {}
 
 private:
 	std::string line_;
 	bool plays_ = false;
+	bool paintedByPlot_ = false;
 };
 
 /// **THE SAMPLE KIND'S PICTURE**, read-only: the file's peaks (the Sampler's picture), the part Start and End play brighter, their two markers,

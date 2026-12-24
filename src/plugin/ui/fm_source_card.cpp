@@ -178,6 +178,14 @@ FmSourceCard::FmSourceCard(backplane::DeviceHost& host, WidgetRegistry& registry
 		};
 		roads.label = [] { return std::string(); }; // the file's name is a frame of the card's, drawn over the wave
 		roads.labelOverWave = true;
+		roads.endAfterStart = true;
+		roads.paintOverlay = [this](visage::Canvas& canvas) {
+			if (sampleLineFrame_ == nullptr || load_ == nullptr || sampleStrip_ == nullptr || !sampleLineFrame_->isVisible()) {
+				return;
+			}
+			sampleLineFrame_->paintAt(canvas, sampleLineFrame_->x() - sampleStrip_->x(), sampleLineFrame_->y() - sampleStrip_->y());
+			load_->paintAt(canvas, load_->x() - sampleStrip_->x(), load_->y() - sampleStrip_->y());
+		};
 		roads.hint = [this] { return load_ != nullptr ? std::string(load_->tooltipAt(visage::Point {})) : std::string(); };
 		roads.load = [this](const std::string& path) { loadDroppedSample(path); };
 		roads.open = [this] { chooseSample(); };
@@ -194,9 +202,11 @@ FmSourceCard::FmSourceCard(backplane::DeviceHost& host, WidgetRegistry& registry
 		// (`SampleStrip::markerAt` goes by x alone) and a click that catches no marker opens the file dialog, which is what Load does.
 		load_ = std::make_unique<FmSampleChip>([this] { chooseSample(); });
 		load_->setIgnoresMouseEvents(true, false);
+		load_->setPaintedByPlot(true);
 		addChild(load_.get());
 		sampleLineFrame_ = std::make_unique<FmSampleLine>([this](const std::string& path) { loadDroppedSample(path); }); // the picker's own road
 		sampleLineFrame_->setIgnoresMouseEvents(true, false);
+		sampleLineFrame_->setPaintedByPlot(true);
 		addChild(sampleLineFrame_.get());
 		const auto box = [this](fsrc::Param p, const char* label) {
 			auto b = std::make_unique<ValueBox>(control(p), label);
@@ -956,12 +966,17 @@ std::string FmSampleLine::shownForTest() const {
 }
 
 void FmSampleLine::draw(visage::Canvas& canvas) {
-	// THE SAMPLE'S LINE: the file's name in ink; a failure, or why there is no sound, muted.
-	// ON A BACKING OF ITS OWN, so it reads over the wave under it.
+	if (!paintedByPlot_) {
+		paintAt(canvas, 0.0f, 0.0f);
+	}
+}
+
+void FmSampleLine::paintAt(visage::Canvas& canvas, float x, float y) const {
+	// THE SAMPLE'S LINE: the file's name in ink; a failure, or why there is no sound, muted. ON A BACKING OF ITS OWN, so it reads over the wave under it.
 	canvas.setColor(withAlpha(kVoid, 0.8f));
-	canvas.roundedRectangle(0.0f, 0.0f, width(), height(), 3.0f);
+	canvas.roundedRectangle(x, y, width(), height(), 3.0f);
 	canvas.setColor(plays_ ? kInk : kMuted);
-	canvas.text(shownForTest(), font(kKnobReadoutSize), visage::Font::kLeft, 4.0f, 0.0f, std::max(0.0f, width() - 8.0f), height());
+	canvas.text(shownForTest(), font(kKnobReadoutSize), visage::Font::kLeft, x + 4.0f, y, std::max(0.0f, width() - 8.0f), height());
 }
 
 
@@ -986,10 +1001,16 @@ const char* FmSampleChip::tooltipAt(visage::Point) const {
 }
 
 void FmSampleChip::draw(visage::Canvas& canvas) {
+	if (!paintedByPlot_) {
+		paintAt(canvas, 0.0f, 0.0f);
+	}
+}
+
+void FmSampleChip::paintAt(visage::Canvas& canvas, float x, float y) const {
 	canvas.setColor(kSurface);
-	canvas.roundedRectangle(0.0f, 0.0f, width(), height(), 3.0f);
+	canvas.roundedRectangle(x, y, width(), height(), 3.0f);
 	canvas.setColor(available_ ? kInk : withAlpha(kMuted, 0.5f));
-	canvas.text("Load", font(kKnobReadoutSize), visage::Font::kCenter, 0.0f, 0.0f, width(), height());
+	canvas.text("Load", font(kKnobReadoutSize), visage::Font::kCenter, x, y, width(), height());
 }
 
 void FmSourceCard::placeSampleOverlay() {
@@ -1006,6 +1027,7 @@ void FmSourceCard::placeSampleOverlay() {
 	const float room = std::max(0.0f, w - FmSampleChip::kWidth - 8.0f);
 	sampleLineFrame_->setBounds(x + 2.0f, y, std::min(sampleLineFrame_->wantedWidth(), room), FmSampleLine::kHeight);
 	sampleLineFrame_->setVisible(show);
+	sampleStrip_->redraw(); // the plot paints them
 }
 
 void FmSourceCard::tellSample() {
@@ -1031,6 +1053,9 @@ void FmSourceCard::tellSample() {
 	if (sampleLineFrame_ != nullptr) {
 		sampleLineFrame_->setLine(line, plays);
 		placeSampleOverlay();
+	}
+	if (sampleStrip_ != nullptr) {
+		sampleStrip_->redraw(); // the plot paints the name and Load (their availability too)
 	}
 	load_->setSays(line);
 	load_->setAvailable(storage != nullptr && FileDialog::available()); // live wherever a file dialog can be opened, with a file or without; elsewhere a drop on the plot loads

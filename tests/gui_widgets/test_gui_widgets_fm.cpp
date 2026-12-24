@@ -3833,6 +3833,76 @@ TEST_CASE("fm card: the file's name and Load are drawn over the plot in the rack
 	home->addChild(card);
 }
 
+TEST_CASE("fm card: a Start handle at the plot's left edge and an End handle at its right edge are drawn OVER the file's name and Load (a handle's line is the accent colour through them), and End cannot be dragged before Start nor Start past End") {
+	visage::ApplicationEditor editor;
+	const float w = 320.0f, h = 400.0f;
+	editor.setBounds(0.0f, 0.0f, w, h);
+	editor.setWindowless(static_cast<int>(w), static_cast<int>(h));
+	if (!visage::Renderer::instance().supported()) {
+		MESSAGE("SKIP no renderer");
+		return;
+	}
+	editor.onDraw() = [&editor](visage::Canvas& canvas) {
+		canvas.setColor(ui::kVoid);
+		canvas.fill(0.0f, 0.0f, editor.width(), editor.height());
+	};
+	SamplePictureRig r;
+	REQUIRE(r.load(SamplePictureRig::fileIn("fm_handles", "handles-under-name.wav", 3.0)));
+	feathers::ui::FmSourceCard* card = r.card;
+	visage::Frame* home = card->parent();
+	editor.addChild(card);
+	card->setPlace(-1, feathers::ui::FmLaneSends {});
+	card->setLaneAxis(feathers::ui::FxCard::LaneAxis::Horizontal);
+	card->setBounds(10.0f, 10.0f, card->laneExtent(feathers::ui::kCardUnitHeight), feathers::ui::kCardUnitHeight);
+	card->resized();
+	r.f.head.setSource(0, fs::Param::SampleStart, 0.0);
+	r.f.head.setSource(0, fs::Param::SampleEnd, 1.0);
+	(void)card->updateContent();
+	feathers::ui::SampleStrip* strip = card->sampleStripForTest();
+	feathers::ui::FmSampleLine* line = card->sampleLineFrameForTest();
+	feathers::ui::FmSampleChip* chip = card->loadChipForTest();
+	REQUIRE((strip != nullptr && line != nullptr && chip != nullptr));
+	for (int i = 0; i < 6; ++i) {
+		editor.redrawAll();
+		editor.drawWindow();
+	}
+	// BY ORDER: the plot paints the wave, then the name and Load, then the markers; the two frames paint nothing of their own.
+	CHECK(strip->paintOrderForTest() == "wom");
+	// BY VALUE: the pixel on each handle's line, inside the name's and Load's backing, is the accent colour.
+	const visage::Screenshot& shot = editor.takeScreenshot();
+	const auto accentOnLine = [&](float x, const visage::Frame& under) {
+		// the card's frame is at (10, 10) in the editor, the plot inside it. THE LINE IS ABOUT A PIXEL WIDE, so it lands on two pixels at part strength: a marker pixel is one that is bright and pinker than grey
+		// (the accent's red and blue stand above its green), which neither the dark backing nor the name's grey text is.
+		const float px = card->x() + strip->x() + x;
+		const float py = card->y() + under.y() + 0.5f * under.height();
+		for (int dx = -1; dx <= 1; ++dx) {
+			const visage::Color c = shot.sample(static_cast<int>(px) + dx, static_cast<int>(py));
+			const int r = static_cast<int>(c.hexRed()), g = static_cast<int>(c.hexGreen()), b = static_cast<int>(c.hexBlue());
+			if (std::min(r, b) >= 100 && std::min(r, b) - g >= 25) {
+				return true;
+			}
+		}
+		return false;
+	};
+	CHECK(accentOnLine(strip->xOf(0.0), *line)); // Start, at the left edge, under the name
+	CHECK(accentOnLine(strip->xOf(1.0), *chip)); // End, at the right edge, under Load
+	// END STAYS AFTER START UNDER THE HAND: dragged to the far left it stops a minimum span past Start; Start dragged to the far right stops short of End.
+	r.f.head.setSource(0, fs::Param::SampleStart, 0.3);
+	r.f.head.setSource(0, fs::Param::SampleEnd, 0.8);
+	strip->dragForTest(1, strip->xOf(0.8), strip->xOf(0.0));
+	CHECK(r.f.head.lane(0)->fieldAt(r.f.head.source(0), static_cast<size_t>(fs::Param::SampleEnd)) == doctest::Approx(0.3 + feathers::ui::SampleStrip::kMinSpan).epsilon(1e-6));
+	r.f.head.setSource(0, fs::Param::SampleStart, 0.3);
+	r.f.head.setSource(0, fs::Param::SampleEnd, 0.8);
+	strip->dragForTest(0, strip->xOf(0.3), strip->xOf(1.0));
+	CHECK(r.f.head.lane(0)->fieldAt(r.f.head.source(0), static_cast<size_t>(fs::Param::SampleStart)) == doctest::Approx(0.8 - feathers::ui::SampleStrip::kMinSpan).epsilon(1e-6));
+	// AND A DRAG THAT KEEPS THE ORDER IS UNTOUCHED.
+	r.f.head.setSource(0, fs::Param::SampleStart, 0.3);
+	r.f.head.setSource(0, fs::Param::SampleEnd, 0.8);
+	strip->dragForTest(1, strip->xOf(0.8), strip->xOf(0.6));
+	CHECK(r.f.head.lane(0)->fieldAt(r.f.head.source(0), static_cast<size_t>(fs::Param::SampleEnd)) == doctest::Approx(0.6).epsilon(0.01));
+	home->addChild(card);
+}
+
 TEST_CASE("fm card: Loop is an index (0 Off, 1 Forward, 2 Ping-pong): the strip shows the loop's markers for 1 and 2 and not for 0, and is told at each change") {
 	SamplePictureRig r;
 	const std::string a = SamplePictureRig::fileIn("fm_redraw_loop", "loop.wav", 3.0);
@@ -4199,10 +4269,12 @@ TEST_CASE("fm card: captures of a Sample oscillator's card: open with a file in 
 		bool rack;
 		int style = 0; ///< the Play style: 0 Keyed, 1 Fixed, 2 Raw
 		int stack = 1; ///< the stack's part count
+		double start = 0.1;
+		double end = 0.9;
 	};
 	for (const Shot s : { Shot { "fm_sample_loop_off", true, 0, false, false }, Shot { "fm_sample_loop_forward", true, 1, false, false }, Shot { "fm_sample_loop_pingpong", true, 2, false, false },
 	                      Shot { "fm_sample_folded", true, 1, true, false }, Shot { "fm_sample_rack", true, 1, false, true }, Shot { "fm_sample_nofile", false, 0, false, false },
-	                      Shot { "fm_sample_rack_raw", true, 1, false, true, 2 }, Shot { "fm_sample_rack_fixed", true, 1, false, true, 1 }, Shot { "fm_sample_rack_keyed_stack4", true, 1, false, true, 0, 4 } }) {
+	                      Shot { "fm_sample_rack_raw", true, 1, false, true, 2 }, Shot { "fm_sample_rack_fixed", true, 1, false, true, 1 }, Shot { "fm_sample_rack_keyed_stack4", true, 1, false, true, 0, 4 }, Shot { "fm_sample_rack_handles_at_edges", true, 0, false, true, 0, 1, 0.0, 1.0 } }) {
 		visage::ApplicationEditor editor;
 		const float w = 320.0f, h = 640.0f;
 		editor.setBounds(0.0f, 0.0f, w, h);
@@ -4223,8 +4295,8 @@ TEST_CASE("fm card: captures of a Sample oscillator's card: open with a file in 
 		if (s.file) {
 			REQUIRE(card->loadSampleFile(feathers::test::fixtureSamplePath()));
 		}
-		f.head.setSource(0, fs::Param::SampleStart, 0.1);
-		f.head.setSource(0, fs::Param::SampleEnd, 0.9);
+		f.head.setSource(0, fs::Param::SampleStart, s.start);
+		f.head.setSource(0, fs::Param::SampleEnd, s.end);
 		f.head.setSource(0, fs::Param::SampleLoop, s.loop);
 		f.head.setSource(0, fs::Param::SamplePlayStyle, s.style);
 		f.head.setSource(0, fs::Param::StackCount, s.stack);

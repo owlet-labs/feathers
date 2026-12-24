@@ -38,6 +38,9 @@
 
 #include "device/format_value.h"
 #include "fx/drum/drum.h"
+#include "fx/fmsource/fm_source_types.h"
+#include "rack/rack_bridge.h"
+#include "sampler_fixture.h"
 #include "plugin/ui/expanded_views.h"
 #include "plugin/ui/libra_door.h"
 #include "fx/drum/drum_types.h"
@@ -869,6 +872,45 @@ TEST_CASE("rack plugin: a note's offset and velocity cross the plugin to the cha
 	CHECK(captured.notes[0].key == 67);
 	CHECK(captured.notes[0].note_id == 5);
 	CHECK(captured.notes[0].velocity == 0.375);
+}
+
+// **A HOST WITH NO VOICES: THE BUS INSTANCE IS THE PLAYER.** A chain plugin hands its devices no voices, so a Sample kind Oscillator runs once, on the bus, with the host's own notes. It starts nothing of its own (exact
+// silence before the first key, as in the Synth's lane), and a key begins its read at the key's own sample. (In the Synth's lane the voices play and the bus instance is the rest: a rise there starts nothing.)
+TEST_CASE("rack plugin: a Sample Oscillator in a chain with no voices is silent until a key and then plays the file from the key's sample") {
+	namespace fsrc = feathers::fx::fmsource;
+	constexpr int kAt = 100;
+	Venue v;
+	const uint32_t id = v.test()->add_device(v.plugin, fsrc::kTraits.tag);
+	REQUIRE(id != 0);
+	v.settle();
+	auto* bridge = static_cast<feathers::rack::RackBridge*>(v.test()->bridge(v.plugin));
+	REQUIRE(bridge != nullptr);
+	bridge->setField(id, static_cast<size_t>(fsrc::Param::Kind), static_cast<float>(fsrc::Kind::Sample));
+	v.settle();
+	REQUIRE(fsrc::loadSample(bridge->containerSurfaceOf(id), feathers::test::fixtureSamplePath()).ok);
+	v.settle();
+	std::fill(v.inL.begin(), v.inL.end(), 0.0f);
+	std::fill(v.inR.begin(), v.inR.end(), 0.0f);
+	// NO KEY YET: three blocks of exact silence (a file loaded, the kind chosen and the device on start nothing).
+	for (int b = 0; b < 3; ++b) {
+		v.run();
+		for (size_t i = 0; i < v.l.size(); ++i) {
+			REQUIRE(v.l[i] == 0.0f);
+			REQUIRE(v.r[i] == 0.0f);
+		}
+	}
+	NoteEvent n(CLAP_EVENT_NOTE_ON);
+	n.note.header.time = kAt;
+	n.note.key = 60;
+	REQUIRE(v.run(&n.in) == CLAP_PROCESS_CONTINUE);
+	for (int i = 0; i < kAt; ++i) {
+		REQUIRE(v.l[static_cast<size_t>(i)] == 0.0f);
+	}
+	float peak = 0.0f;
+	for (size_t i = kAt; i < v.l.size(); ++i) {
+		peak = std::max(peak, std::fabs(v.l[i]));
+	}
+	CHECK(peak > 0.05f); // the file sounds from the key
 }
 
 TEST_CASE("rack plugin: a host note into a chain holding a Drum device gives sound from its own sample, and only for its key") {

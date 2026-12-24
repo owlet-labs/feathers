@@ -127,6 +127,7 @@ public:
 		}
 	}
 	[[nodiscard]] const std::string& line() const noexcept { return line_; }
+	[[nodiscard]] bool plays() const noexcept { return plays_; }
 	/// THE LINE AS DRAWN: whole if it fits, else cut from its START with an ellipsis ("...sample-1091581.wav") so the name's end, which carries
 	/// the extension and what tells two numbered files apart, stays readable. The tooltip carries the whole line.
 	[[nodiscard]] std::string shownForTest() const;
@@ -257,6 +258,8 @@ public:
 	/// WHAT THE SAMPLE LINE READS: the file's name, or why there is no sound.
 	[[nodiscard]] const std::string& sampleLineForTest() const noexcept { return sampleLine_; }
 	[[nodiscard]] FmSampleLine* sampleLineFrameForTest() const { return sampleLineFrame_.get(); }
+	/// HOW MANY TIMES THE PLOT WAS REPAINTED FOR ITS NAME AND LOAD (a repaint cannot be seen headlessly: the line that delivers it counts).
+	[[nodiscard]] size_t sampleOverlayToldForTest() const noexcept { return sampleOverlayTold_; }
 	[[nodiscard]] FmSamplePicture* samplePictureForTest() const { return samplePicture_.get(); }
 	/// WHAT THE SAMPLE PICTURES LAST DREW, and how many times the card told each to repaint (the repaint rule: the code that delivers a repaint reports it). The serial is
 	/// the sample in use's (0 with none); the pictures are redrawn when the serial, the line or a control they draw moves.
@@ -341,6 +344,7 @@ private:
 	size_t samplePictureTold_ = 0;
 	size_t sampleStripTold_ = 0;
 	std::unique_ptr<FmSampleLine> sampleLineFrame_;
+	size_t sampleOverlayTold_ = 0;
 	std::unique_ptr<FmSamplePicture> samplePicture_;
 	/// THE OSCILLATOR'S DESCRIPTOR, and where its controls stand in its list.
 	const device::Descriptor* desc_ = nullptr;

@@ -183,8 +183,11 @@ FmSourceCard::FmSourceCard(backplane::DeviceHost& host, WidgetRegistry& registry
 			if (sampleLineFrame_ == nullptr || load_ == nullptr || sampleStrip_ == nullptr || !sampleLineFrame_->isVisible()) {
 				return;
 			}
-			sampleLineFrame_->paintAt(canvas, sampleLineFrame_->x() - sampleStrip_->x(), sampleLineFrame_->y() - sampleStrip_->y());
-			load_->paintAt(canvas, load_->x() - sampleStrip_->x(), load_->y() - sampleStrip_->y());
+			// AT WHOLE NATIVE PIXELS: the offset from the plot's origin is a fraction of a pixel at a scale like 1.75, and text drawn there is soft; the frames each had a pixel-aligned origin of their own.
+			const float scale = std::max(1.0f, static_cast<float>(sampleStrip_->dpiScale()));
+			const auto snap = [scale](float v) { return std::round(v * scale) / scale; };
+			sampleLineFrame_->paintAt(canvas, snap(sampleLineFrame_->x() - sampleStrip_->x()), snap(sampleLineFrame_->y() - sampleStrip_->y()));
+			load_->paintAt(canvas, snap(load_->x() - sampleStrip_->x()), snap(load_->y() - sampleStrip_->y()));
 		};
 		roads.hint = [this] { return load_ != nullptr ? std::string(load_->tooltipAt(visage::Point {})) : std::string(); };
 		roads.load = [this](const std::string& path) { loadDroppedSample(path); };
@@ -1027,7 +1030,6 @@ void FmSourceCard::placeSampleOverlay() {
 	const float room = std::max(0.0f, w - FmSampleChip::kWidth - 8.0f);
 	sampleLineFrame_->setBounds(x + 2.0f, y, std::min(sampleLineFrame_->wantedWidth(), room), FmSampleLine::kHeight);
 	sampleLineFrame_->setVisible(show);
-	sampleStrip_->redraw(); // the plot paints them
 }
 
 void FmSourceCard::tellSample() {
@@ -1050,15 +1052,21 @@ void FmSourceCard::tellSample() {
 	}
 	sampleLine_ = line;
 	const bool plays = storage != nullptr && fsrc::hasSample(storage) && fsrc::sampleUnavailableReason(storage).empty() && fsrc::sampleLoadFailure(storage).empty();
+	const bool available = storage != nullptr && FileDialog::available(); // live wherever a file dialog can be opened, with a file or without; elsewhere a drop on the plot loads
+	// THE PLOT PAINTS THE NAME AND LOAD, so it is told only when one of them changed: this runs every tick, and a plot repainted every tick costs a repaint of the editor under a full-redraw build.
+	bool changed = false;
 	if (sampleLineFrame_ != nullptr) {
+		changed = line != sampleLineFrame_->line() || plays != sampleLineFrame_->plays();
 		sampleLineFrame_->setLine(line, plays);
 		placeSampleOverlay();
 	}
-	if (sampleStrip_ != nullptr) {
-		sampleStrip_->redraw(); // the plot paints the name and Load (their availability too)
-	}
+	changed = changed || available != load_->available();
 	load_->setSays(line);
-	load_->setAvailable(storage != nullptr && FileDialog::available()); // live wherever a file dialog can be opened, with a file or without; elsewhere a drop on the plot loads
+	load_->setAvailable(available);
+	if (changed && sampleStrip_ != nullptr) {
+		sampleStrip_->redraw();
+		++sampleOverlayTold_;
+	}
 }
 
 void FmSourceCard::loadDroppedSample(const std::string& path) {

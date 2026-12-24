@@ -4372,7 +4372,7 @@ TEST_CASE("TV-C: Featherverb's Character, Predelay, Matrix and Conv Blend say wh
 
 	f.deviceHost.setField(placed.device, static_cast<size_t>(fv::Param::SizeMode), 6.0f); // Aurora
 	(void)card->update();
-	CHECK(tip(fv::Param::Matrix) == "In Aurora, how fast the tail climbs as it rings");
+	CHECK(tip(fv::Param::Matrix) == "In Aurora, how fast the tail climbs at Character 0; above it, how far the shift wanders either way");
 	CHECK(tip(fv::Param::Predelay) == "Up to 50 ms before the reverb starts");
 
 	f.deviceHost.setField(placed.device, static_cast<size_t>(fv::Param::SizeMode), 8.0f); // Owl

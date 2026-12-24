@@ -13231,6 +13231,7 @@ TEST_CASE("an Oscillator of kind Sample, One-shot, in the Synth's lane sounds it
 				for (size_t i = 0; i < kSamplerBlock; ++i) {
 					peak = std::max(peak, static_cast<double>(std::fabs(run[i])));
 				}
+				MESSAGE("mode " << mode << " bus " << bus << ": block 0 peak " << peak << " (bound 0.15)");
 				CHECK(peak < 0.15);
 			}
 			// AND FROM THE NOTE'S START: the first sounding block is the Sampler's, give or take one.

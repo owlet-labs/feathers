@@ -1,0 +1,35 @@
+# Schema ledger for candle (backlog JF, split per device by NY.1). Checked by tests/test_state_ledger.cpp, whose banner says what each
+# difference means: a new line is pasted, a harmless change is refreshed (FEATHERS_LEDGER_WRITE=1), a MEANING change is a new key or a schema bump.
+device candle - schema=1
+param candle candle_enabled unit=choice choice=Off|On
+param candle candle_wick unit=choice choice=Freeze|Melt|Stop
+param candle candle_hits unit=choice choice=Off|On
+param candle candle_trig unit=percent min=0 max=1 stepped=0
+param candle candle_catch unit=log_seconds min=-6.643856189774724 max=0 stepped=0
+param candle candle_restart unit=log_seconds min=-5.643856189774724 max=2 stepped=0
+param candle candle_heat unit=percent min=0 max=1 stepped=0
+param candle candle_wax unit=log_seconds min=-3.321928094887362 max=4.906890595608519 stepped=0
+param candle candle_drip unit=percent min=0 max=1 stepped=0
+param candle candle_smear unit=percent min=0 max=1 stepped=0
+param candle candle_blobs unit=percent min=0 max=1 stepped=0
+param candle candle_blob_size unit=percent min=0 max=1 stepped=0
+param candle candle_splat unit=percent min=0 max=1 stepped=0
+param candle candle_pool unit=log_hertz min=4.321928094887362 max=10.965784284662087 stepped=0
+param candle candle_smoke unit=percent min=0 max=1 stepped=0
+param candle candle_halo unit=percent min=0 max=1 stepped=0
+param candle candle_flicker unit=percent min=0 max=1 stepped=0
+param candle candle_noise unit=percent min=0 max=1 stepped=0
+param candle candle_noise_kind unit=choice choice=Crackle|Hiss|Rumble|Sputter|Record
+param candle candle_noise_crackle unit=percent min=0 max=1 stepped=0
+param candle candle_noise_hiss unit=percent min=0 max=1 stepped=0
+param candle candle_noise_rumble unit=percent min=0 max=1 stepped=0
+param candle candle_noise_sputter unit=percent min=0 max=1 stepped=0
+param candle candle_noise_record unit=percent min=0 max=1 stepped=0
+param candle candle_cut unit=percent min=0 max=1 stepped=0
+param candle candle_wear unit=percent min=0 max=1 stepped=0
+param candle candle_wow unit=percent min=0 max=1 stepped=0
+param candle candle_back unit=choice choice=Off|On
+param candle candle_hp_wet unit=log_hertz min=4.321928094887362 max=12.965784284662087 stepped=0
+param candle candle_sub_thru unit=choice choice=Off|On
+param candle candle_mix unit=percent min=0 max=1 stepped=0
+param candle candle_seed unit=number min=0 max=9999 stepped=1

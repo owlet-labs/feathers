@@ -34,6 +34,7 @@
 #include "fx/murmuration/murmuration_types.h"
 #include "fx/pond/pond_types.h"
 #include "fx/marble/marble_types.h"
+#include "fx/candle/candle_types.h"
 #include "fx/pitch/pitch_types.h"
 #include "fx/harm/harm.h"
 #include "fx/harm/harm_types.h"
@@ -461,6 +462,12 @@ int framesFor(const device::Descriptor& desc, int base) {
 /// all**, and 3715 against a 4000 halfway mark is a 7% margin — thin enough that a tone tweak would
 /// turn a working device red. 4500 leaves 21%.
 int silentBlocksFor(const device::Descriptor& desc, int base) {
+	// **A CANDLE's TAIL IS ITS LAST WAX BURNING AWAY**: Melt's slices fading over Wax to the layer floor, -100 dB. MEASURED at
+	// `variedRowFor`'s settings (Wax 13 s, a pool, Noise and the record's run-out after the wax): the last non-zero block
+	// is **545**, and `holdsTail` is false once it has gone. 1500 puts halfway at 750, a 27% margin.
+	if (device::sameTag(desc.traits.tag, fx::candle::kTraits.tag)) {
+		return std::max(base, 1500);
+	}
 	if (device::sameTag(desc.traits.tag, fx::delay::kTraits.tag)) {
 		return std::max(base, 9000);
 	}
@@ -2323,12 +2330,25 @@ DeviceRow honestyBaseFor(const device::Descriptor& desc) {
 		row.field[static_cast<size_t>(fx::marble::Param::Height)] = static_cast<float>(fx::marble::kHeightLog2Min);
 		row.field[static_cast<size_t>(fx::marble::Param::Slope)] = 1.0f;
 	}
+	// **CANDLE** heard whole in a second, from the hit the probe starts with: Heat at its top, so the wax reaches a pool
+	// and a blob its landing within it; a quarter-second Wax, so a Stop's hit releases the tape in time for Restart and
+	// Back to be heard; blobs at their most often, so Blob Size and Splat have blobs to act on; the record's noise up, so
+	// every kind's value has a noise to shape.
+	if (device::sameTag(desc.traits.tag, fx::candle::kTraits.tag)) {
+		row.field[static_cast<size_t>(fx::candle::Param::Heat)] = 1.0f;
+		row.field[static_cast<size_t>(fx::candle::Param::Wax)] = -2.0f;
+		row.field[static_cast<size_t>(fx::candle::Param::Blobs)] = 1.0f;
+		row.field[static_cast<size_t>(fx::candle::Param::Noise)] = 0.5f;
+	}
 	return row;
 }
 
 int honestyFramesFor(const device::Descriptor& desc, int base) {
 	if (device::sameTag(desc.traits.tag, fx::marble::kTraits.tag)) {
 		return std::max(base, 19200); // 0.4 s at 48 kHz: see `honestyBaseFor`
+	}
+	if (device::sameTag(desc.traits.tag, fx::candle::kTraits.tag)) {
+		return std::max(base, 57600); // 1.2 s at 48 kHz: see `honestyBaseFor`
 	}
 	return framesFor(desc, base);
 }

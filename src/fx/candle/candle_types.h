@@ -1,0 +1,678 @@
+/*
+ * Copyright © 2026 Owlet Records
+ *
+ * This file is part of Feathers.
+ *
+ * Feathers is free software: you can redistribute it and/or modify it under the
+ * terms of the GNU General Public License as published by the Free Software Foundation,
+ * either version 3 of the License, or (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY;
+ * without even the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+ * See the GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License along with this program.
+ * If not, see <https://www.gnu.org/licenses/>.
+ *
+ * --- Additional terms under GNU GPL version 3 section 7 ---
+ * This file requires preservation of the above copyright notice and author attribution
+ * in all copies or substantial portions of this file.
+ */
+
+
+#pragma once
+
+#include "device/registry.h"
+#include "fx/fx_tenant.h"
+#include "fx/wet_highpass.h"
+#include "mod/trig.h"
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+
+//--------------------------------------------------------------------------------------------------//
+// CANDLE — the sound's spectrum is the wax of a candle, and it melts.                               //
+//--------------------------------------------------------------------------------------------------//
+//
+// WHAT IT IS: the input's spectrum, caught (Freeze, on a light) or taken as it comes (Melt), is held as LAYERS of wax,
+// each a magnitude and a frequency per bin and an age. A layer's wax runs down in pitch by the drip law below, clinging
+// and then running; it fades by Wax; at Pool's height it stops and rings; Smoke sends a share of it up instead. Blobs
+// break off whole, fall without clinging and splatter where they land. Every layer is summed into one spectrum per ear
+// (Halo places each bin's wax around a head) and resynthesised with a phase that advances at the frequency its wax now
+// has. Stop is the tape-stop wick: a varispeed read of the input that brakes to a halt and spins back up.
+// `CONCEPT.md` has the concept.
+//
+// THE NUMBERS THAT DECIDE THE SOUND ARE PURE FUNCTIONS HERE, so a test restates them without the render, and the card
+// draws the candle the engine runs.
+
+namespace feathers::fx::candle {
+
+//--------------------------------------------------------------------------------------------------//
+// THE CONTROLS.                                                                                   //
+//--------------------------------------------------------------------------------------------------//
+
+enum class Param : int {
+	Enabled,
+	Wick,     ///< Freeze, Melt or Stop (`Wick`)
+	FeedHits, ///< Off/On: a hit in the input is a light (Freeze: catch; Melt: a blob; Stop: brake)
+	Trig,     ///< the house Trig (`mod/trig.h`): a rise is a light; in Stop, held, it holds the tape stopped
+	Catch,    ///< log2(seconds): how much of the moment a Freeze light takes (Freeze only)
+	Restart,  ///< log2(seconds): the spin back up after a Stop; at the bottom, a cut (Stop only)
+	Heat,     ///< 0..1: how fast drips run (Freeze, Melt); how quickly the tape stops (Stop)
+	Wax,      ///< log2(seconds): how long the wax lasts; at the top, a hold (Freeze), the longest (Melt), till the next light (Stop)
+	Drip,     ///< 0..1: how differently each height runs (Freeze, Melt); each band's own stop (Stop)
+	Smear,    ///< 0..1: each drip's phase blurred, glassy to breathy (Freeze, Melt)
+	Blobs,    ///< 0..1: how often a clump breaks off
+	BlobSize, ///< 0..1: how wide a clump is, kMinBlobOctaves .. kMaxBlobOctaves
+	Splat,    ///< 0..1: how hard a blob splatters where it lands
+	Pool,     ///< log2(Hz): where drips gather and ring; at the bottom, no pool (Freeze, Melt)
+	Smoke,    ///< 0..1: the share of the wax that rises instead (Freeze, Melt)
+	Halo,     ///< 0..1: how far around the head the drips (or the bands) scatter
+	Flicker,  ///< 0..1: how much the flame flickers — the wax's speed and level, and the noise's density, follow it
+	Noise,    ///< 0..1: how loud the record's noise is; 0 none
+	NoiseKind,    ///< what the noise is (`NoiseKind`), a mode cell: each kind keeps its own value below
+	NoiseCrackle, ///< each kind's own value, 0..1: Crackle the record's age, Hiss its tone, Rumble its hum,
+	NoiseHiss,    ///< Sputter the wick's wetness, Record the record's age
+	NoiseRumble,
+	NoiseSputter,
+	NoiseRecord,
+	Cut,      ///< 0..1: the lacquer cut — the wet's band narrowed and its level pressed together; 0 none
+	Wear,     ///< 0..1: each layer's highs fade faster than its lows (Freeze, Melt); 0 none
+	Wow,      ///< 0..1: the pitch drifting, a warped plate's wow and, higher, flutter; 0 none
+	Back,     ///< Off/On: a Stop's release is a backspin, not a spin-up (Stop only)
+	HpWet,    ///< log2(Hz): the wax's highpass, after it and inside the mix (`fx/wet_highpass.h`); bottom off
+	SubThru,  ///< Off/On: give back from the dry what HP Wet took
+	Mix,      ///< dry to wax, 0..1
+	Seed,     ///< which drips run fast, where around the head each falls, which blobs break
+	kCount,
+};
+
+enum class Wick : int { Freeze, Melt, Stop, kCount };
+inline constexpr uint32_t kWicks = static_cast<uint32_t>(Wick::kCount);
+inline constexpr const char* kWickNames[] = { "Freeze", "Melt", "Stop" };
+inline constexpr const char* kOffOnNames[] = { "Off", "On" };
+inline constexpr int16_t kWickControl = static_cast<int16_t>(Param::Wick);
+inline constexpr uint32_t kFreezeBit = 1u << static_cast<unsigned>(Wick::Freeze);
+inline constexpr uint32_t kMeltBit = 1u << static_cast<unsigned>(Wick::Melt);
+inline constexpr uint32_t kStopBit = 1u << static_cast<unsigned>(Wick::Stop);
+
+/// THE RECORD's NOISE: four kinds and Record, all four together.
+enum class NoiseKind : int { Crackle, Hiss, Rumble, Sputter, Record, kCount };
+inline constexpr uint32_t kNoiseKinds = static_cast<uint32_t>(NoiseKind::kCount);
+inline constexpr const char* kNoiseKindNames[] = { "Crackle", "Hiss", "Rumble", "Sputter", "Record" };
+inline constexpr int16_t kNoiseKindControl = static_cast<int16_t>(Param::NoiseKind);
+[[nodiscard]] constexpr uint32_t noiseBit(NoiseKind k) noexcept {
+	return 1u << static_cast<unsigned>(k);
+}
+
+//--------------------------------------------------------------------------------------------------//
+// THE NUMBERS.                                                                                    //
+//--------------------------------------------------------------------------------------------------//
+
+inline constexpr double kPi = 3.141592653589793;
+inline constexpr double kTwoPi = 6.283185307179586;
+
+/// THE TRANSFORM: kFftAt48k at 48 kHz, the nearest power of two to the same length in time at any other rate, a hop of
+/// a quarter. Hann on both sides: the squared window overlap-adds to 1.5.
+inline constexpr int kFftAt48k = 2048;
+inline constexpr int kOverlap = 4;
+inline constexpr double kOlaGain = 1.5;
+[[nodiscard]] inline int fftSizeFor(double sampleRate) noexcept {
+	const double ideal = kFftAt48k * sampleRate / 48000.0;
+	const int e = static_cast<int>(std::lround(std::log2(std::max(256.0, ideal))));
+	return 1 << std::clamp(e, 10, 14);
+}
+
+/// LAYERS OF WAX the candle holds at once (Freeze lights, Melt's slices, blobs, droplets, impacts).
+inline constexpr int kLayers = 48;
+/// MELT SLICES THE INPUT INTO LAYERS this long at the least, longer for long Wax so a tail fits in the layers.
+inline constexpr double kMeltLayerSeconds = 0.05;
+inline constexpr double kMeltLayersPerWax = 24.0;
+
+inline constexpr double kCatchLog2Min = -6.643856189774724;   // log2(0.010)
+inline constexpr double kCatchLog2Max = 0.0;                  // log2(1.0)
+inline constexpr double kCatchLog2Default = -4.643856189774724; // log2(0.040)
+inline constexpr double kRestartLog2Min = -5.643856189774724;  // log2(0.020): a cut
+inline constexpr double kRestartLog2Max = 2.0;                 // log2(4.0)
+inline constexpr double kRestartLog2Default = -1.3219280948873622; // log2(0.400)
+inline constexpr double kWaxLog2Min = -3.321928094887362;      // log2(0.1)
+inline constexpr double kWaxLog2Max = 4.906890595608519;       // log2(30): the top is a hold
+inline constexpr double kWaxLog2Default = 2.0;                 // log2(4)
+inline constexpr double kPoolLog2Min = 4.321928094887362;      // log2(20): no pool
+inline constexpr double kPoolLog2Max = 10.965784284662087;     // log2(2000)
+/// MELT'S WAX AT THE TOP: Melt keeps taking the input in, so a hold would pile up without end; the top is this long.
+inline constexpr double kMeltTopSeconds = 60.0;
+inline constexpr float kHeatDefault = 0.35f;
+
+/// THE DRIP LAW: after age t a drip has fallen accel x speed x t^2 / 2 octaves — it clings, then runs. Heat sets the
+/// acceleration, heat^2 of kMaxAccel octaves a second a second; at 0 the wax stays where it is.
+inline constexpr double kMaxAccel = 24.0;
+[[nodiscard]] inline double accelOf(float heat) noexcept {
+	const double h = std::clamp(static_cast<double>(heat), 0.0, 1.0);
+	return kMaxAccel * h * h;
+}
+[[nodiscard]] inline double fallOctaves(double accel, double speed, double age) noexcept {
+	return 0.5 * accel * speed * age * age;
+}
+
+/// DRIP: each height's speed, 2^(Drip x kDripOctaves x field) — the field a sum of three seeded sines along the candle
+/// in octaves, smooth, so neighbouring heights run together; at Drip 0 every height runs at 1.
+inline constexpr double kDripOctaves = 1.5;
+inline constexpr std::array<double, 3> kDripWaveOctaves { 2.3, 1.1, 0.53 };
+inline constexpr std::array<double, 3> kDripWaveWeights { 0.5, 0.3, 0.2 };
+struct DripField {
+	std::array<double, 3> phase {};
+};
+[[nodiscard]] inline double dripFieldAt(const DripField& f, double octaves) noexcept {
+	double v = 0.0;
+	for (size_t i = 0; i < 3; ++i) {
+		v += kDripWaveWeights[i] * std::sin(kTwoPi * octaves / kDripWaveOctaves[i] + f.phase[i]);
+	}
+	return v;
+}
+[[nodiscard]] inline double dripSpeedOf(float drip, double field) noexcept {
+	return std::exp2(std::clamp(static_cast<double>(drip), 0.0, 1.0) * kDripOctaves * field);
+}
+
+/// WAX: a layer's amplitude falls 60 dB over Wax; at the top a Freeze layer holds and Melt's is kMeltTopSeconds.
+[[nodiscard]] inline bool waxHolds(float waxLog2) noexcept {
+	return static_cast<double>(waxLog2) >= kWaxLog2Max - 1.0e-6;
+}
+[[nodiscard]] inline double waxSecondsOf(Wick wick, float waxLog2) noexcept {
+	if (waxHolds(waxLog2) && wick == Wick::Melt) {
+		return kMeltTopSeconds;
+	}
+	return std::exp2(std::clamp(static_cast<double>(waxLog2), kWaxLog2Min, kWaxLog2Max));
+}
+/// THE AMPLITUDE A LAYER KEEPS over `dt` seconds of a `seconds`-long decay (-60 dB); 1 for a hold (seconds <= 0).
+[[nodiscard]] inline double decayOver(double dt, double seconds) noexcept {
+	return seconds > 0.0 ? std::pow(10.0, -3.0 * dt / seconds) : 1.0;
+}
+/// MELT's SLICE LENGTH and its LEVEL: each slice's mean power, scaled so the sum of every slice still fading is, on
+/// average over a slice, the input's power. The slices add as powers: at a share x of the way through a slice the sum
+/// is norm^2 g^(2x) / (1 - g^2), g the amplitude a slice keeps over one; its mean over x is norm^2 / (-2 ln g), so
+/// norm = sqrt(-2 ln g). (The newest slice is still being gathered, so the sum is never the sum from k = 0.)
+[[nodiscard]] inline double meltSliceSeconds(double waxSeconds) noexcept {
+	return std::max(kMeltLayerSeconds, waxSeconds / kMeltLayersPerWax);
+}
+[[nodiscard]] inline double meltNormOf(double sliceSeconds, double waxSeconds) noexcept {
+	const double g = decayOver(sliceSeconds, waxSeconds);
+	return std::sqrt(std::max(0.0, -2.0 * std::log(g)));
+}
+
+/// SMOKE: up to this share of each layer's power rises instead, by the same law, fading twice as fast.
+inline constexpr double kMaxSmokeShare = 0.5;
+inline constexpr double kSmokeDecayShare = 0.5;
+
+/// BLOBS: up to kMaxBlobsPerSecond break off; each falls kBlobBoost x faster from kBlobHeadSeconds into its fall, at no
+/// less than kBlobMinAccel even at Heat 0; it is Blob Size wide around the thickest wax.
+inline constexpr double kMaxBlobsPerSecond = 3.0;
+inline constexpr double kBlobBoost = 3.0;
+inline constexpr double kBlobHeadSeconds = 0.3;
+inline constexpr double kBlobMinAccel = 6.0;
+inline constexpr double kMinBlobOctaves = 1.0 / 12.0;
+inline constexpr double kMaxBlobOctaves = 1.0;
+[[nodiscard]] inline double blobOctavesOf(float size) noexcept {
+	return kMinBlobOctaves + std::clamp(static_cast<double>(size), 0.0, 1.0) * (kMaxBlobOctaves - kMinBlobOctaves);
+}
+[[nodiscard]] inline double blobAccelOf(double accel) noexcept {
+	return kBlobBoost * std::max(accel, kBlobMinAccel);
+}
+/// WHERE A BLOB LANDS without a pool: here, the candle's base.
+inline constexpr double kBaseHz = 30.0;
+/// SPLAT: a landed blob's energy dealt to 1 + Splat x (kMaxDroplets - 1) droplets, each its sound moved up by a seeded
+/// share of Splat x kSplatOctaves, fading in kDropletSeconds, and an impact of noise at Splat x kImpactGain of its level
+/// fading in kImpactSeconds. At Splat 0 a blob lands softly: it joins the pool, or falls out of hearing.
+inline constexpr int kMaxDroplets = 7;
+inline constexpr double kSplatOctaves = 2.5;
+inline constexpr double kDropletSeconds = 0.08;
+inline constexpr double kImpactSeconds = 0.02;
+inline constexpr double kImpactGain = 0.5;
+[[nodiscard]] inline int dropletsOf(float splat) noexcept {
+	return 1 + static_cast<int>(std::lround(std::clamp(static_cast<double>(splat), 0.0, 1.0) * (kMaxDroplets - 1)));
+}
+
+/// HALO: a drip at side s (-1 left .. 1 right, Halo x its own place) reaches the far ear kMaxItdSeconds x |s| late and
+/// through the head's shadow, a lowpass closing from kShadowTopHz by kShadowOctaves x |s|. A drip swings
+/// kSwingPerOctave of the way round for every octave it falls.
+inline constexpr double kMaxItdSeconds = 0.00066;
+inline constexpr double kShadowTopHz = 18000.0;
+inline constexpr double kShadowOctaves = 3.0;
+inline constexpr double kSwingPerOctave = 0.15;
+/// A PLACE IS SMOOTH ALONG THE CANDLE: one seeded value every kSideOctaves, eased between.
+inline constexpr double kSideOctaves = 0.5;
+[[nodiscard]] inline double shadowHzOf(double side) noexcept {
+	return kShadowTopHz * std::exp2(-kShadowOctaves * std::min(1.0, std::fabs(side)));
+}
+[[nodiscard]] inline double shadowGainOf(double hz, double cornerHz) noexcept {
+	const double r = hz / std::max(1.0, cornerHz);
+	return 1.0 / std::sqrt(1.0 + r * r);
+}
+inline constexpr int kShadowSteps = 32;
+
+/// STOP: the tape brakes from speed 1 to 0 over T, speed 1 - (t / T)^2 — it hangs, then plunges — so it falls
+/// t^3 / (3 T^2) behind the input; Heat sets T, kStopLongestSeconds at 0 to kStopShortestSeconds at 1, even in
+/// octaves. Its level follows its speed, as a tape head's does. It spins back up over R by the law reversed, speed
+/// 1 - (1 - t / R)^2, then crossfades onto the input over kRestartFadeSeconds.
+inline constexpr double kStopLongestSeconds = 4.0;
+inline constexpr double kStopShortestSeconds = 0.08;
+inline constexpr double kRestartFadeSeconds = 0.02;
+inline constexpr double kCutFadeSeconds = 0.005;
+[[nodiscard]] inline double stopSecondsOf(float heat) noexcept {
+	const double h = std::clamp(static_cast<double>(heat), 0.0, 1.0);
+	return std::exp2(std::log2(kStopLongestSeconds) + h * (std::log2(kStopShortestSeconds) - std::log2(kStopLongestSeconds)));
+}
+[[nodiscard]] inline double brakeSpeed(double t, double stopSeconds) noexcept {
+	const double u = std::clamp(t / std::max(1.0e-9, stopSeconds), 0.0, 1.0);
+	return 1.0 - u * u;
+}
+[[nodiscard]] inline double brakeLag(double t, double stopSeconds) noexcept {
+	const double tt = std::clamp(t, 0.0, stopSeconds);
+	return tt * tt * tt / (3.0 * stopSeconds * stopSeconds);
+}
+[[nodiscard]] inline double spinSpeed(double t, double restartSeconds) noexcept {
+	const double u = 1.0 - std::clamp(t / std::max(1.0e-9, restartSeconds), 0.0, 1.0);
+	return 1.0 - u * u;
+}
+[[nodiscard]] inline bool restartCuts(float restartLog2) noexcept {
+	return static_cast<double>(restartLog2) <= kRestartLog2Min + 1.0e-6;
+}
+/// STOP's BANDS when Drip is up: split at these, each band its own stop time, T x 2^(Drip x kStopDripOctaves x u) with
+/// u a seeded -1..1 for the band; a blob band stops at kBlobStopShare of its time and splats.
+inline constexpr int kStopBands = 5;
+inline constexpr std::array<double, kStopBands - 1> kStopSplitHz { 200.0, 600.0, 2000.0, 6000.0 };
+inline constexpr double kStopDripOctaves = 1.5;
+inline constexpr double kBlobStopShare = 0.3;
+
+/// THE RECORD: 33 1/3 rpm, a turn every 1.8 s.
+inline constexpr double kTurnSeconds = 1.8;
+/// CRACKLE: clicks a second from kCrackleRateMin (a fresh record) to kCrackleRateMax (a worn one), each a Pareto size
+/// of index from kCrackleShapeFresh to kCrackleShapeWorn (lower: more big pops), above kCrackleFloor; a click this
+/// big or more is a pop. A worn record (age past half) adds up to kMaxScratches scratches, each a click every turn.
+inline constexpr double kCrackleRateMin = 6.0;
+inline constexpr double kCrackleRateMax = 140.0;
+inline constexpr double kCrackleShapeFresh = 2.4;
+inline constexpr double kCrackleShapeWorn = 1.5;
+inline constexpr double kCrackleFloor = 0.004;
+inline constexpr double kCrackleCap = 0.5;
+inline constexpr double kPopSize = 0.06;
+inline constexpr int kMaxScratches = 4;
+inline constexpr int kClickVoices = 12;
+[[nodiscard]] inline double crackleRateOf(double age) noexcept {
+	return kCrackleRateMin * std::pow(kCrackleRateMax / kCrackleRateMin, std::clamp(age, 0.0, 1.0));
+}
+[[nodiscard]] inline double crackleShapeOf(double age) noexcept {
+	return kCrackleShapeFresh + (kCrackleShapeWorn - kCrackleShapeFresh) * std::clamp(age, 0.0, 1.0);
+}
+/// A CLICK's SIZE from a uniform draw u in (0, 1]: the floor x u^(-1 / shape), held under the cap.
+[[nodiscard]] inline double clickSizeOf(double u, double shape) noexcept {
+	return std::min(kCrackleCap, kCrackleFloor * std::pow(std::max(u, 1.0e-12), -1.0 / shape));
+}
+[[nodiscard]] inline int scratchesOf(double age) noexcept {
+	return std::clamp(static_cast<int>(std::floor((std::clamp(age, 0.0, 1.0) - 0.5) * 2.0 * kMaxScratches + 0.5)), 0, kMaxScratches);
+}
+/// HISS, its level at Noise 1 (rms), its top's corner from dark to bright; RUMBLE's level and its hum's.
+inline constexpr double kHissLevel = 0.012;
+inline constexpr double kHissDarkHz = 5000.0;
+inline constexpr double kHissBrightHz = 16000.0;
+inline constexpr double kRumbleLevel = 0.03;
+inline constexpr double kRumbleHz = 28.0;
+inline constexpr double kHumHz = 50.0;
+inline constexpr double kHumLevel = 0.01;
+/// SPUTTER: bursts a second at rest, up to twice that with the flicker; a burst's length and its spits a second.
+inline constexpr double kSputterBursts = 0.8;
+inline constexpr double kSputterBurstSeconds = 0.08;
+inline constexpr double kSputterSpits = 260.0;
+
+/// FLICKER: three smoothed random walks at these rates, and gusts.
+inline constexpr std::array<double, 3> kFlickerHz { 1.3, 3.7, 7.9 };
+inline constexpr double kGustsPerSecond = 0.25;
+inline constexpr double kGustSeconds = 0.35;
+inline constexpr double kFlickerHeat = 0.5;   ///< Heat's acceleration up to half again
+inline constexpr double kFlickerLevel = 0.25; ///< the wax's level +- a quarter
+inline constexpr double kFlickerDensity = 1.5; ///< the noise's density up to 2.5 times
+
+/// CUT: the band's corners, from nothing at 0 to kCutHighpassHz and kCutLowpassHz at 1, even in octaves; the
+/// compressor's threshold and ratio.
+inline constexpr double kCutHighpassHz = 150.0;
+inline constexpr double kCutLowpassHz = 4000.0;
+inline constexpr double kCutOpenLowHz = 20.0;
+inline constexpr double kCutOpenHighHz = 18000.0;
+[[nodiscard]] inline double cutHighpassOf(float cut) noexcept {
+	return kCutOpenLowHz * std::pow(kCutHighpassHz / kCutOpenLowHz, std::clamp(static_cast<double>(cut), 0.0, 1.0));
+}
+[[nodiscard]] inline double cutLowpassOf(float cut) noexcept {
+	return kCutOpenHighHz * std::pow(kCutLowpassHz / kCutOpenHighHz, std::clamp(static_cast<double>(cut), 0.0, 1.0));
+}
+[[nodiscard]] inline double cutThresholdOf(float cut) noexcept {
+	return std::pow(10.0, -(6.0 + 18.0 * std::clamp(static_cast<double>(cut), 0.0, 1.0)) / 20.0);
+}
+[[nodiscard]] inline double cutRatioOf(float cut) noexcept {
+	return 1.0 + 3.0 * std::clamp(static_cast<double>(cut), 0.0, 1.0);
+}
+
+/// WEAR: a bin at f above kWearFromHz fades with a time of kWearSeconds / (Wear x log2(f / kWearFromHz)).
+inline constexpr double kWearFromHz = 500.0;
+inline constexpr double kWearSeconds = 2.0;
+[[nodiscard]] inline double wearSecondsOf(float wear, double hz) noexcept {
+	const double w = std::clamp(static_cast<double>(wear), 0.0, 1.0);
+	if (w <= 0.0 || hz <= kWearFromHz) {
+		return 0.0; // no fade
+	}
+	return kWearSeconds / (w * std::log2(hz / kWearFromHz));
+}
+
+/// WOW: up to kWowCents of drift (the turn's sine and a slower warp), and Wow^2 x kFlutterCents of flutter.
+inline constexpr double kWowCents = 25.0;
+inline constexpr double kWarpHz = 0.13;
+inline constexpr double kFlutterCents = 8.0;
+inline constexpr double kFlutterHz = 6.5;
+
+/// BACK: the backspin's speed, from kBackSpeed backwards to nothing over Restart's time held to kBackMin..kBackMax s.
+inline constexpr double kBackSpeed = 3.0;
+inline constexpr double kBackMinSeconds = 0.1;
+inline constexpr double kBackMaxSeconds = 1.0;
+[[nodiscard]] inline double backSpeed(double t, double seconds) noexcept {
+	const double u = 1.0 - std::clamp(t / std::max(1.0e-9, seconds), 0.0, 1.0);
+	return -kBackSpeed * u * u;
+}
+
+/// THE PREDATOR (Marble Run's): max(|L|, |R|) above 30 Hz, a fast follower against a slow one.
+inline constexpr double kOnsetHighPassHz = 30.0;
+inline constexpr double kOnsetFastSeconds = 0.001;
+inline constexpr double kOnsetFastFallSeconds = 0.020;
+inline constexpr double kOnsetSlowSeconds = 0.100;
+inline constexpr double kOnsetSlowFallSeconds = 0.025;
+inline constexpr float kOnsetRatio = 2.0f;
+inline constexpr float kRearmRatio = 1.25f;
+inline constexpr float kOnsetFloor = 3.16e-3f;
+inline constexpr double kMinHitSeconds = 0.030;
+
+/// A LAYER IS SPENT when its loudest bin is under this, in input amplitude (a full-scale sine reads 1).
+inline constexpr double kLayerFloor = 1.0e-5;
+inline constexpr float kSnap = 1.0e-9f;
+inline constexpr int kTickSamples = 32;
+inline constexpr double kHpNyquistFraction = 0.45;
+
+//--------------------------------------------------------------------------------------------------//
+// THE DESCRIPTOR.                                                                                  //
+//--------------------------------------------------------------------------------------------------//
+
+inline constexpr const char* kTags[] = { "spectral", "freeze", "pitch", "fx" };
+
+inline constexpr device::Traits kTraits {
+	.tag = "candle",
+	.name = "Candle",
+	.hasCard = false,
+	.hasExpanded = false,
+	.perVoiceControl = -1,
+	.enableControl = static_cast<int>(Param::Enabled),
+	.amountControl = -1,
+	.faceControls = 0,
+	.tags = kTags,
+};
+
+/// EVERY ROW BY FIELD NAME. The keys are new with the device; a key is never reused.
+inline constexpr fx::ParamDesc kParamDescs[] = {
+	{.key = "candle_enabled", .name = "Candle Enabled",
+	 .min = 0.0, .max = 1.0, .def = 1.0, .stepped = true, .unit = fx::ParamUnit::Choice, .names = kOffOnNames,
+	 .modulatable = true, .offsetsMayLeaveRange = false,
+	 .tooltip = "Bypass — off removes Candle from the chain"},
+	{.key = "candle_wick", .name = "Candle Wick",
+	 .min = 0.0, .max = static_cast<double>(kWicks - 1), .def = 1.0, .stepped = true, .unit = fx::ParamUnit::Choice,
+	 .names = kWickNames, .modulatable = false, .offsetsMayLeaveRange = false,
+	 .tooltip = "What becomes wax. Freeze: a light catches the moment, and it melts away. Melt: the sound melts as it "
+	            "comes, a tail that sags in pitch. Stop: a light brakes the sound itself, like a tape machine switched off",
+	 .shortName = "Wick"},
+	{.key = "candle_hits", .name = "Candle Hits",
+	 .min = 0.0, .max = 1.0, .def = 1.0, .stepped = true, .unit = fx::ParamUnit::Choice, .names = kOffOnNames,
+	 .modulatable = false, .offsetsMayLeaveRange = false,
+	 .tooltip = "Every hit in the sound coming in is a light: it freezes a moment (Freeze), knocks a blob off (Melt) or "
+	            "stops the tape (Stop)", .shortName = "Hits"},
+	mod::trigParamDesc("candle_trig", "Candle Trig",
+	                   mod::trigTooltip<"A light when it rises — from a route, or a press on the pad. In Stop, the tape stays stopped while it is held.">()),
+	{.key = "candle_catch", .name = "Candle Catch",
+	 .min = kCatchLog2Min, .max = kCatchLog2Max, .def = kCatchLog2Default, .stepped = false,
+	 .unit = fx::ParamUnit::LogSeconds, .names = {}, .modulatable = true, .offsetsMayLeaveRange = false,
+	 .tooltip = "How much of the moment a light freezes — an instant at the bottom, a short phrase averaged at the top",
+	 .gateControl = kWickControl, .gateMask = kFreezeBit, .shortName = "Catch"},
+	{.key = "candle_restart", .name = "Candle Restart",
+	 .min = kRestartLog2Min, .max = kRestartLog2Max, .def = kRestartLog2Default, .stepped = false,
+	 .unit = fx::ParamUnit::LogSeconds, .names = {}, .modulatable = true, .offsetsMayLeaveRange = false,
+	 .tooltip = "How the tape comes back after a stop: it spins up over this long. At the bottom, a cut straight back",
+	 .gateControl = kWickControl, .gateMask = kStopBit, .shortName = "Restart"},
+	{.key = "candle_heat", .name = "Candle Heat",
+	 .min = 0.0, .max = 1.0, .def = kHeatDefault, .stepped = false, .unit = fx::ParamUnit::Percent, .names = {},
+	 .modulatable = true, .offsetsMayLeaveRange = false,
+	 .tooltip = "How fast the wax runs down in pitch — at 0 it stays where it is. In Stop, how quickly the tape runs down",
+	 .shortName = "Heat"},
+	{.key = "candle_wax", .name = "Candle Wax",
+	 .min = kWaxLog2Min, .max = kWaxLog2Max, .def = kWaxLog2Default, .stepped = false,
+	 .unit = fx::ParamUnit::LogSeconds, .names = {}, .modulatable = true, .offsetsMayLeaveRange = false,
+	 .tooltip = "How long the wax lasts before it is spent. At the top a frozen moment never burns away. In Stop, how long "
+	            "a hit holds the tape stopped — at the top, until the next hit", .shortName = "Wax"},
+	{.key = "candle_drip", .name = "Candle Drip",
+	 .min = 0.0, .max = 1.0, .def = 0.3, .stepped = false, .unit = fx::ParamUnit::Percent, .names = {},
+	 .modulatable = true, .offsetsMayLeaveRange = false,
+	 .tooltip = "How differently each height of the candle runs: at 0 the whole sound falls as one, like a slowing tape; "
+	            "raised, the slides cross. In Stop, the highs and lows stop at different rates", .shortName = "Drip"},
+	{.key = "candle_smear", .name = "Candle Smear",
+	 .min = 0.0, .max = 1.0, .def = 0.0, .stepped = false, .unit = fx::ParamUnit::Percent, .names = {},
+	 .modulatable = true, .offsetsMayLeaveRange = false,
+	 .tooltip = "How much each drip blurs as it falls, from glassy to breathy",
+	 .gateControl = kWickControl, .gateMask = kFreezeBit | kMeltBit, .shortName = "Smear"},
+	{.key = "candle_blobs", .name = "Candle Blobs",
+	 .min = 0.0, .max = 1.0, .def = 0.0, .stepped = false, .unit = fx::ParamUnit::Percent, .names = {},
+	 .modulatable = true, .offsetsMayLeaveRange = false,
+	 .tooltip = "How often a clump of wax breaks off and drops — at 0 never. In Stop, the chance a band drops out of the "
+	            "run-down early and splats", .shortName = "Blobs"},
+	{.key = "candle_blob_size", .name = "Candle Blob Size",
+	 .min = 0.0, .max = 1.0, .def = 0.3, .stepped = false, .unit = fx::ParamUnit::Percent, .names = {},
+	 .modulatable = true, .offsetsMayLeaveRange = false,
+	 .tooltip = "How wide a clump is, from a single pitch to an octave of the sound",
+	 .gateControl = kWickControl, .gateMask = kFreezeBit | kMeltBit, .shortName = "Blob Size"},
+	{.key = "candle_splat", .name = "Candle Splat",
+	 .min = 0.0, .max = 1.0, .def = 0.5, .stepped = false, .unit = fx::ParamUnit::Percent, .names = {},
+	 .modulatable = true, .offsetsMayLeaveRange = false,
+	 .tooltip = "How hard a blob splatters where it lands: low a soft plop, high a spray of bright flecks of its own sound",
+	 .shortName = "Splat"},
+	{.key = "candle_pool", .name = "Candle Pool",
+	 .min = kPoolLog2Min, .max = kPoolLog2Max, .def = kPoolLog2Min, .stepped = false,
+	 .unit = fx::ParamUnit::LogHertz, .names = {}, .modulatable = true, .offsetsMayLeaveRange = false,
+	 .tooltip = "Where the drips gather and ring until they fade. At the bottom there is no pool, and drips fall out of "
+	            "hearing", .gateControl = kWickControl, .gateMask = kFreezeBit | kMeltBit, .shortName = "Pool"},
+	{.key = "candle_smoke", .name = "Candle Smoke",
+	 .min = 0.0, .max = 1.0, .def = 0.0, .stepped = false, .unit = fx::ParamUnit::Percent, .names = {},
+	 .modulatable = true, .offsetsMayLeaveRange = false,
+	 .tooltip = "How much of the wax rises instead of falling, thin wisps that fade sooner",
+	 .gateControl = kWickControl, .gateMask = kFreezeBit | kMeltBit, .shortName = "Smoke"},
+	{.key = "candle_halo", .name = "Candle Halo",
+	 .min = 0.0, .max = 1.0, .def = 0.4, .stepped = false, .unit = fx::ParamUnit::Percent, .names = {},
+	 .modulatable = true, .offsetsMayLeaveRange = false,
+	 .tooltip = "How far around your head the drips scatter: each falls at its own place, the far ear hearing it a little "
+	            "later and duller, as on headphones. At 0 they all fall in the middle", .shortName = "Halo"},
+	{.key = "candle_flicker", .name = "Candle Flicker",
+	 .min = 0.0, .max = 1.0, .def = 0.0, .stepped = false, .unit = fx::ParamUnit::Percent, .names = {},
+	 .modulatable = true, .offsetsMayLeaveRange = false,
+	 .tooltip = "How much the flame flickers: the wax runs and swells unevenly, and the record's noise breathes with it",
+	 .shortName = "Flicker"},
+	{.key = "candle_noise", .name = "Candle Noise",
+	 .min = 0.0, .max = 1.0, .def = 0.0, .stepped = false, .unit = fx::ParamUnit::Percent, .names = {},
+	 .modulatable = true, .offsetsMayLeaveRange = false,
+	 .tooltip = "How loud the record's noise is. It plays while the candle burns, and stops when the sound and the wax do",
+	 .shortName = "Noise"},
+	{.key = "candle_noise_kind", .name = "Candle Noise Kind",
+	 .min = 0.0, .max = static_cast<double>(kNoiseKinds - 1), .def = 0.0, .stepped = true, .unit = fx::ParamUnit::Choice,
+	 .names = kNoiseKindNames, .modulatable = true, .offsetsMayLeaveRange = false,
+	 .tooltip = "What the noise is: Crackle (dust and scratches), Hiss (the groove's surface), Rumble (the motor and the "
+	            "platter), Sputter (the wick spitting), or Record, all four. Each keeps its own value",
+	 .shortName = "Kind", .modeCell = true},
+	{.key = "candle_noise_crackle", .name = "Candle Crackle",
+	 .min = 0.0, .max = 1.0, .def = 0.3, .stepped = false, .unit = fx::ParamUnit::Percent, .names = {},
+	 .modulatable = true, .offsetsMayLeaveRange = false,
+	 .tooltip = "Crackle: the record's age — a little dust at the bottom, a worn plate of pops and scratches that come "
+	            "round every turn at the top", .gateControl = kNoiseKindControl, .gateMask = noiseBit(NoiseKind::Crackle),
+	 .shortName = "Crackle"},
+	{.key = "candle_noise_hiss", .name = "Candle Hiss",
+	 .min = 0.0, .max = 1.0, .def = 0.5, .stepped = false, .unit = fx::ParamUnit::Percent, .names = {},
+	 .modulatable = true, .offsetsMayLeaveRange = false,
+	 .tooltip = "Hiss: the groove's surface noise; its tone, dark to bright", .gateControl = kNoiseKindControl,
+	 .gateMask = noiseBit(NoiseKind::Hiss), .shortName = "Hiss"},
+	{.key = "candle_noise_rumble", .name = "Candle Rumble",
+	 .min = 0.0, .max = 1.0, .def = 0.3, .stepped = false, .unit = fx::ParamUnit::Percent, .names = {},
+	 .modulatable = true, .offsetsMayLeaveRange = false,
+	 .tooltip = "Rumble: the motor and the platter, low and breathing with the turn; how much hum",
+	 .gateControl = kNoiseKindControl, .gateMask = noiseBit(NoiseKind::Rumble), .shortName = "Rumble"},
+	{.key = "candle_noise_sputter", .name = "Candle Sputter",
+	 .min = 0.0, .max = 1.0, .def = 0.4, .stepped = false, .unit = fx::ParamUnit::Percent, .names = {},
+	 .modulatable = true, .offsetsMayLeaveRange = false,
+	 .tooltip = "Sputter: the wick spitting, in bursts with the flicker; how wet the wick is",
+	 .gateControl = kNoiseKindControl, .gateMask = noiseBit(NoiseKind::Sputter), .shortName = "Sputter"},
+	{.key = "candle_noise_record", .name = "Candle Record",
+	 .min = 0.0, .max = 1.0, .def = 0.4, .stepped = false, .unit = fx::ParamUnit::Percent, .names = {},
+	 .modulatable = true, .offsetsMayLeaveRange = false,
+	 .tooltip = "Record: crackle, hiss, rumble and sputter together; the record's age",
+	 .gateControl = kNoiseKindControl, .gateMask = noiseBit(NoiseKind::Record), .shortName = "Record"},
+	{.key = "candle_cut", .name = "Candle Cut",
+	 .min = 0.0, .max = 1.0, .def = 0.0, .stepped = false, .unit = fx::ParamUnit::Percent, .names = {},
+	 .modulatable = true, .offsetsMayLeaveRange = false,
+	 .tooltip = "How the wax was cut to the plate: the lows thinned and the highs rolled off into a warmer band, the "
+	            "level pressed together, as a lacquer cut squeezes a mix. 0: none", .shortName = "Cut"},
+	{.key = "candle_wear", .name = "Candle Wear",
+	 .min = 0.0, .max = 1.0, .def = 0.0, .stepped = false, .unit = fx::ParamUnit::Percent, .names = {},
+	 .modulatable = true, .offsetsMayLeaveRange = false,
+	 .tooltip = "A dubplate dulls every time it is played: each layer of wax loses its highs faster than its lows, so a "
+	            "tail darkens as it fades", .gateControl = kWickControl, .gateMask = kFreezeBit | kMeltBit,
+	 .shortName = "Wear"},
+	{.key = "candle_wow", .name = "Candle Wow",
+	 .min = 0.0, .max = 1.0, .def = 0.0, .stepped = false, .unit = fx::ParamUnit::Percent, .names = {},
+	 .modulatable = true, .offsetsMayLeaveRange = false,
+	 .tooltip = "The pitch drifting like a warped plate — a slow wow, and as it rises a faster flutter", .shortName = "Wow"},
+	{.key = "candle_back", .name = "Candle Back",
+	 .min = 0.0, .max = 1.0, .def = 0.0, .stepped = true, .unit = fx::ParamUnit::Choice, .names = kOffOnNames,
+	 .modulatable = false, .offsetsMayLeaveRange = false,
+	 .tooltip = "The release is a backspin: the tape whips backwards, slowing over Restart (a second at most), then "
+	            "drops straight back in", .gateControl = kWickControl, .gateMask = kStopBit, .shortName = "Back"},
+	{.key = "candle_hp_wet", .name = "Candle HP Wet",
+	 .min = fx::kWetHighpassLog2Min, .max = fx::kWetHighpassLog2Max, .def = fx::kWetHighpassLog2Min, .stepped = false,
+	 .unit = fx::ParamUnit::LogHertz, .names = {}, .modulatable = true, .offsetsMayLeaveRange = false,
+	 .tooltip = "Highpass the wax, after it and inside the mix — keeps the drips out of the low end. At the bottom, off",
+	 .shortName = "HP Wet"},
+	{.key = "candle_sub_thru", .name = "Candle Sub Thru",
+	 .min = 0.0, .max = 1.0, .def = 0.0, .stepped = true, .unit = fx::ParamUnit::Choice, .names = kOffOnNames,
+	 .modulatable = false, .offsetsMayLeaveRange = false,
+	 .tooltip = "Gives back from the dry signal what HP Wet took away, so the low end stays whole at any Mix; inactive while HP "
+	            "Wet is at its bottom, where there is no filter, and at Mix 0", .shortName = "Sub Thru"},
+	{.key = "candle_mix", .name = "Candle Mix",
+	 .min = 0.0, .max = 1.0, .def = 0.35, .stepped = false, .unit = fx::ParamUnit::Percent, .names = {},
+	 .modulatable = true, .offsetsMayLeaveRange = false,
+	 .tooltip = "Dry to wax"},
+	{.key = "candle_seed", .name = "Candle Seed",
+	 .min = 0.0, .max = 9999.0, .def = 1.0, .stepped = true, .unit = fx::ParamUnit::Number, .names = {},
+	 .modulatable = false, .offsetsMayLeaveRange = false,
+	 .tooltip = "Which drips run fast, where around the head each one falls, which blobs break — the same seed melts the "
+	            "same way every time the patch plays"},
+};
+
+static_assert(std::size(kParamDescs) == static_cast<size_t>(Param::kCount));
+
+//--------------------------------------------------------------------------------------------------//
+// WHAT A PATCH STORES — the settings only.                                                            //
+//--------------------------------------------------------------------------------------------------//
+
+struct Settings {
+	bool enabled = true;
+	int wick = static_cast<int>(Wick::Melt);
+	bool feedHits = true;
+	float trig = 0.0f;
+	float catchLog2 = static_cast<float>(kCatchLog2Default);
+	float restart = static_cast<float>(kRestartLog2Default);
+	float heat = kHeatDefault;
+	float wax = static_cast<float>(kWaxLog2Default);
+	float drip = 0.3f;
+	float smear = 0.0f;
+	float blobs = 0.0f;
+	float blobSize = 0.3f;
+	float splat = 0.5f;
+	float pool = static_cast<float>(kPoolLog2Min);
+	float smoke = 0.0f;
+	float halo = 0.4f;
+	float flicker = 0.0f;
+	float noise = 0.0f;
+	int noiseKind = 0;
+	std::array<float, kNoiseKinds> noiseValues { 0.3f, 0.5f, 0.3f, 0.4f, 0.4f }; ///< by `NoiseKind`
+	float cut = 0.0f;
+	float wear = 0.0f;
+	float wow = 0.0f;
+	bool back = false;
+	float hpWet = static_cast<float>(fx::kWetHighpassLog2Min);
+	bool subThru = false;
+	float mix = 0.35f;
+	int seed = 1;
+
+	friend bool operator==(const Settings&, const Settings&) = default;
+};
+
+struct State {
+	Settings settings {};
+
+	friend bool operator==(const State&, const State&) = default;
+};
+
+using Row = std::array<float, static_cast<size_t>(Param::kCount)>;
+
+Row rowOf(const State& state);
+State stateOf(const Row& row, size_t fieldsPresent);
+float valueOf(const State& state, Param param);
+void setValueOf(State* state, Param param, float value);
+
+[[nodiscard]] inline bool poolOn(float poolLog2) noexcept {
+	return static_cast<double>(poolLog2) > kPoolLog2Min + 1.0e-6;
+}
+
+//--------------------------------------------------------------------------------------------------//
+// WHAT THE ENGINE PUBLISHES — the candle, for the card's picture.                                    //
+//--------------------------------------------------------------------------------------------------//
+
+/// THE CANDLE's RINGS: kRings bands, even in log frequency from kRingLowHz to kRingHighHz.
+inline constexpr int kRings = 16;
+inline constexpr double kRingLowHz = 20.0;
+inline constexpr double kRingHighHz = 20000.0;
+inline constexpr int kShownBlobs = 4;
+inline constexpr int kShownDrops = 8;
+/// THE READINGS, published once a block: the lights, splats and blobs so far (each mod 65536); the flame's flicker
+/// (-1..1); the record's turn (0..1); each ring's level (0 at -96 dBFS .. 1 at 0) and the share of it running (not
+/// pooled, not still); each blob in flight's height (its place on the rings' scale, 0..1; -1 none) and side; each
+/// droplet on the pool, its place on the turning pool (0..1 of a turn, so it is drawn at place + turn) and its level
+/// (0..1; -1 none); each Stop band's speed (0..1).
+enum class Reading : size_t {
+	LightSeq,
+	SplatSeq,
+	BlobSeq,
+	Flame,    ///< the flicker now, -1..1 (0 at Flicker 0)
+	Turn,     ///< the record's turn, 0..1
+	Rings,
+	Running = Rings + kRings,
+	Blobs = Running + kRings,
+	Drops = Blobs + 2 * kShownBlobs,
+	StopSpeeds = Drops + 2 * kShownDrops,
+	kCount = StopSpeeds + kStopBands,
+};
+static_assert(static_cast<size_t>(Reading::kCount) <= 224, "the readings store holds 224 values per device");
+
+extern const device::AudioOps kAudioOps;
+extern const device::TextOps kTextOps;
+
+inline constexpr device::Descriptor kDescriptor {
+	.traits = kTraits,
+	.params = kParamDescs,
+	.outputs = {},
+	.audio = &kAudioOps,
+	.text = &kTextOps,
+	.category = device::Category::Pitch,
+};
+
+} // namespace feathers::fx::candle

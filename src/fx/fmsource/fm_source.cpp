@@ -362,7 +362,9 @@ const device::AudioOps kAudioOps {
 	        }
 	        if (ops.sampleBus()) {
 		        // A KEY BEGINS THE BUS INSTANCE'S READ, at its next block (`process`); here only the pitch follows and a fall releases.
-		        if (note.gate && !ops.gateHeld) {
+		        // A RISE IS A KEY ONLY WHERE THE BUS INSTANCE IS THE PLAYER: told `beginSharedBlock` this block, the slot runs per voice (the voice stage or the fan), the voices play the notes, and the bus instance is the rest,
+		        // which a fan fades out over the piece a note arrives in: a read begun on that rise would sound at the fade's weight, a burst at full level ahead of the voice's own attack.
+		        if (note.gate && !ops.gateHeld && !ops.sharedThisBlock) {
 			        ops.keyOwed = true;
 		        }
 		        if (ops.voice.started()) {

@@ -13083,6 +13083,8 @@ struct LaneSampleScript {
 	/// THE DEVICE COMES UP SWITCHED OFF AND OF THE BASIC KIND, and is made what it is a few blocks at a time with no key down: its kind set to Sample, the file loaded, then switched on, each followed by idle blocks
 	/// (`pre`: every block run before the note, which must be exactly silent).
 	bool staged = false;
+	/// THE DEVICE'S POLY SWITCH: off, it is a bus device, run once on the collapsed note (the bus instance is the player).
+	bool poly = true;
 };
 
 std::vector<float> laneSampleRun(const SamplerFolder& folder, const std::string& file, const LaneSampleScript& o, std::vector<float>* pre = nullptr) {
@@ -13109,6 +13111,9 @@ std::vector<float> laneSampleRun(const SamplerFolder& folder, const std::string&
 				REQUIRE(chain->set_control(p, slot, "Oscillator Kind", 4.0)); // Sample
 			}
 			REQUIRE(chain->set_control(p, slot, "Oscillator Sample Play", 1.0)); // One-shot (Loop is Off at its default)
+			if (!o.poly) {
+				REQUIRE(chain->set_control(p, slot, "Oscillator Poly", 0.0));
+			}
 		}
 	}
 	p->stop_processing(p);
@@ -13224,6 +13229,16 @@ TEST_CASE("an Oscillator of kind Sample, One-shot, in the Synth's lane sounds it
 			// THE OSCILLATOR ADDS THE FILE'S LEVEL THE KEY LONG: by value against the Sampler's DC, not a rendered difference.
 			const double mean = blockMean(run, 6, 26);
 			CHECK(mean == doctest::Approx(level).epsilon(0.25));
+			// NO BURST AT THE NOTE'S START: the voice's attack opens the sound (alone 0.0999 at its loudest in the note's first block); behind the utility the bus instance, the rest the fan fades out over that
+			// block, once began a read at the key's rise and sounded it at full level for the block's first 46 samples (0.311 with the sample read's ringing).
+			{
+				double peak = 0.0;
+				for (size_t i = 0; i < kSamplerBlock; ++i) {
+					peak = std::max(peak, static_cast<double>(std::fabs(run[i])));
+				}
+				MESSAGE("mode " << mode << " bus " << bus << ": block 0 peak " << peak << " (bound 0.15)");
+				CHECK(peak < 0.15);
+			}
 			// AND FROM THE NOTE'S START: the first sounding block is the Sampler's, give or take one.
 			const int onset = onsetBlock(run, 0.5 * level);
 			CHECK(onset >= 0);
@@ -13299,6 +13314,40 @@ TEST_CASE("an Oscillator of kind Sample, One-shot, in the Synth's lane is exactl
 				(i < 200 * kSamplerBlock ? peakBefore : peakAfter) = std::max(i < 200 * kSamplerBlock ? peakBefore : peakAfter, static_cast<double>(std::fabs(run[i])));
 			}
 			MESSAGE("mode " << mode << " bus " << bus << ": the note sounds to block " << lastLoud << " (peak " << peakBefore << "), peak after block 200 " << peakAfter << " (bound 0), idle blocks " << oscPre.size() / kSamplerBlock);
+		}
+	}
+}
+
+// **WITH POLY OFF THE BUS INSTANCE IS THE PLAYER**: the device runs once on the bus, with the collapsed note, and no voice plays it. It is silent until a key (exactly), and a key's rise begins its read, which is what
+// the per-voice roads must NOT do (`sharedThisBlock`). Alone and behind the Bus Utility.
+TEST_CASE("an Oscillator of kind Sample, One-shot, with Poly off in the Synth's lane is exactly silent before a key and plays from the key, alone and behind a Bus Utility, in Mono and Legato") {
+	const SamplerFolder folder;
+	const std::string dc = folder.write("lane-polyoff-dc.wav", std::vector<float>(48000, 0.25f));
+	for (const int mode : { 1, 2 }) {
+		for (const bool bus : { false, true }) {
+			CAPTURE(mode);
+			CAPTURE(bus);
+			LaneSampleScript none;
+			none.mode = mode;
+			none.busUtility = bus;
+			none.device = false;
+			none.staged = true;
+			none.blocks = 30;
+			none.offBlock = 20;
+			LaneSampleScript osc = none;
+			osc.device = true;
+			osc.poly = false;
+			std::vector<float> basePre, oscPre;
+			const std::vector<float> baseline = laneSampleRun(folder, dc, none, &basePre);
+			const std::vector<float> run = minus(laneSampleRun(folder, dc, osc, &oscPre), baseline);
+			REQUIRE(!oscPre.empty());
+			CHECK(std::all_of(oscPre.begin(), oscPre.end(), [](float v) { return v == 0.0f; }));
+			const double level = blockMean(run, 4, 12);
+			MESSAGE("mode " << mode << " bus " << bus << ": from the key, mean over blocks 4..12 " << level << ", onset block " << onsetBlock(run, 0.05));
+			CHECK(level > 0.05); // the file sounds from the key (the level is the file's 0.25 at the bus's own gain)
+			const int onset = onsetBlock(run, 0.05);
+			CHECK(onset >= 0);
+			CHECK(onset <= 3);
 		}
 	}
 }

@@ -13186,6 +13186,7 @@ TEST_CASE("an Oscillator of kind Sample, One-shot, in the Synth's lane sounds it
 		REQUIRE(referenceOnset >= 0);
 		std::vector<int> onsets;
 		std::vector<double> means;
+		std::vector<std::vector<float>> runs;
 		for (const bool bus : { false, true }) {
 			CAPTURE(mode);
 			CAPTURE(bus);
@@ -13203,10 +13204,22 @@ TEST_CASE("an Oscillator of kind Sample, One-shot, in the Synth's lane sounds it
 			CHECK(std::abs(onset - referenceOnset) <= 1);
 			onsets.push_back(onset);
 			means.push_back(mean);
+			runs.push_back(run);
 		}
-		// THE BUS UTILITY IS TRANSPARENT: the same onset, the same level.
+		// THE BUS UTILITY IS TRANSPARENT: the same onset block, and the same level block by block. THE TOLERANCES, FROM THE SHARE MATH: behind the utility the Oscillator is a fan-out, which adds
+		// the sound at the note's share e (`runFanDevice`: weight w = e/sum = 1, collapse c = max(w, e) = 1, sound ratio r = e/c = e); alone it is added before the voice's own gain, which is the same
+		// e. With one note and a steady share they are the same product up to float rounding, so a block in the steady stretch (6..26) agrees to 1e-4 of the 0.25 file. The share moves only in the
+		// attack and the release (the voice's 2 ms edges, under one 64-sample chunk): the fan ramps its weights linearly across the chunk where the voice gain ramps per sample, so a block holding
+		// an edge may differ by at most the edge's chunk, 64 of 256 samples of the 0.25 file = 0.0625.
 		CHECK(onsets[0] == onsets[1]);
-		CHECK(means[1] == doctest::Approx(means[0]).epsilon(0.02));
+		for (size_t b = 0; b < runs[0].size() / kSamplerBlock; ++b) {
+			CAPTURE(b);
+			const int bi = static_cast<int>(b);
+			const double a = blockMean(runs[0], bi, bi + 1);
+			const double c = blockMean(runs[1], bi, bi + 1);
+			CHECK(std::fabs(a - c) < (bi >= 6 && bi < 26 ? 1e-4 : 0.0625));
+		}
+		CHECK(means[1] == doctest::Approx(means[0]).epsilon(0.001));
 	}
 }
 

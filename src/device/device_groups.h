@@ -69,7 +69,8 @@ inline bool nameBefore(const char* a, const char* b) {
 /// exists (the hosted Plugin needs a plugin file named by the environment). The honesty rule keeps it out; a patch that
 /// names it, or a test, still seats it. Every offer builder (the fx lane, a chain column, the rack's pad and its browser)
 /// asks `unlistedInAddMenus` before it offers a descriptor.
-inline constexpr const char* kUnlistedTags[] = { "plugin" };
+// "sampler" is the Sampler device, offered now as the Oscillator's "Sampler" shortcut (`device_shortcuts.h`); the device stays registered so a patch that names it still loads.
+inline constexpr const char* kUnlistedTags[] = { "plugin", "sampler" };
 
 [[nodiscard]] inline bool unlistedInAddMenus(const Descriptor& d) {
 	for (const char* tag : kUnlistedTags) {

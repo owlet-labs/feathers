@@ -740,19 +740,13 @@ bool FmSourceCard::updateContent() {
 			}
 		}
 	}
-	// THE STACK IS PLAYED ONLY PER NOTE: with Poly off the voice plays one part, so the three knobs grey and say so.
-	if (stack_[0] != nullptr && polyAt_ != npos) {
-		const bool perNote = controlAt(polyAt_).value() >= 0.5;
-		for (size_t i = 0; i < stack_.size(); ++i) {
-			stack_[i]->setEnabled(perNote);
-			stack_[i]->setDisabledReason("The stack is played per note: turn Poly on to use it.");
-		}
-		// A RAW SAMPLE PLAYS ONE PART (the file as it is): the whole stack greys, whatever is stored.
-		if (kindNow() == kSampleKind && controlAt(static_cast<size_t>(fsrc::Param::SamplePlayStyle)).value() >= 1.5) {
-			for (std::unique_ptr<ValueBox>& b : stack_) {
-				b->setEnabled(false);
-				b->setDisabledReason("Raw plays the file as it is: one part, with no stack.");
-			}
+	// THE STACK IS PLAYED WITH POLY ON OR OFF (the lane renders it in the voice kernel either way), so the three boxes are live.
+	// A RAW SAMPLE PLAYS ONE PART (the file as it is): the whole stack greys, whatever is stored.
+	if (stack_[0] != nullptr) {
+		const bool raw = kindNow() == kSampleKind && controlAt(static_cast<size_t>(fsrc::Param::SamplePlayStyle)).value() >= 1.5;
+		for (std::unique_ptr<ValueBox>& b : stack_) {
+			b->setEnabled(!raw);
+			b->setDisabledReason("Raw plays the file as it is: one part, with no stack.");
 		}
 	}
 	if (kindNow() != laidOutKind_ || warpSignature() != laidWarps_) {
@@ -765,10 +759,9 @@ bool FmSourceCard::updateContent() {
 	}
 	// THE STACK'S PARTS ARE DRAWN ON THE PICTURE (faint copies, none for one part).
 	{
-		const bool perNote = polyAt_ == npos || controlAt(polyAt_).value() >= 0.5; // with Poly off the voice plays one part, whatever the Stack box says
 		const int parts = stackAt_[0] != npos ? std::max(1, static_cast<int>(std::lround(host_.fieldAt(device_, stackAt_[0])))) : 1;
 		const double cents = stackAt_[1] != npos ? static_cast<double>(host_.fieldAt(device_, stackAt_[1])) : 0.0;
-		const int shown = perNote ? parts : 1;
+		const int shown = parts;
 		picture_->setStack(shown, cents);
 		tablePicture_->setStack(shown, cents);
 	}

@@ -1012,8 +1012,7 @@ visage::PopupMenu ChainColumn::addMenuForTest(DeviceInstanceId before, bool afte
 			const DeviceInstanceId made = after && before != kNoInstance ? addDeviceAfter(before, tag) : addDevice(tag, before);
 			// A SHORTCUT IS THE DEVICE, SET UP ON THE WAY IN (`device_shortcuts.h`).
 			if (shortcut != nullptr && made != kNoInstance) {
-				bridge_.setField(made, shortcut->view, shortcut->viewValue);
-				bridge_.setField(made, shortcut->mode, shortcut->modeValue);
+				applyShortcut(*shortcut, [&](size_t control, float value) { bridge_.setField(made, control, value); });
 			}
 		}
 	};

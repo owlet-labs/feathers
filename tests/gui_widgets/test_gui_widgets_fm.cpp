@@ -702,13 +702,13 @@ TEST_CASE("fm card: the Oscillator's stack is one joined cell of three boxes und
 		}
 		CHECK(cell->y() >= card->widgetForTest(fs::Param::Fine)->y() + card->widgetForTest(fs::Param::Fine)->height() - 0.5f); // under the pitch row
 	}
-	// THE STACK IS PLAYED PER NOTE: Poly off greys it, saying why.
+	// THE STACK IS PLAYED WITH POLY OFF TOO (the lane renders it in the voice kernel either way): its three boxes stay live.
 	f.head.setSource(0, fs::Param::Poly, 0.0);
 	f.head.lane(0)->drain();
 	f.stage.update();
 	card = f.card(0);
 	for (size_t i = 0; i < 3; ++i) {
-		CHECK(!card->stackBoxForTest(i)->enabled());
+		CHECK(card->stackBoxForTest(i)->enabled());
 	}
 	CHECK(!dynamic_cast<feathers::ui::Knob*>(card->widgetForTest(fs::Param::Level))->control()->display().stereo); // Poly off: one voice row, so no ear dots
 	for (const fs::Param p : { fs::Param::Sine, fs::Param::Triangle, fs::Param::Saw, fs::Param::Square, fs::Param::Level, fs::Param::Warp1Amount, fs::Param::Warp2Amount }) {
@@ -2894,7 +2894,7 @@ TEST_CASE("fm card: a change of Kind tells the lane its extent changed at once, 
 	CHECK(card->laneHeight() > sub + 50.0f);
 }
 
-TEST_CASE("fm card: the stack is drawn on both pictures as faint copies of the cycle: none for one part, one either side for two, at most eight, further apart with more detune, and none with Poly off") {
+TEST_CASE("fm card: the stack is drawn on both pictures as faint copies of the cycle: none for one part, one either side for two, at most eight, further apart with more detune, and still four with Poly off") {
 	namespace sd = feathers::ui;
 	// THE OFFSETS, restated: a stack of N parts shows min(N, 8) positions spread symmetrically over [-reach, +reach], the middle of an odd stack being the cycle itself.
 	CHECK(sd::StackDepiction::offsets(1, 10.0).empty());
@@ -2908,7 +2908,7 @@ TEST_CASE("fm card: the stack is drawn on both pictures as faint copies of the c
 	const double narrow = sd::StackDepiction::offsets(2, 10.0)[1], wide = sd::StackDepiction::offsets(2, 90.0)[1];
 	CHECK(wide > narrow);
 	CHECK(wide <= sd::StackDepiction::kWidest + 1.0e-12);
-	// THE CARD FEEDS BOTH PICTURES from the row: Count and Detune, and Poly off shows one part.
+	// THE CARD FEEDS BOTH PICTURES from the row: Count and Detune, Poly off or on.
 	FmFixture f;
 	for (const int kindSlot : { 1, 4 }) {
 		CAPTURE(kindSlot);
@@ -2924,8 +2924,8 @@ TEST_CASE("fm card: the stack is drawn on both pictures as faint copies of the c
 		CHECK(card->tablePictureForTest()->stackCopiesForTest() == 4);
 		f.head.setSource(0, fs::Param::Poly, 0.0);
 		card = f.card(0);
-		CHECK(card->pictureForTest()->stackCopiesForTest() == 0);
-		CHECK(card->tablePictureForTest()->stackCopiesForTest() == 0);
+		CHECK(card->pictureForTest()->stackCopiesForTest() == 4); // a Poly-off Oscillator plays its stack, so the pictures draw it
+		CHECK(card->tablePictureForTest()->stackCopiesForTest() == 4);
 		f.head.setSource(0, fs::Param::Poly, 1.0);
 	}
 	// A COPY IS THE CYCLE READ LATER: the wave picture's copy at offset o is its own cycle shifted by o turns (a sine: sin(2 pi (p + o))).

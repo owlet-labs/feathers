@@ -69,8 +69,7 @@ size_t RackPadAdd::pick(int key, const std::vector<const device::Descriptor*>& o
 	}
 	// A SHORTCUT IS THE DEVICE, SET UP ON THE WAY IN (`device_shortcuts.h`).
 	if (shortcut != nullptr && !pluginAdd) {
-		model_.setFirstDeviceField(at, shortcut->view, shortcut->viewValue);
-		model_.setFirstDeviceField(at, shortcut->mode, shortcut->modeValue);
+		applyShortcut(*shortcut, [&](size_t control, float value) { model_.setFirstDeviceField(at, control, value); });
 	}
 	model_.viewChain(at);
 	if (added_) {

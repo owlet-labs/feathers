@@ -22,8 +22,10 @@
 // PIECE 10 OF 18 of the devices suite: its cases in their original order, with the helpers only they use. See devices_common.h.
 
 #include "devices/devices_common.h"
+#include "fx/fmsource/fm_source_types.h"
 #include "fx/plugin/plugin_body.h"
 #include "fx/plugin/plugin_types.h"
+#include "fx/sampler/sampler_types.h"
 #include "hosting/plugin_directory.h"
 #include "plugin/ui/plugin_offer.h"
 #include "plugin/ui/settings_screen.h"
@@ -944,7 +946,9 @@ TEST_CASE("the fx lane's add menu is filed by category, and picking a row adds e
 			if (name == shortcut.name) {
 				const feathers::DeviceInstanceId made = f.bridge.fxDeviceAt(before);
 				CHECK(f.deviceHost.fieldAt(made, shortcut.view) == shortcut.viewValue);
-				CHECK(f.deviceHost.fieldAt(made, shortcut.mode) == shortcut.modeValue);
+				if (shortcut.mode != ui::kNoControl) {
+					CHECK(f.deviceHost.fieldAt(made, shortcut.mode) == shortcut.modeValue);
+				}
 			}
 		}
 	}
@@ -958,6 +962,32 @@ TEST_CASE("the fx lane's add menu is filed by category, and picking a row adds e
 		CHECK(fxHolds(f.bridge.fxChain(), 0, fx::delay::kTraits.tag));
 		CHECK(fxHolds(f.bridge.fxChain(), 1, fx::filter::kTraits.tag));
 	}
+}
+TEST_CASE("the fx lane's add menu offers Sampler as the Oscillator set to Sample, and no longer offers the Sampler device") {
+	namespace fsrc = feathers::fx::fmsource;
+	FilterFixture f;
+	// THE SAMPLER DEVICE IS NOT OFFERED (it stays registered for a patch that names it): not in the list, and no row of the menu adds it.
+	for (const device::Descriptor* d : f.lane->addableForTest()) {
+		CHECK(std::string(d->traits.tag) != std::string(fx::sampler::kTraits.tag));
+	}
+	REQUIRE(feathers::deviceForTag(fx::sampler::kTraits.tag) != nullptr); // still registered
+	// "SAMPLER" IS A ROW OF THE MENU, and picking it seats an Oscillator whose Kind reads Sample.
+	const size_t before = f.lane->deviceCount();
+	const visage::PopupMenu menu = f.lane->addMenuForTest();
+	const int id = menuIdOf(menu, "Sampler");
+	REQUIRE(id >= 0);
+	menu.onSelection().callback(id);
+	REQUIRE(f.lane->deviceCount() == before + 1);
+	CHECK(fxHolds(f.bridge.fxChain(), before, fsrc::kTraits.tag));
+	const feathers::DeviceInstanceId made = f.bridge.fxDeviceAt(before);
+	CHECK(f.deviceHost.fieldAt(made, static_cast<size_t>(fsrc::Param::Kind)) == static_cast<float>(fsrc::Kind::Sample));
+	// AND THE PLAIN OSCILLATOR ROW STILL ADDS A BASIC SHAPES ONE: the alias is one more way in, not a change to the device.
+	FilterFixture g;
+	const size_t beforeG = g.lane->deviceCount();
+	const visage::PopupMenu menuG = g.lane->addMenuForTest();
+	menuG.onSelection().callback(menuIdOf(menuG, "Oscillator"));
+	REQUIRE(g.lane->deviceCount() == beforeG + 1);
+	CHECK(g.deviceHost.fieldAt(g.bridge.fxDeviceAt(beforeG), static_cast<size_t>(fsrc::Param::Kind)) == static_cast<float>(fsrc::Kind::Basic));
 }
 TEST_CASE("an fx lane past its starting size still files its menu by category, every device live") {
 	// IT GREYED EVERY DEVICE HERE until unbounded devices (step 6), when the lane stopped at eight. A lane is
@@ -1034,7 +1064,9 @@ TEST_CASE("a chain column's add menu is filed by category — effects AND modula
 			if (name == shortcut.name) {
 				const feathers::DeviceInstanceId made = held.bridge().deviceAtPosition(0);
 				CHECK(held.bridge().fieldAt(made, shortcut.view) == shortcut.viewValue);
-				CHECK(held.bridge().fieldAt(made, shortcut.mode) == shortcut.modeValue);
+				if (shortcut.mode != ui::kNoControl) {
+					CHECK(held.bridge().fieldAt(made, shortcut.mode) == shortcut.modeValue);
+				}
 			}
 		}
 	}

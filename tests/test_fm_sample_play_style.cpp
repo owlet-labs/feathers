@@ -332,14 +332,17 @@ TEST_CASE("sample play style: every part of a stack starts at the play point, in
 		CAPTURE(style);
 		const Row r = stackedRow(style, 5, 40.0f);
 		fmx::Voice v = makeVoice(controlsOf(r), kA4);
+		// EACH PART'S OWN SPEED, restated (the note is the root, so Key Follow reads 1): the cells and the file's rate, and its place in the fan; Raw is one part at the file's rate.
+		const auto speedOf = [&](int p) { return style == kRaw ? fileOverHost() : fileOverHost() * cellsOf(r) * std::exp2(fanOf(p, 5) * 40.0 / 1200.0); };
 		render(v, 64);
 		REQUIRE(v.partsForTest(0) == (style == kRaw ? 1 : 5)); // Raw plays one part
 		for (int p = 0; p < v.partsForTest(0); ++p) {
 			CAPTURE(p);
-			// 64 host samples at under 3 frames each: every part is within about 200 frames of the play point, none ahead of its own speed's distance.
+			// 64 host samples from the play point: at most that part's speed times 64, and not less than it by more than the fixed-point step.
 			const double at = v.samplePartHeadForTest(0, p).frame - 1000.0;
 			CHECK(at > 0.0);
-			CHECK(at < 64.0 * 3.0);
+			CHECK(at <= 64.0 * speedOf(p) + 0.5);
+			CHECK(at >= 64.0 * speedOf(p) - 0.5);
 		}
 		render(v, 5000);
 		v.noteOn(kA4, 9); // a retrigger: every part from the play point again
@@ -348,7 +351,8 @@ TEST_CASE("sample play style: every part of a stack starts at the play point, in
 			CAPTURE(p);
 			const double at = v.samplePartHeadForTest(0, p).frame - 1000.0;
 			CHECK(at > 0.0);
-			CHECK(at < 64.0 * 3.0);
+			CHECK(at <= 64.0 * speedOf(p) + 0.5);
+			CHECK(at >= 64.0 * speedOf(p) - 0.5);
 		}
 	}
 }

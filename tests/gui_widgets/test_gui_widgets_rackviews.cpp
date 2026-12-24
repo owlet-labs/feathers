@@ -6033,7 +6033,7 @@ TEST_CASE("device drag: every device a rack chain holds can be carried into anot
 	size_t carried = 0;
 	for (const feathers::device::Descriptor& desc : feathers::kDevices) {
 		const std::string tag = desc.traits.tag;
-		if (feathers::device::unlistedInAddMenus(desc) || tag == "plug" || d.chain(0).descriptorFor(desc.traits.tag) == nullptr) {
+		if (tag == "plugin" || tag == "plug" || d.chain(0).descriptorFor(desc.traits.tag) == nullptr) {
 			continue;
 		}
 		CAPTURE(tag);

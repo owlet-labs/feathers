@@ -94,12 +94,16 @@ using namespace feathers;
 /// EVERY DEVICE IN THE REGISTRY THAT CAN RENDER, in registry order. The sweeps below are built out of
 /// this rather than out of named devices, so a device added to the registry is exercised here without
 /// anybody remembering to come back.
+/// THE HOSTED PLUGIN: its sound is another plugin's, so these sweeps cannot hold it (`test_clap_guest` does, against a probe whose output is declared). It is the one device excluded BY WHAT IT IS:
+/// a device the add menus merely do not offer (the Sampler device, shown as the Oscillator's "Sampler" shortcut) is still registered, still loaded by an old patch, and still owes everything below.
+bool isHostedPlugin(const device::Descriptor& d) { return d.traits.tag != nullptr && std::string_view(d.traits.tag) == "plugin"; }
+
 std::vector<const device::Descriptor*> audioDevices() {
 	std::vector<const device::Descriptor*> out;
 	for (const device::Descriptor& d : kDevices) {
 		// A LISTENER RENDERS NOTHING (`AudioOps::listensOnly`): every claim below would be true of it as of a wire.
-		// A DEVICE NO ADD MENU OFFERS HAS NO ENABLE TO SWEEP AND ITS SOUND IS ANOTHER PLUGIN'S (the hosted Plugin): `test_clap_guest` holds it, against a probe whose output is declared.
-		if (d.audio != nullptr && !d.audio->listensOnly && !device::unlistedInAddMenus(d)) {
+		// WALKED BY REGISTRATION, NOT BY WHAT A MENU OFFERS: hiding a device from the add menus must not take it out of the sweeps.
+		if (d.audio != nullptr && !d.audio->listensOnly && !isHostedPlugin(d)) {
 			out.push_back(&d);
 		}
 	}

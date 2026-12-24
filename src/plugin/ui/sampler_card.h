@@ -25,9 +25,12 @@
 #include "plugin/ui/file_dialog.h"
 #include "plugin/ui/generic_card.h"
 #include "plugin/ui/generic_expanded.h"
+#include "plugin/ui/mod_handle.h"
 #include "plugin/ui/tooltip.h"
 
 #include <visage/ui.h>
+
+#include <array>
 
 #include <functional>
 #include <utility>
@@ -107,6 +110,10 @@ public:
 	void dragForTest(int marker, float fromX, float toX);
 	[[nodiscard]] bool loopShownForTest() const { return loopShown(); }
 	[[nodiscard]] const std::string& paintOrderForTest() const noexcept { return paintOrder_; }
+	/// **EVERY MARKER IS A MODULATION TARGET** (`ModHandle`): armed, a press on a marker routes the armed source to it (the knob's own road), a right click asks about its sources, a modulated one draws its
+	/// amount stroke and live dot. `modPlanForTest` is what marker `m` will paint; `refresh` repaints when any plan moved (the modulation alone is a reason), true when it did.
+	[[nodiscard]] ModHandlePlan modPlanForTest(int m) const { return mods_[static_cast<size_t>(m)].plan(); }
+	bool refresh();
 
 	static constexpr float kInset = 4.0f;
 	static constexpr float kLabelHeight = 12.0f;
@@ -118,8 +125,13 @@ private:
 	[[nodiscard]] bool loopShown() const;
 	[[nodiscard]] DeviceControl& marker(int m) const;
 	void press(float x);
+	/// A PRESS AS THE HAND MAKES IT: a secondary press asks about the marker's sources, an armed one routes the armed source, any other is `press(x)`.
+	void down(const visage::MouseEvent& e);
 	void move(float x);
 	void release();
+	/// A CONTROL VALUE TO A FRACTION OF THE FILE (the loop's are shares of Start .. End when the strip says so): the markers' own map.
+	[[nodiscard]] double fractionOfValue(int m, double value) const;
+	[[nodiscard]] bool markerShown(int m) const;
 
 	Roads roads_;
 	DeviceControl* start_;
@@ -129,6 +141,9 @@ private:
 	DeviceControl* loop_;
 	int dragging_ = -1;
 	mutable std::string hint_;
+	std::array<ModHandle, 4> mods_;
+	int routing_ = -1; ///< the marker whose amount is being dragged (an armed press), else -1
+	std::array<float, 24> drawnMods_ {};
 	std::string paintOrder_; ///< what the last draw painted, in order: w the wave, o the overlay, m the markers (a case reads it)
 };
 

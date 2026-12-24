@@ -780,6 +780,7 @@ bool FmSourceCard::updateContent() {
 				++sampleStripTold_;
 			}
 		}
+		changed = (sampleStrip_ != nullptr && sampleStrip_->refresh()) || changed; // a marker's modulation alone repaints the plot
 		changed = changed || sampleLine_ != before;
 	}
 	if (kindNow() == 3) {

@@ -3976,6 +3976,107 @@ TEST_CASE("fm card: every plot handle and the plot itself answer a real click an
 	}
 }
 
+namespace {
+
+/// A SAMPLE CARD IN THE RACK'S PLACE, a file loaded, Start .. End and the loop's markers set, ready to be read through its plot.
+struct MarkerRig {
+	visage::ApplicationEditor editor;
+	SamplePictureRig r;
+	feathers::ui::FmSourceCard* card = nullptr;
+	feathers::ui::SampleStrip* strip = nullptr;
+	explicit MarkerRig(const char* name, double start = 0.2, double end = 0.8) {
+		editor.setBounds(0.0f, 0.0f, 400.0f, 700.0f);
+		REQUIRE(r.load(SamplePictureRig::fileIn("fm_markers", name, 3.0)));
+		r.f.head.setSource(0, fs::Param::SampleStart, start);
+		r.f.head.setSource(0, fs::Param::SampleEnd, end);
+		r.f.head.setSource(0, fs::Param::SampleLoop, 1.0);
+		r.f.head.setSource(0, fs::Param::SampleLoopStart, 0.25); // shares of Start .. End, off both ends so no loop marker stands on Start or End
+		r.f.head.setSource(0, fs::Param::SampleLoopEnd, 0.75);
+		refit();
+	}
+	void refit() {
+		card = r.f.card(0);
+		if (card->parent() != &editor) {
+			editor.addChild(card);
+			card->setPlace(-1, feathers::ui::FmLaneSends {});
+			card->setLaneAxis(feathers::ui::FxCard::LaneAxis::Horizontal);
+		}
+		card->setBounds(10.0f, 10.0f, card->laneExtent(feathers::ui::kCardUnitHeight), feathers::ui::kCardUnitHeight);
+		card->resized();
+		(void)card->updateContent();
+		strip = card->sampleStripForTest();
+		REQUIRE(strip != nullptr);
+	}
+	~MarkerRig() {
+		if (card != nullptr && r.card != nullptr && card->parent() == &editor) {
+			editor.removeChild(card);
+		}
+	}
+};
+
+} // namespace
+
+TEST_CASE("fm card: with a source armed a press on a plot marker sets that marker's amount, not its value, and no other marker's; unarmed, the same press sets the value again") {
+	MarkerRig m("armed.wav");
+	FmFixture& f = m.r.f;
+	fr::kContainerOps.setOuterGate(f.head.storage, ParamBridge::outerGateOver(&f.bridge, f.head.id));
+	f.stage.update();
+	const DeviceInstanceId lfo = f.bridge.rackDeviceAt(f.bridge.addRackDevice("LFO"));
+	REQUIRE(lfo != kNoInstance);
+	const device::Source source = device::Source::output(lfo, 0);
+	m.refit();
+	CHECK_FALSE(m.strip->modPlanForTest(1).halo);
+	f.mod.focus(source);
+	f.mod.arm(true);
+	m.refit();
+	CHECK(m.strip->modPlanForTest(1).halo); // the End marker is a destination while a source is armed
+	const float x = m.strip->xOf(0.8); // End
+	m.strip->processMouseDown(at(x, 40.0f));
+	// THE AMOUNT DRAG RUNS ALONG THE MARKER'S OWN AXIS (x on the plot): toward the higher values raises it.
+	m.strip->processMouseDrag(at(x + Knob::kRouteDragRange * 0.25f, 40.0f));
+	m.strip->processMouseUp(at(x + Knob::kRouteDragRange * 0.25f, 40.0f));
+	f.head.lane(0)->drain();
+	const auto amountOf = [&](fs::Param p) { return f.head.lane(0)->routeAmount(source.asOuter(), device::Destination::control(f.head.source(0), static_cast<size_t>(p))); };
+	CHECK(std::abs(amountOf(fs::Param::SampleEnd) - 0.65f) < 1.0e-4f); // the knob's seed, 0.4, and a quarter of its travel up
+	for (const fs::Param other : { fs::Param::SampleStart, fs::Param::SampleLoopStart, fs::Param::SampleLoopEnd }) {
+		CHECK(amountOf(other) == 0.0f);
+	}
+	CHECK(f.head.lane(0)->fieldAt(f.head.source(0), static_cast<size_t>(fs::Param::SampleEnd)) == doctest::Approx(0.8)); // the value did not move
+	f.mod.arm(false);
+	m.refit();
+	// UNARMED, THE SAME PRESS ON ANOTHER PLACE SETS THE VALUE: dragged to 0.6 End goes there, and its amount stays.
+	m.strip->dragForTest(1, x, m.strip->xOf(0.6));
+	CHECK(f.head.lane(0)->fieldAt(f.head.source(0), static_cast<size_t>(fs::Param::SampleEnd)) == doctest::Approx(0.6).epsilon(0.01));
+	CHECK(std::abs(amountOf(fs::Param::SampleEnd) - 0.65f) < 1.0e-4f);
+}
+
+TEST_CASE("fm card: a modulated plot marker stays at its value, its dot stands at the modulated place and its stroke runs from one to the other, in the plot's own x") {
+	MarkerRig m("modulated.wav", 0.1, 0.3);
+	FmFixture& f = m.r.f;
+	rack::InnerChain* lane = fr::laneOf(f.head.storage, 0);
+	lane->prepare(48000.0, 512);
+	const auto end = device::Destination::control(f.head.source(0), static_cast<size_t>(fs::Param::SampleEnd));
+	lane->bridge()->setRouteAmount(device::Source::core(0), end, 0.5f);
+	lane->engine().setMacro(0, 1.0f);
+	std::vector<float> l(512), r(512);
+	for (int i = 0; i < 4; ++i) {
+		lane->process(l.data(), r.data(), 512);
+	}
+	CHECK(m.strip->refresh()); // the modulation alone asks for a repaint
+	CHECK_FALSE(m.strip->refresh());
+	const feathers::ui::ModHandlePlan plan = m.strip->modPlanForTest(1);
+	REQUIRE(plan.axes.size() == 1);
+	const feathers::ui::ModAxisPlan& a = plan.axes.front();
+	REQUIRE(a.hasDot);
+	REQUIRE(a.hasStroke);
+	// BASE 0.3, SOURCE 1 AT AMOUNT 0.5 OVER THE CONTROL'S SPAN OF 1: the modulated End is 0.8.
+	CHECK(std::abs(a.dot - m.strip->xOf(0.8)) < 0.05f);
+	CHECK(std::abs(a.base - m.strip->xOf(0.3)) < 0.05f);
+	CHECK(std::abs(a.strokeLo - m.strip->xOf(0.3)) < 0.05f);
+	CHECK(std::abs(a.strokeHi - m.strip->xOf(0.8)) < 0.05f);
+	CHECK_FALSE(m.strip->modPlanForTest(0).axes.front().hasDot); // Start is not modulated
+}
+
 TEST_CASE("fm card: Loop is an index (0 Off, 1 Forward, 2 Ping-pong): the strip shows the loop's markers for 1 and 2 and not for 0, and is told at each change") {
 	SamplePictureRig r;
 	const std::string a = SamplePictureRig::fileIn("fm_redraw_loop", "loop.wav", 3.0);

@@ -37,9 +37,91 @@ namespace smp = fx::sampler;
 SampleStrip::SampleStrip(Roads roads, DeviceControl& start, DeviceControl& end, DeviceControl& loopStart, DeviceControl& loopEnd,
                          DeviceControl& loop)
     : roads_(std::move(roads)), start_(&start), end_(&end), loopStart_(&loopStart), loopEnd_(&loopEnd), loop_(&loop) {
-	onMouseDown() = [this](const visage::MouseEvent& e) { press(e.position.x); };
-	onMouseDrag() = [this](const visage::MouseEvent& e) { move(e.position.x); };
-	onMouseUp() = [this](const visage::MouseEvent&) { release(); };
+	for (int m = 0; m < 4; ++m) {
+		mods_[static_cast<size_t>(m)] = ModHandle({ ModHandleAxis { &marker(m), true, [this, m](double v) { return xOf(fractionOfValue(m, v)); } } });
+	}
+	onMouseDown() = [this](const visage::MouseEvent& e) { down(e); };
+	onMouseDrag() = [this](const visage::MouseEvent& e) {
+		if (routing_ >= 0) {
+			mods_[static_cast<size_t>(routing_)].dragRoute(e);
+			redraw();
+			return;
+		}
+		move(e.position.x);
+	};
+	onMouseUp() = [this](const visage::MouseEvent&) {
+		if (routing_ >= 0) {
+			(void)mods_[static_cast<size_t>(routing_)].endRoute();
+			routing_ = -1;
+			redraw();
+			return;
+		}
+		release();
+	};
+}
+
+bool SampleStrip::markerShown(int m) const {
+	if (m >= 2) {
+		return loopShown();
+	}
+	return !roads_.pointsNeedFile || (roads_.peaks && !roads_.peaks().empty()); // no file: Start and End are not there
+}
+
+double SampleStrip::fractionOfValue(int m, double v) const {
+	if (m < 2 || !roads_.loopOfRegion) {
+		return v;
+	}
+	const double s = std::clamp(start_->value(), 0.0, 1.0);
+	const double e = end_->value() > s ? std::min(end_->value(), 1.0) : 1.0; // an End at or before Start: the file's end
+	return s + std::clamp(v, 0.0, 1.0) * (e - s);
+}
+
+void SampleStrip::down(const visage::MouseEvent& e) {
+	const int m = markerAt(e.position.x);
+	if (m >= 0) {
+		ModHandle& mod = mods_[static_cast<size_t>(m)];
+		// A SECONDARY PRESS ASKS ABOUT THE MARKER'S SOURCES AND SETS NOTHING.
+		if (e.shouldTriggerPopup()) {
+			(void)mod.showMenu(*this);
+			return;
+		}
+		// ARMED, A PRESS ON A MARKER ROUTES THE ARMED SOURCE TO IT, by the amount drag a knob takes.
+		const size_t axis = mod.routeAxisFor(e.isAltDown(), e.position, xOf(markerFraction(m)), e.position.y);
+		if (axis != ModHandle::npos) {
+			routing_ = m;
+			mod.beginRoute(axis, e);
+			redraw();
+			return;
+		}
+	}
+	press(e.position.x);
+}
+
+bool SampleStrip::refresh() {
+	std::array<float, 24> now {};
+	for (int m = 0; m < 4; ++m) {
+		if (!markerShown(m)) {
+			continue;
+		}
+		const ModHandlePlan plan = mods_[static_cast<size_t>(m)].plan();
+		if (plan.axes.empty()) {
+			continue;
+		}
+		const ModAxisPlan& a = plan.axes.front();
+		const size_t i = static_cast<size_t>(m) * 6;
+		now[i + 0] = a.halo ? a.glow : 0.0f;
+		now[i + 1] = a.hasStroke ? a.strokeLo : -1.0f;
+		now[i + 2] = a.hasStroke ? a.strokeHi : -1.0f;
+		now[i + 3] = a.hasDot ? a.dot : -1.0f;
+		now[i + 4] = a.hasDotR ? a.dotR : -1.0f;
+		now[i + 5] = a.stereo ? 1.0f : 0.0f;
+	}
+	if (now == drawnMods_) {
+		return false;
+	}
+	drawnMods_ = now;
+	redraw();
+	return true;
 }
 
 bool SampleStrip::loopShown() const { return loop_->value() >= 0.5; }
@@ -63,15 +145,7 @@ double SampleStrip::fractionOf(float x) const {
 	return std::clamp(static_cast<double>((x - kInset) / w), 0.0, 1.0);
 }
 
-double SampleStrip::markerFraction(int m) const {
-	const double v = marker(m).value();
-	if (m < 2 || !roads_.loopOfRegion) {
-		return v;
-	}
-	const double s = std::clamp(start_->value(), 0.0, 1.0);
-	const double e = end_->value() > s ? std::min(end_->value(), 1.0) : 1.0; // an End at or before Start: the file's end
-	return s + std::clamp(v, 0.0, 1.0) * (e - s);
-}
+double SampleStrip::markerFraction(int m) const { return fractionOfValue(m, marker(m).value()); }
 
 double SampleStrip::valueAt(int m, double f) const {
 	if (roads_.endAfterStart && m == 0) {
@@ -238,12 +312,24 @@ void SampleStrip::draw(visage::Canvas& canvas) {
 		roads_.paintOverlay(canvas);
 		paintOrder_ += 'o';
 	}
+	// EACH MARKER'S MODULATION UNDER ITS HANDLE: the halo while a source is armed, and the stroke from the base to the modulated place (the handle stays at the base).
+	for (int m = 0; m < 4; ++m) {
+		if (markerShown(m)) {
+			mods_[static_cast<size_t>(m)].drawUnder(canvas, xOf(markerFraction(m)), top - 1.5f, 3.0f);
+		}
+	}
 	if (!roads_.pointsNeedFile || !peaks.empty()) {
 		paintOrder_ += 'm';
 		canvas.setColor(kAccent);
 		for (const float x : { x0, x1 }) {
 			canvas.segment(x, top, x, top + wave, 1.2f, true);
 			canvas.rectangle(x - 3.0f, top - 3.0f, 6.0f, 3.0f);
+		}
+	}
+	// AND THE LIVE DOT OVER IT.
+	for (int m = 0; m < 4; ++m) {
+		if (markerShown(m)) {
+			mods_[static_cast<size_t>(m)].drawOver(canvas, xOf(markerFraction(m)), top - 1.5f, 3.0f);
 		}
 	}
 	canvas.setColor(withAlpha(kInk, 0.85f));
@@ -405,6 +491,7 @@ bool SamplerCard::updateContent() {
 	}
 	const visage::Bounds b = stripBounds();
 	strip_->setBounds(b.x(), b.y(), b.width(), b.height()); // the scroll moves it; setBounds de-duplicates
+	moved = strip_->refresh() || moved; // a marker's modulation alone repaints the plot
 	if (moved) {
 		strip_->redraw();
 		redraw();
@@ -486,6 +573,7 @@ bool SamplerExpanded::updateContent() {
 	if (s != nullptr) {
 		smp::collect(s);
 	}
+	moved = strip_->refresh() || moved;
 	if (moved) {
 		strip_->redraw();
 	}

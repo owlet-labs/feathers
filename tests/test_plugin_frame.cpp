@@ -20,6 +20,7 @@
 
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include "doctest.h"
+#include "sigpipe_trace.h"
 
 #include "hosting/plugin_frame.h"
 

@@ -17,6 +17,7 @@
 
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include "doctest.h"
+#include "sigpipe_trace.h"
 
 #include "clap_probe/probe_ext.h"
 #include "device/tick_window.h"

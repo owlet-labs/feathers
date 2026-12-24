@@ -30,6 +30,7 @@
 
 #define DOCTEST_CONFIG_IMPLEMENT
 #include "doctest.h"
+#include "sigpipe_trace.h"
 
 #include <visage_widgets/text_editor.h> // backlog MF (before X11, whose macros collide with its enums)
 #include "mod/arp/pattern_types.h" // (before X11 too: its macros collide with these enums)

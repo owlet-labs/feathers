@@ -18,6 +18,7 @@
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include <random>
 #include "doctest.h"
+#include "sigpipe_trace.h"
 
 #include "hosting/mpsc_ring.h"
 #include "hosting/plugin_directory.h"

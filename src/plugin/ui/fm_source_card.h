@@ -201,6 +201,8 @@ public:
 	static constexpr float kWarpCellHeight = 30.0f;   // a warp slot: the type-and-source menu and the Amount knob in one cell
 	/// THE WIDTH THE CARD ASKS OF A RACK LANE: the side head (24) and the 216 of body the rows of three compact cells are drawn in.
 	static constexpr float kRackWidth = 240.0f;
+	/// WHERE THE FLOATING NAME AND LOAD START ON THE PLOT: below the flags' caps (which stand at its very top), so a flag's cap is never under the name.
+	static constexpr float kOverlayTop = 6.0f;
 	static constexpr float kKnobDiameter = Knob::kEngineRailDiameter;
 	static constexpr float kCellHeight = Knob::columnHeight(kKnobDiameter);
 	static constexpr float kSwitchHeight = 22.0f;
@@ -247,14 +249,12 @@ public:
 	/// A FILE DROPPED ON THE CARD (its name line, its mini wave, its plot): loaded by `loadSampleFile`, the outcome said in the drag trace.
 	void loadDroppedSample(const std::string& path);
 	[[nodiscard]] FmSampleChip* loadChipForTest() const { return load_.get(); }
-	[[nodiscard]] ValueBox* sampleStartForTest() const { return sampleStart_.get(); }
-	[[nodiscard]] ValueBox* sampleEndForTest() const { return sampleEnd_.get(); }
 	/// THE SAMPLE KIND'S PLOT (the file with Start, End and the loop's two handles on it) and its boxes, by the control each drives.
 	[[nodiscard]] SampleStrip* sampleStripForTest() const { return sampleStrip_.get(); }
 	[[nodiscard]] visage::Frame* sampleBoxForTest(fx::fmsource::Param p) const;
 	[[nodiscard]] ValueBox* sampleValueBoxForTest(fx::fmsource::Param p) const { return dynamic_cast<ValueBox*>(sampleBoxForTest(p)); }
 	[[nodiscard]] ValueBox* sampleRootForTest() const { return sampleRoot_.get(); }
-	[[nodiscard]] ValueBox* sampleLoopForTest() const { return sampleLoop_.get(); }
+	[[nodiscard]] SegmentedControl* sampleLoopForTest() const { return sampleLoop_.get(); }
 	/// WHAT THE SAMPLE LINE READS: the file's name, or why there is no sound.
 	[[nodiscard]] const std::string& sampleLineForTest() const noexcept { return sampleLine_; }
 	[[nodiscard]] FmSampleLine* sampleLineFrameForTest() const { return sampleLineFrame_.get(); }
@@ -308,26 +308,22 @@ private:
 	void tellSample();
 	/// THE SAMPLE KIND'S CONTROLS: the Load chip, the name line (drawn in `drawContent`), Start and End, the root key and Loop; found by key, npos on a device without them.
 	std::unique_ptr<FmSampleChip> load_;
-	std::unique_ptr<ValueBox> sampleStart_, sampleEnd_;
 	/// THE PLOT, and the rest of the Sample's controls: under the plot the four points (Start, Loop Start, Loop End, End) and the three fades (Fade In, Crossfade, Fade Out),
 	/// each a box (the modulation target, as a handle is not one); beside Level the read (Speed, Key Follow) and the play (Play, Reverse).
 	std::unique_ptr<SampleStrip> sampleStrip_;
 	static constexpr float kSamplePlotHeight = 64.0f;
 	/// IN A ROW OF CARDS the unit's 336 holds the whole card, the warps included: the plot takes what the rows above and below it leave (the knob column, eight rows of boxes and
 	/// the two warp cells come to 302 px with the pads and gaps).
-	static constexpr float kRackSamplePlotHeight = 32.0f;
+	static constexpr float kRackSamplePlotHeight = 54.0f;
 	/// THE PLOT'S HEIGHT: shorter in a rack's row of cards (the unit's height holds the card).
 	[[nodiscard]] float samplePlotHeight() const { return laneAxis() == LaneAxis::Horizontal ? kRackSamplePlotHeight : kSamplePlotHeight; }
 	static constexpr float kMiniWaveHeight = 16.0f;
 	static constexpr float kMiniWaveGap = 4.0f;
-	float sampleRowsY_ = 0.0f;
-	/// THE POINTS' AND FADES' BOXES UNDER THEIR HANDLES (re-placed as the handles move).
-	void placeSampleBoxes();
-	std::unique_ptr<ValueBox> sampleLoopStart_, sampleLoopEnd_, sampleFadeIn_, sampleXfade_, sampleFadeOut_, sampleSpeed_, sampleKeyFollow_;
+	std::unique_ptr<ValueBox> sampleSpeed_, sampleKeyFollow_;
 	std::unique_ptr<SwitchChip> samplePlay_; ///< Gated / One-shot: two states, a switch
 	std::unique_ptr<SwitchChip> sampleReverse_;
 	std::unique_ptr<ValueBox> sampleRoot_;
-	std::unique_ptr<ValueBox> sampleLoop_; ///< Off / Forward / Ping-pong: every choice shown before one is taken (its menu)
+	std::unique_ptr<SegmentedControl> sampleLoop_; ///< Off / Forward / Ping-pong: every choice on the face
 	size_t smpRootAt_ = static_cast<size_t>(-1), smpStartAt_ = static_cast<size_t>(-1), smpEndAt_ = static_cast<size_t>(-1), smpLoopAt_ = static_cast<size_t>(-1);
 	std::string sampleLine_;
 	/// **WHAT THE TWO SAMPLE PICTURES (the mini wave and the strip) LAST DREW**: compared, never assumed. A swap to another file of the same name leaves the line

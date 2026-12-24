@@ -136,6 +136,14 @@ double DeviceSpectrumSource::f0() const {
 	return shaperF0(settings(), false, 0.0); // before a reading: C3 raised by Offset
 }
 
+std::optional<double> DeviceSpectrumSource::cutoffSetF0() const {
+	const Settings s = settings();
+	if (!s.keyTrack) {
+		return std::nullopt;
+	}
+	return shaperF0(s, false, 0.0);
+}
+
 bool DeviceSpectrumSource::master() const { return field(static_cast<size_t>(Param::Enabled)) >= 0.5f; }
 
 bool DeviceSpectrumSource::filterOpen(size_t slot, int filter) const {

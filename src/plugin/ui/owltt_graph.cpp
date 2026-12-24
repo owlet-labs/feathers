@@ -18,6 +18,7 @@
 
 #include "plugin/ui/value_announce.h"
 #include "plugin/ui/owltt_graph.h"
+#include "plugin/ui/key_ghost.h"
 
 #include "plugin/gui_bridge.h"
 #include "plugin/ui/diagnostic.h"
@@ -362,20 +363,18 @@ OwlttGraph::OwlttGraph(backplane::DeviceHost& host, DeviceInstanceId id, Notifie
 			return;
 		}
 		if (dragState_.hit == ThresholdHit::kLowCrossover || dragState_.hit == ThresholdHit::kHighCrossover) {
-			const double note = noteHz();
 			if (combMode()) {
-				// IN COMB the handle is the knob on its own lane scale, and while a note is tracked its ratio snaps to the detents.
+				// IN COMB the handle is the knob on its own lane scale, and with Key Track on its ratio snaps to the detents.
 				const bool high = dragState_.hit == ThresholdHit::kHighCrossover;
 				double knob = combLaneKnob(e.position.x, high);
-				if (note > 0.0) {
+				if (control(static_cast<size_t>(owltt::Param::KeyTrack)).value() >= 0.5) {
 					knob = owltt::combKnobOfRatio(owltt::combSnapRatio(owltt::combRatioOfKnob(knob, high)), high);
 				}
 				ctrl.setValue(knob);
 				redraw();
 				return;
 			}
-			const double hz = static_cast<double>(xToHz(e.position.x, plot()));
-			ctrl.setValue(note > 0.0 ? owltt::kCrossoverKeyRefHz * hz / note : hz);
+			ctrl.setValue(static_cast<double>(xToHz(e.position.x, plot())));
 			redraw();
 			return;
 		}
@@ -578,7 +577,10 @@ OwlttGraph::BottomText OwlttGraph::bottomText() const {
 			                           + (note > 0.0 ? owltt::combRatioText(owltt::combRatioOfKnob(knob, high)) : frequencyText(static_cast<float>(owltt::combSpacingHz(knob, high))));
 		}
 		else {
-			out.frequencyText[which] = frequencyText(static_cast<float>(cornerHz(which)));
+			// THE HANDLE'S OWN VALUE: while a note is tracked, the offset from it (the knob's words); else its Hz.
+			DeviceControl& c = control(static_cast<size_t>(which == 0 ? owltt::Param::LowCrossover : owltt::Param::HighCrossover));
+			out.frequencyText[which] = noteHz() > 0.0 ? std::string(which == 0 ? "f1 " : "f2 ") + c.text()
+			                                          : frequencyText(static_cast<float>(c.value()));
 		}
 		const float w = widthOf(out.frequencyText[which]);
 		const float y = lane.width() > 0.0f ? lane.y() + (lane.height() - kRowHeight) * 0.5f : whole.y() + 2.0f;
@@ -953,6 +955,15 @@ float OwlttGraph::bandEdge(size_t band) const {
 		const visage::Bounds box = plot();
 		return box.x() + box.width() * static_cast<float>(band + 1) / 3.0f;
 	}
+	// THE LINE AT THE SET VALUE, whatever note plays; where the note puts the split is the ghost.
+	const auto param = band == 0 ? owltt::Param::LowCrossover : owltt::Param::HighCrossover;
+	return hzToX(static_cast<float>(control(static_cast<size_t>(param)).value()), plot());
+}
+
+std::optional<float> OwlttGraph::ghostX(size_t band) const {
+	if (combMode() || !(noteHz() > 0.0)) {
+		return std::nullopt; // the comb's lanes are knob scales: nothing on them moves with a note
+	}
 	return hzToX(static_cast<float>(cornerHz(band)), plot());
 }
 
@@ -1182,15 +1193,14 @@ ModHandle& OwlttGraph::crossoverMod(size_t which) const {
 	if (!crossoverModBuilt_) {
 		for (size_t i = 0; i < 2; ++i) {
 			const auto param = i == 0 ? owltt::Param::LowCrossover : owltt::Param::HighCrossover;
-			// A CONTROL VALUE TO AN X: the same road `bandEdge` draws the line by — the corner the value runs at
-			// (key-tracked while a note is heard), on the plot's frequency axis. No second formula.
+			// A CONTROL VALUE TO AN X: the same road `bandEdge` draws the line by — the set value on the plot's
+			// frequency axis. No second formula.
 			crossoverMod_[i] = ModHandle({ ModHandleAxis {
 			    &control(static_cast<size_t>(param)), true, [this, i](double value) {
-				    const double note = noteHz();
 				    if (combMode()) {
 					    return combLaneX(value, i == 1);
 				    }
-				    return hzToX(static_cast<float>(owltt::trackedCrossoverHz(value, note > 0.0, note)), plot());
+				    return hzToX(static_cast<float>(value), plot());
 			    } } });
 		}
 		crossoverModBuilt_ = true;
@@ -1348,7 +1358,7 @@ OwlttGraph::Meters OwlttGraph::meters() const {
 }
 
 bool OwlttGraph::update() {
-	// THE TABLE FOLLOWS THE CROSSOVERS: its columns are the bands, which move with a drag, a route or a tracked note.
+	// THE TABLE FOLLOWS THE CROSSOVERS: its columns are the bands, which move with a drag or a route.
 	if (editor_ && (bandEdge(0) != tableEdges_[0] || bandEdge(1) != tableEdges_[1])) {
 		layoutTable();
 		redraw();
@@ -1356,6 +1366,11 @@ bool OwlttGraph::update() {
 	// A ROUTED SOURCE THAT MOVES A HANDLE'S CONTROL REPAINTS THE PLOT (its live dot is drawn from that value); a plot with nothing
 	// routed reads the same numbers every tick and repaints nothing.
 	const bool modulationMovedNow = modulationMoved();
+	// THE GHOSTS AND THE READOUTS FOLLOW THE NOTE.
+	if (const double note = noteHz(); note != drawnNote_) {
+		drawnNote_ = note;
+		redraw();
+	}
 	const Meters now = meters();
 	// FIELD BY FIELD. A memcmp would be tempting and wrong: the struct
 	// has padding after the bool, and padding is not required to hold any particular value.
@@ -1393,6 +1408,13 @@ void OwlttGraph::draw(visage::Canvas& canvas) {
 	canvas.setColor(withAlpha(kLine, 0.8f));
 	canvas.segment(xLow, whole.y(), xLow, whole.bottom(), 1.0f, true);
 	canvas.segment(xHigh, whole.y(), xHigh, whole.bottom(), 1.0f, true);
+	for (size_t band = 0; band < 2; ++band) {
+		if (const std::optional<float> ghost = ghostX(band); ghost.has_value()) {
+			// The window has room to say where in Hz; the card draws the line alone.
+			drawKeyGhost(canvas, *ghost, xover.y(), xover.bottom(), rail().width() > 0.0f ? frequencyText(static_cast<float>(cornerHz(band))) : std::string(),
+			             xover.y() + 2.0f + static_cast<float>(band) * 12.0f, whole.right());
+		}
+	}
 	// IN COMB: THE THREE BANDS' RESPONSE CURVES, OVERLAID ACROSS THE FULL PLOT behind every column's strips and handles, one colour per band (`combLayers`).
 	// Faint guides at the harmonics first, so the teeth read against them; then a translucent fill and a line per band, so where two cross both stay visible.
 	if (combMode()) {

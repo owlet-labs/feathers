@@ -168,6 +168,8 @@ public:
 	[[nodiscard]] int redrawsForTest() const { return redraws_; }
 	/// Where a handle is drawn, or nothing when it is not (its operator off, the master off, the panel dead).
 	[[nodiscard]] std::optional<visage::Point> handleForTest(Handle h) const;
+	/// Where the played note puts a key-tracked filter whose handle stays at its set value (not grabbable).
+	[[nodiscard]] std::optional<float> ghostXForTest(Handle h) const { return ghostX(h); }
 	/// Whether a drag on `h` moves its control up and down as well as across.
 	[[nodiscard]] bool verticalForTest(Handle h) const { return vertical(h); }
 	/// The text drawn beside a handle (its value, in the units its control tracks).
@@ -206,6 +208,9 @@ private:
 	/// The tracked cutoff in Hz at the frame's note (spectral_shaper.cpp's trackedCutoff, restated over the param), of filter
 	/// `filter` (0 or 1).
 	[[nodiscard]] double trackedCutoffHz(int filter = 0) const;
+	/// Where filter `filter`'s handle stands: the set cutoff, with no played note in it (`cutoffSetF0`).
+	[[nodiscard]] double setCutoffHz(int filter = 0) const;
+	[[nodiscard]] std::optional<float> ghostX(Handle h) const;
 	/// Whether filter `filter` is a Bell (its handle's height is then its Gain).
 	[[nodiscard]] bool bell(int filter) const;
 	/// The handles in the order they are drawn and offered to a press: the selected filter's LAST, so it paints in front.

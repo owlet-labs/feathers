@@ -30,6 +30,7 @@
 
 #include <array>
 #include <memory>
+#include <optional>
 #include <vector>
 
 // THE DISPERSER'S PICTURE — group delay against frequency, the curve a transient is smeared along.
@@ -40,8 +41,8 @@
 // stereo LFOs, drawn at their centre). The caption says the second half on the face.
 //
 // **THE FREQ HANDLE IS ON THE CURVE'S OWN AXIS.** A press anywhere on the plot places the centre under the
-// pointer and a drag moves it — Freq when Key Track is off, Offset from the note when it is on (with no note
-// yet, the Offset knob read as the absolute knob it is on the hardware). With a source armed the same press is
+// pointer and a drag moves it — Freq when Key Track is off, Offset when it is on. The Offset's handle stands where
+// the knob alone puts it (read as an absolute knob), whatever note plays; the note's centre is a ghost. With a source armed the same press is
 // a ROUTE drag, `Knob`'s gesture, and the reach is drawn along the axis — the plot is a control and keeps a
 // control's whole modulation display.
 //
@@ -96,8 +97,9 @@ public:
 	[[nodiscard]] double delayMsForTest(size_t i, int channel) const noexcept {
 		return channel == 0 ? delayL_[i] : delayR_[i];
 	}
-	/// Where the handle sits, in the frame's x.
-	[[nodiscard]] float markerXForTest() const noexcept { return hzToX(model_.markerHz); }
+	/// Where the handle sits, in the frame's x, and where the played note puts the centre while Key Track has one.
+	[[nodiscard]] float markerXForTest() const noexcept { return hzToX(handleHz()); }
+	[[nodiscard]] std::optional<float> ghostXForTest() const noexcept { return ghostX(); }
 	[[nodiscard]] float hzToXForTest(double hz) const noexcept { return hzToX(hz); }
 	[[nodiscard]] double xToHzForTest(float x) const noexcept { return xToHz(x); }
 	/// THE CONTROL A DRAG ON THE AXIS WRITES — Freq, or Offset when Key Track is on.
@@ -135,6 +137,8 @@ private:
 	[[nodiscard]] float pixelsPerQOctave() const noexcept;
 	[[nodiscard]] float plotTop() const noexcept;
 	[[nodiscard]] float plotFoot() const noexcept;
+	[[nodiscard]] double handleHz() const noexcept;
+	[[nodiscard]] std::optional<float> ghostX() const noexcept;
 	/// THE VALUE A PRESS AT `x` WRITES into the dragged control.
 	[[nodiscard]] double valueForX(float x) const noexcept;
 	void recompute(const fx::disperser::Settings& s, const fx::disperser::Settings& sMod, bool haveNote, double note,

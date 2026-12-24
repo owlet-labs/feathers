@@ -1330,6 +1330,39 @@ TEST_CASE("Spectral's card: the filter handle is the drawer's — it writes the 
 	(void)d.card->updateContent();
 	CHECK_FALSE(plot.verticalForTest(P::Handle::Filter));
 }
+TEST_CASE("Spectral's card with Key Track on: the filter handle stays at Offset's f0 under any note, the ghost is on the note, and a drag writes the same cutoff") {
+	DynCardFixture<ui::SpectralCard> d(spx::kTraits.tag);
+	d.set(static_cast<size_t>(spx::Param::FilterOn), 1.0f);
+	d.set(static_cast<size_t>(spx::Param::KeyTrack), 1.0f);
+	d.set(static_cast<size_t>(spx::Param::KeyOffset), 12.0f);
+	ui::SpectrumPlot& plot = d.card->plotForTest();
+	using P = ui::SpectrumPlot;
+	std::array<float, 2> drawn {};
+	std::array<float, 2> written {};
+	const std::array<float, 2> notes { 220.0f, 880.0f };
+	for (size_t n = 0; n < notes.size(); ++n) {
+		d.set(static_cast<size_t>(spx::Param::FilterCutoff), static_cast<float>(std::log2(1200.0)));
+		std::array<float, spx::kReadingCount> r {};
+		r[spx::kReadingF0] = 2.0f * notes[n]; // the note, raised the twelve semitones of Offset
+		r[spx::kReadingPlaying] = 1.0f;
+		d.publish(r);
+		(void)d.card->updateContent();
+		REQUIRE(plot.frameForTest().f0 == doctest::Approx(2.0 * notes[n]));
+		const auto grab = plot.handleForTest(P::Handle::Filter);
+		REQUIRE(grab.has_value());
+		drawn[n] = grab->x;
+		CHECK(grab->x == doctest::Approx(plot.hzToX(2400.0)).epsilon(1e-4)); // 1200 Hz at C3 raised an octave
+		REQUIRE(plot.ghostXForTest(P::Handle::Filter).has_value());
+		CHECK(*plot.ghostXForTest(P::Handle::Filter) == doctest::Approx(plot.hzToX(1200.0 * 2.0 * notes[n] / kC3)).epsilon(1e-4));
+		plot.pressForTest(*grab);
+		plot.dragForTest({ plot.hzToX(1000.0), grab->y });
+		plot.releaseForTest();
+		written[n] = d.f.deviceHost.fieldAt(d.device, static_cast<size_t>(spx::Param::FilterCutoff));
+	}
+	CHECK(drawn[0] == drawn[1]);
+	CHECK(written[0] == written[1]);
+	CHECK(written[0] == doctest::Approx(std::log2(500.0)).epsilon(1e-3));
+}
 TEST_CASE("Spectral's window: the Draw tool paints the device's curve, stored in dB, the floor exact silence (the card has no Draw tool since C1)") {
 	DynCardFixture<ui::SpectralCard> d(spx::kTraits.tag);
 	ui::WidgetRegistry registry;

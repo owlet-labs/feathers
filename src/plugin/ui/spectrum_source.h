@@ -27,6 +27,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <span>
 #include <vector>
 
@@ -63,6 +64,9 @@ public:
 	[[nodiscard]] virtual size_t slots() const = 0;
 	/// Whether this source has control `c` at all.
 	[[nodiscard]] virtual bool has(SpectralControl c) const = 0;
+	/// THE f0 A SET CUTOFF IS DRAWN AT while Key Track moves it, so its handle stays where the set value puts it
+	/// (docs/design/device-ui.md): a note-free one. Nothing when the frame's f0 is already note-free.
+	[[nodiscard]] virtual std::optional<double> cutoffSetF0() const { return ::feathers::spectral::kKeyTrackPivotHz; }
 	/// The master switch: the drawer's, or the device's Enabled.
 	[[nodiscard]] virtual bool master() const = 0;
 	/// Control `c` of set `slot`, in the drawer's units (log2 Hz for a cutoff, a Choice's index, a switch's 0/1).

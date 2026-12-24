@@ -9582,22 +9582,39 @@ TEST_CASE("spectrum plot: each handle sits at its control's value, and a drag wr
 		CHECK(drawerValue(f, SpectralControl::FilterCutoff) == doctest::Approx(std::log2(800.0)).epsilon(1e-4));
 		CHECK(drawerValue(f, SpectralControl::FilterResonance) == doctest::Approx(0.5).epsilon(1e-4));
 	}
-	SUBCASE("the filter corner: Key Track on, harmonics, and the pointer is the TRACKED corner") {
+	SUBCASE("the filter corner: Key Track on, the handle stays at the set value and the note's corner is a ghost") {
 		f.set(drawerParam(0, SpectralControl::FilterOn), 1.0);
 		f.set(drawerParam(0, SpectralControl::FilterKeyTrack), 1.0);
+		constexpr double kPivot = feathers::spectral::kKeyTrackPivotHz;
+		std::array<float, 2> drawn {};
+		std::array<double, 2> written {};
+		const std::array<double, 2> notes { 220.0, 880.0 };
 		f.set(drawerParam(0, SpectralControl::FilterCutoff), std::log2(1000.0));
-		f.update();
-		const double tracked = 1000.0 * kF0 / feathers::spectral::kKeyTrackPivotHz;
-		const auto at = plot.handleForTest(Handle::Filter);
-		REQUIRE(at.has_value());
-		CHECK(at->x == doctest::Approx(plot.hzToX(tracked)));
-		char want[32];
-		std::snprintf(want, sizeof(want), "LP \xc3\x97%.1f", tracked / kF0);
-		CHECK(plot.labelForTest(Handle::Filter) == want);
-		dragHandle(f, plot, Handle::Filter, { plot.hzToX(kF0 * 8.0), at->y });
-		// the corner lands at harmonic 8: the param is that, before Key Track moves it
-		CHECK(drawerValue(f, SpectralControl::FilterCutoff)
-		      == doctest::Approx(std::log2(kF0 * 8.0) - std::log2(kF0 / feathers::spectral::kKeyTrackPivotHz)).epsilon(1e-4));
+		for (size_t n = 0; n < notes.size(); ++n) {
+			(void)f.bridge.publishPlot(plotFrameAt(notes[n]));
+			f.update();
+			const auto at = plot.handleForTest(Handle::Filter);
+			REQUIRE(at.has_value());
+			drawn[n] = at->x;
+			CHECK(at->x == doctest::Approx(plot.hzToX(1000.0)));
+			REQUIRE(plot.ghostXForTest(Handle::Filter).has_value());
+			CHECK(*plot.ghostXForTest(Handle::Filter) == doctest::Approx(plot.hzToX(1000.0 * notes[n] / kPivot)));
+			char want[32];
+			std::snprintf(want, sizeof(want), "LP \xc3\x97%.1f", 1000.0 / kPivot);
+			CHECK(plot.labelForTest(Handle::Filter) == want);
+		}
+		// THE SAME DRAG AT EITHER NOTE (the second from somewhere else, so it has to write).
+		for (size_t n = 0; n < notes.size(); ++n) {
+			(void)f.bridge.publishPlot(plotFrameAt(notes[n]));
+			f.update();
+			const float y = plot.handleForTest(Handle::Filter)->y;
+			dragHandle(f, plot, Handle::Filter, { plot.hzToX(500.0), y });
+			dragHandle(f, plot, Handle::Filter, { plot.hzToX(2000.0), y });
+			written[n] = drawerValue(f, SpectralControl::FilterCutoff);
+		}
+		CHECK(drawn[0] == drawn[1]);
+		CHECK(written[0] == written[1]);
+		CHECK(written[0] == doctest::Approx(std::log2(2000.0)).epsilon(1e-4));
 	}
 	SUBCASE("the comb tooth: harmonics across, depth down") {
 		f.set(drawerParam(0, SpectralControl::CombOn), 1.0);

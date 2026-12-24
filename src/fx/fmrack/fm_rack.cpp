@@ -388,14 +388,11 @@ public:
 		// An Oscillator of kind Wavetable reads its table exactly as the Wavetable device does: the built-in, or what its holder adopted at the drain.
 		c.slot[laneIndex] = fmsource::slotControlsOfOscillator(s, heldOsc.storage.get());
 		rightEars(laneIndex, at, voice, c.slot[laneIndex]);
-		if (!s.poly) {
-			c.slot[laneIndex].parts = 1; // Poly off plays no stack
-		}
 		fmsource::addWarpRoutes(c, laneIndex, s);
 		return true;
 	}
 
-	/// **WHAT A LANE'S OSCILLATOR STACKS**, as its engine resolved the row this block: the parts a note plays (0 for a lane that renders nothing: no oscillator, or switched off; a Poly-off one plays one), and whether its Spread can be above 0
+	/// **WHAT A LANE'S OSCILLATOR STACKS**, as its engine resolved the row this block: the parts a note plays (0 for a lane that renders nothing: no oscillator, or switched off; a Poly-off one plays its stack too: it renders in the same voice kernel), and whether its Spread can be above 0
 	/// for some voice (the knob is up, or any modulation route reaches it: the route's value is per voice, so the base cannot say). Valid after the lane's drain.
 	struct LaneStack {
 		int parts = 0;
@@ -425,9 +422,6 @@ public:
 		const fmsource::Settings s = fmsource::stateOf(row, count);
 		if (!s.enabled) {
 			return {};
-		}
-		if (!s.poly) {
-			return { 1, false };
 		}
 		LaneStack k { s.stackCount, s.stackSpread > 0.0f || reaches(static_cast<size_t>(fmsource::Param::StackSpread)) };
 		k.warp = s.warp;

@@ -1276,7 +1276,11 @@ enum class Holder { None, Chain, Rack, RackLane };
 ContainerRun runThroughContainer(Holder holder, int block) {
 	namespace rk = feathers::rack;
 	SynthRig rig;
-	const char* holderTag = holder == Holder::Chain ? rk::kDeviceDescriptor.traits.tag : rk::parallel::kDescriptor.traits.tag;
+	// THE TAG IN A BUFFER OF THE WIDTH `sameTag` COMPARES: a tag shorter than `device::kTagBytes` ends at its NUL, but picked
+	// between two literals here the compiler sees a five-byte array read at eight and refuses it (-Werror=array-bounds).
+	char holderTag[feathers::device::kTagBytes + 1] {};
+	std::strncpy(holderTag, holder == Holder::Chain ? rk::kDeviceDescriptor.traits.tag : rk::parallel::kDescriptor.traits.tag,
+	             feathers::device::kTagBytes);
 	if (holder == Holder::None) {
 		rig.chain.device[0].row = arpRow(60, arp::Settings {});
 		rig.chain.device[1].row = drumRow(61);

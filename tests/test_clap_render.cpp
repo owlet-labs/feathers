@@ -13209,8 +13209,8 @@ TEST_CASE("an Oscillator of kind Sample, One-shot, in the Synth's lane sounds it
 		// THE BUS UTILITY IS TRANSPARENT: the same onset block, and the same level block by block. THE TOLERANCES, FROM THE SHARE MATH: behind the utility the Oscillator is a fan-out, which adds
 		// the sound at the note's share e (`runFanDevice`: weight w = e/sum = 1, collapse c = max(w, e) = 1, sound ratio r = e/c = e); alone it is added before the voice's own gain, which is the same
 		// e. With one note and a steady share they are the same product up to float rounding, so a block in the steady stretch (6..26) agrees to 1e-4 of the 0.25 file. The share moves only in the
-		// attack and the release (the voice's 2 ms edges, under one 64-sample chunk): the fan ramps its weights linearly across the chunk where the voice gain ramps per sample, so a block holding
-		// an edge may differ by at most the edge's chunk, 64 of 256 samples of the 0.25 file = 0.0625.
+		// attack and the release (the voice's 2 ms edges, 96 samples at 48 kHz): the fan ramps its weights linearly across the chunk where the voice gain ramps per sample, so a block holding
+		// an edge may differ by at most the edge's length, 96 of 256 samples of the 0.25 file = 0.09375 (measured 0.0777).
 		CHECK(onsets[0] == onsets[1]);
 		double steadyWorst = 0.0, edgeWorst = 0.0;
 		for (size_t b = 0; b < runs[0].size() / kSamplerBlock; ++b) {
@@ -13220,10 +13220,10 @@ TEST_CASE("an Oscillator of kind Sample, One-shot, in the Synth's lane sounds it
 			const double c = blockMean(runs[1], bi, bi + 1);
 			const bool steady = bi >= 6 && bi < 26;
 			(steady ? steadyWorst : edgeWorst) = std::max(steady ? steadyWorst : edgeWorst, std::fabs(a - c));
-			CHECK(std::fabs(a - c) < (steady ? 1e-4 : 0.0625));
+			CHECK(std::fabs(a - c) < (steady ? 1e-4 : 0.09375));
 		}
 		MESSAGE("mode " << mode << ": Sampler level " << level << " onset " << referenceOnset << "; Oscillator alone " << means[0] << " onset " << onsets[0] << ", behind the utility " << means[1]
-		        << " onset " << onsets[1] << "; worst steady block difference " << steadyWorst << " (bound 1e-4), worst edge block " << edgeWorst << " (bound 0.0625)");
+		        << " onset " << onsets[1] << "; worst steady block difference " << steadyWorst << " (bound 1e-4), worst edge block " << edgeWorst << " (bound 0.09375)");
 		CHECK(means[1] == doctest::Approx(means[0]).epsilon(0.001));
 	}
 }

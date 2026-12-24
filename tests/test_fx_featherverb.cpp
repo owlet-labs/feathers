@@ -1344,19 +1344,49 @@ TEST_CASE("Aurora's shift holds still at Character 0, at any Matrix") {
 	}
 }
 
-TEST_CASE("Aurora's shift wanders about what Matrix sets, averages back to it, and Matrix sets how far") {
+TEST_CASE("Aurora's shift wanders about zero with nothing added, and Matrix sets only how far") {
 	const float quick = characterPulling(true);
 	for (const float matrix : { 0.0f, 1.0f }) {
 		CAPTURE(matrix);
 		fv::Aurora a = wanderer(quick, matrix);
-		const double base = matrix == 0.0f ? 0.25 : 12.0;
 		const double size = matrix == 0.0f ? 0.5 : 6.0;
 		CHECK(a.wanderHzForTest() == doctest::Approx(size));
-		const Wander w = measure(shiftOver(a, 600.0), base);
+		// THE WHOLE SHIFT, over ten minutes: no upward base is left in it (at Matrix full that base was 12 Hz).
+		const Wander w = measure(shiftOver(a, 600.0), 0.0);
 		CHECK(std::fabs(w.mean) < 0.1 * size);
 		CHECK(w.sd == doctest::Approx(size).epsilon(0.2));
 		CHECK(w.peak <= 2.5 * size + 1.0e-4);
 	}
+}
+
+TEST_CASE("Aurora's walk starts upward, and a turn of Character mid-tail glides to it and back") {
+	// UPWARD AT FIRST, at the slowest pull.
+	fv::Aurora slow = wanderer(characterPulling(false), 1.0f);
+	for (const float hz : shiftOver(slow, 3.0)) {
+		REQUIRE(hz > 0.0f);
+	}
+	// FROM STILL, AT MATRIX FULL (12 Hz): no step of the shift is a jump, in or out.
+	fv::Aurora a = wanderer(0.0f, 1.0f);
+	std::vector<float> hz = shiftOver(a, 1.0);
+	fv::Aurora::Params p;
+	p.shift = 1.0f;
+	p.wander = characterPulling(true);
+	p.character = fv::characterBankOf(p.wander);
+	a.set(p);
+	const std::vector<float> in = shiftOver(a, 5.0);
+	hz.insert(hz.end(), in.begin(), in.end());
+	p.wander = 0.0f;
+	p.character = {};
+	a.set(p);
+	const std::vector<float> out = shiftOver(a, 8.0);
+	hz.insert(hz.end(), out.begin(), out.end());
+	float largest = 0.0f;
+	for (size_t i = 1; i < hz.size(); ++i) {
+		largest = std::max(largest, std::fabs(hz[i] - hz[i - 1]));
+	}
+	CHECK(largest < 0.7f);
+	CHECK(*std::min_element(in.begin(), in.end()) < 6.0f); // it did leave the still shift
+	CHECK(out.back() == 12.0f);                            // and came back to it exactly
 }
 
 TEST_CASE("Aurora's shift turns within a tail when pulled quickly and stays one way for long when pulled slowly") {
@@ -1366,16 +1396,16 @@ TEST_CASE("Aurora's shift turns within a tail when pulled quickly and stays one 
 	fv::Aurora slow = wanderer(slowAt, 0.0f);
 	CHECK(quick.pullSecondsForTest() == doctest::Approx(fv::Aurora::kPullFastSeconds).epsilon(0.05));
 	CHECK(slow.pullSecondsForTest() == doctest::Approx(fv::Aurora::kPullSlowSeconds).epsilon(0.1));
-	const Wander q = measure(shiftOver(quick, 600.0), 0.25);
-	const Wander s = measure(shiftOver(slow, 600.0), 0.25);
+	const Wander q = measure(shiftOver(quick, 600.0), 0.0);
+	const Wander s = measure(shiftOver(slow, 600.0), 0.0);
 	CHECK(q.turnSeconds < 2.5);
 	CHECK(s.turnSeconds > 10.0 * q.turnSeconds);
 	CHECK(s.longest > 30.0);
 	for (const float c : { 0.02f, 0.1f, 0.25f, 0.5f, 1.0f, 2.0f, 3.0f }) {
 		fv::Aurora a = wanderer(c, 0.0f);
-		const Wander w = measure(shiftOver(a, 600.0), 0.25);
-		std::printf("aurora Character %.2f: pull %5.2f s, typical swing %.2f Hz, peak %.2f, turns every %5.1f s, longest %5.1f s (Matrix 0)\n",
-		            c, a.pullSecondsForTest(), w.sd, w.peak, w.turnSeconds, w.longest);
+		const Wander w = measure(shiftOver(a, 600.0), 0.0);
+		std::printf("aurora Character %.2f: pull %5.2f s, typical swing %.2f Hz, peak %.2f, turns every %5.1f s, longest %5.1f s (Matrix 0; mean %+.3f)\n",
+		            c, a.pullSecondsForTest(), w.sd, w.peak, w.turnSeconds, w.longest, w.mean);
 	}
 }
 

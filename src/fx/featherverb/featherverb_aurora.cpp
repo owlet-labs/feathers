@@ -114,9 +114,12 @@ void Aurora::reset() noexcept {
 	hilbert_.realDelay = 0.0f;
 	phasor_ = 0.0;
 	noise_ = kWalkSeed;
-	walkRaw_ = 0.0;
-	walk_ = 0.0;
+	// UPWARD TO BEGIN WITH, one typical step of it: a slowly pulled shift reads as "just up" at first.
+	walkRaw_ = 1.0;
+	walk_ = 1.0;
 	walkTick_ = 0;
+	glide_ = 0.0f;
+	fresh_ = true;
 	hpState_ = 0.0f;
 	lpL_ = 0.0f;
 	lpR_ = 0.0f;
@@ -145,11 +148,12 @@ void Aurora::set(const Params& p) noexcept {
 	const float s = std::clamp(std::isfinite(p.shift) ? p.shift : 0.0f, -1.0f, 1.0f);
 	const float mag = 0.25f + 11.75f * s * s;
 	shiftHz_ = s < 0.0f ? -mag : mag;
-	// THE WANDER: Matrix sets its size, half a hertz to six, and Character (a triangle of its own) how hard it is pulled
-	// back: slowly, a tail sounds just up, or just down, for long stretches; quickly, it turns round within the tail. It
-	// fades in over the first of Character's travel, and at 0 there is none.
-	const float in = std::clamp((std::isfinite(p.wander) ? p.wander : 0.0f) / kWanderFadeIn, 0.0f, 1.0f);
-	wanderHz_ = in * (0.5f + 5.5f * s * s);
+	// THE WANDER: above Character 0 the shift is a random walk about ZERO, nothing added. Matrix sets how far it goes,
+	// half a hertz to six, and Character (a triangle of its own) how hard it is pulled back: slowly, a tail sounds just
+	// up, or just down, for long stretches; quickly, it turns round within the tail. The walk takes over from the still
+	// shift across the first of Character's travel.
+	wanderIn_ = std::clamp((std::isfinite(p.wander) ? p.wander : 0.0f) / kWanderFadeIn, 0.0f, 1.0f);
+	wanderHz_ = 0.5f + 5.5f * s * s;
 	pullSeconds_ = kPullSlowSeconds * std::pow(kPullFastSeconds / kPullSlowSeconds, std::min(1.0f, std::fabs(t[4])));
 
 	diffusionGain_ = 0.25f + 0.45f * unit(p.diffusion + 0.2f * t[2]);
@@ -173,6 +177,10 @@ void Aurora::stepWalk() noexcept {
 	walkRaw_ = keep * walkRaw_ + std::sqrt(1.0 - keep * keep) * g;
 	// SMOOTHED over a quarter of the pull, so the shift glides.
 	walk_ += -std::expm1(-4.0 * dt / static_cast<double>(pullSeconds_)) * (walkRaw_ - walk_);
+	glide_ += static_cast<float>(-std::expm1(-dt / static_cast<double>(kWanderGlideSeconds))) * (wanderIn_ - glide_);
+	if (std::fabs(wanderIn_ - glide_) < 1.0e-4f) {
+		glide_ = wanderIn_; // arrives: at Character 0 the shift is exactly the still one again
+	}
 }
 
 float Aurora::readLine(const Line& line, float delay) const noexcept {
@@ -196,11 +204,16 @@ void Aurora::run(const int32_t* input, int32_t* outL, int32_t* outR, size_t fram
 	}
 	// THE SHIFTER'S OSCILLATOR AS A ROTATING PHASOR, re-anchored from the phase once per call so it cannot drift in
 	// magnitude: no trigonometry per sample.
-	const bool wandering = wanderHz_ > 0.0f;
+	if (fresh_) {
+		glide_ = wanderIn_;
+		fresh_ = false;
+	}
+	const bool wandering = wanderIn_ > 0.0f || glide_ > 0.0f;
 	// The walk's smoothed variance is 4/5 of the raw's; the factor makes `wanderHz_` its typical size again.
-	const auto shiftNow = [this, wandering] {
-		return static_cast<double>(shiftHz_)
-		       + (wandering ? static_cast<double>(wanderHz_) * std::clamp(1.118 * walk_, -2.5, 2.5) : 0.0);
+	const auto shiftNow = [this] {
+		const double share = static_cast<double>(glide_);
+		return (1.0 - share) * static_cast<double>(shiftHz_)
+		       + share * static_cast<double>(wanderHz_) * std::clamp(1.118 * walk_, -2.5, 2.5);
 	};
 	double hz = shiftNow();
 	double step = hz / sampleRate_;

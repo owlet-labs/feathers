@@ -45,8 +45,8 @@ inline const char* tipFor(Param p, int sizeMode, int convMode) {
 			return "In Sky and Vast, where the tail builds and how it moves. It keeps turning, and the mark beside it "
 			       "shows which lap";
 		case 6: // Aurora
-			return "In Aurora, lets its shift wander up and down and sets how quickly it is pulled back, with a little more "
-			       "diffusion and damping. It keeps turning, and the mark beside it shows which lap";
+			return "In Aurora, turns its still shift into one that wanders up and down about zero, and sets how quickly it is "
+			       "pulled back, with a little more diffusion and damping. It keeps turning, and the mark beside it shows which lap";
 		case kOwlMenu:
 			return "In Owl, how far and how fast the tail blooms. It keeps turning, and the mark beside it shows which lap";
 		default:
@@ -57,7 +57,7 @@ inline const char* tipFor(Param p, int sizeMode, int convMode) {
 		           ? "Up to 50 ms before the reverb starts. In Owl it also sets how fast the tail swells"
 		           : "Up to 50 ms before the reverb starts";
 	case Param::Matrix:
-		return sizeMode == kAuroraMenu ? "In Aurora, how fast the tail climbs as it rings, and how far its shift wanders" : nullptr;
+		return sizeMode == kAuroraMenu ? "In Aurora, how fast the tail climbs at Character 0; above it, how far the shift wanders either way" : nullptr;
 	case Param::ConvBlend:
 		switch (convMode) {
 		case kConvParallel:

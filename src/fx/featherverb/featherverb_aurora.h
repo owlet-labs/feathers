@@ -65,7 +65,8 @@ public:
 		float hpfHz = 35.18f;   ///< the input highpass's corner, Hz, as the core's (`Core::setHpfHz`)
 		float lpfHz = 20000.0f; ///< the output lowpass's corner, Hz, as the core's
 		float predelay = 0.0f;  ///< 0..1: up to 50 ms, as the core's
-		/// THE CHARACTER KNOB ITSELF: 0 holds the shift still; above it the shift wanders (fully from `kWanderFadeIn`).
+		/// THE CHARACTER KNOB ITSELF: 0 holds the shift still at what `shift` says; above it the shift is a walk about zero
+		/// (wholly from `kWanderFadeIn`), and `shift` sets only how far it goes.
 		float wander = 0.0f;
 		/// CHARACTER'S TRIANGLES (`characterBankOf`): [0] line drift, [4] how hard the wandering shift is pulled back, [2] diffusion,
 		/// [3] damping tilt, [6] width — all zero at Character 0.
@@ -83,19 +84,20 @@ public:
 	[[nodiscard]] float shiftHzForTest() const noexcept { return shiftHz_; }
 	[[nodiscard]] float rt60ForTest() const noexcept { return rt60_; }
 	/// THE SHIFT'S WANDER: its typical size (Hz), the pull's time constant (s), and the shift the last `run` ended on.
-	[[nodiscard]] float wanderHzForTest() const noexcept { return wanderHz_; }
+	[[nodiscard]] float wanderHzForTest() const noexcept { return wanderIn_ * wanderHz_; }
 	[[nodiscard]] float pullSecondsForTest() const noexcept { return pullSeconds_; }
 	[[nodiscard]] float lastShiftHzForTest() const noexcept { return lastShiftHz_; }
 
 	static constexpr int kLines = 4;
 	static constexpr int kDiffusers = 4;
 
-	/// **THE WANDERING SHIFT**: a smooth random walk about zero, added to what Matrix sets, and pulled back over a time
-	/// constant between these two. It moves on its own grid of samples, so where blocks are cut does not change it.
+	/// **THE WANDERING SHIFT**: a smooth random walk about zero, taking the place of the still shift, pulled back over a
+	/// time constant between these two. It moves on its own grid of samples, so where blocks are cut does not change it.
 	static constexpr float kPullSlowSeconds = 30.0f;
 	static constexpr float kPullFastSeconds = 0.5f;
 	static constexpr int kWanderGrid = 64;
-	static constexpr float kWanderFadeIn = 0.05f; ///< Character, from which the wander is at its full size
+	static constexpr float kWanderFadeIn = 0.05f; ///< Character, from which the walk has wholly taken over
+	static constexpr float kWanderGlideSeconds = 0.5f; ///< how a turn of Character is taken up, so the shift never jumps
 
 private:
 	struct Line {
@@ -138,6 +140,8 @@ private:
 	double walkRaw_ = 0.0; // unit variance, pulled to zero
 	double walk_ = 0.0;    // the same, smoothed
 	int walkTick_ = 0;
+	float glide_ = 0.0f;  // the walk's share of the shift now, on its way to `wanderIn_`
+	bool fresh_ = true;   // nothing run since `reset`: the share starts where it is asked, with nothing to glide from
 	void stepWalk() noexcept;
 	float hpState_ = 0.0f;
 	float lpL_ = 0.0f;
@@ -146,6 +150,7 @@ private:
 	// THE CONTROLS, AS THE LOOP READS THEM
 	float shiftHz_ = 0.25f;
 	float wanderHz_ = 0.0f;
+	float wanderIn_ = 0.0f;
 	float pullSeconds_ = kPullSlowSeconds;
 	float lastShiftHz_ = 0.25f;
 	float rt60_ = 1.2f;

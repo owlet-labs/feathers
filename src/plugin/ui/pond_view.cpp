@@ -21,6 +21,7 @@
 
 #include "plugin/ui/pond_view.h"
 
+#include "plugin/ui/mod_route_menu.h"
 #include "plugin/ui/plot_grid.h"
 #include "plugin/ui/theme.h"
 #include "plugin/ui/value_announce.h"
@@ -232,6 +233,15 @@ std::string PondView::labelOf(int handle, bool withValue) const {
 	return std::string(name) + " " + xOf(handle).text() + " · " + yOf(handle).text();
 }
 
+void PondView::refreshWatch() {
+	ModState* state = routingStateOf(*controls_[0]);
+	if (state == watched_) {
+		return;
+	}
+	watched_ = state;
+	watch_ = state != nullptr ? state->watch(this) : Watch {};
+}
+
 void PondView::offeredControls(std::vector<Offered>& out) const {
 	for (device::Modulatable* c : controls_) {
 		out.push_back({ c, Road::Gesture });
@@ -328,6 +338,7 @@ bool PondView::refresh() {
 }
 
 void PondView::draw(visage::Canvas& canvas) {
+	refreshWatch(); // a state installed after the card or window bound one is found here
 	const visage::Bounds plot = plotBounds();
 	if (plot.width() <= 0.0f || plot.height() <= 0.0f) {
 		return;

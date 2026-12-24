@@ -24,7 +24,9 @@
 #include "backplane/device_host.h"
 #include "device/modulatable.h"
 #include "fx/pond/pond_types.h"
+#include "plugin/ui/frame_watchers.h"
 #include "plugin/ui/mod_handle.h"
+#include "plugin/ui/mod_state.h"
 #include "plugin/ui/tooltip.h"
 
 #include <visage/ui.h>
@@ -87,6 +89,13 @@ public:
 	[[nodiscard]] int handleAt(visage::Point p) const;
 	[[nodiscard]] std::string labelOf(int handle, bool withValue) const;
 
+	/// **THE PICTURE WATCHES THE MODULATION STATE**, as every knob and box does (`OwlttGraph::refreshWatch`'s shape): arming or
+	/// disarming a source notifies the state's watchers, and a frame that is not one repaints only when something else asks — so
+	/// the handles' halo waited for a mouse move. Found through the nest-aware `routingStateOf` of the handles' own controls;
+	/// the card and the window call it once they have handed those controls the state, and `draw` again (a state installed
+	/// after that is found there).
+	void refreshWatch();
+
 	//-- what the picture draws: the test seam ---------------------------------------------------------------//
 	struct Model {
 		bool live = false;                                   ///< readings arrived
@@ -98,6 +107,8 @@ public:
 		int ringAge = kRingLife;                             ///< refreshes since the last hit; kRingLife: no ring
 	};
 	[[nodiscard]] const Model& modelForTest() const noexcept { return model_; }
+	/// WHAT A HANDLE'S MODULATION WILL PAINT (`ModHandle::plan`): the halo, each axis's stroke and dot.
+	[[nodiscard]] ModHandlePlan modPlanOf(int handle) const { return mods_[static_cast<size_t>(handle)].plan(); }
 
 private:
 	[[nodiscard]] device::Modulatable& xOf(int handle) const;
@@ -110,6 +121,8 @@ private:
 	DeviceInstanceId device_ = kNoInstance;
 	std::array<device::Modulatable*, 6> controls_ {}; ///< stone x y, left x y, right x y
 	std::array<ModHandle, kHandles> mods_ {};
+	Watch watch_;
+	const ModState* watched_ = nullptr;
 	int dragging_ = -1;
 	bool hovering_ = false;
 	int hovered_ = -1;

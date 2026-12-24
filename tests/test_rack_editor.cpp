@@ -85,6 +85,9 @@
 #include "plugin/ui/pond_card.h"
 #include "plugin/ui/pond_expanded.h"
 #include "fx/pond/pond_types.h"
+#include "plugin/ui/marble_card.h"
+#include "plugin/ui/marble_expanded.h"
+#include "fx/marble/marble_types.h"
 #include "rack/rack_bridge.h"
 #include "rack/rack_engine.h"
 
@@ -8203,6 +8206,146 @@ TEST_CASE("Murmuration's Arp and Motion are mode cells: short names on the face,
 	CHECK(motion->boxFor(static_cast<size_t>(mur::Param::Glint))->control().value() == doctest::Approx(7.5));
 }
 
+TEST_CASE("Murmuration's card: the flock's handles are modulation targets - an arm reaches and lights them, an armed press routes along the handle's own axis") {
+	namespace mur = fx::murmuration;
+	Fixture f;
+	f.editor.setBounds(0, 0, rack::RackEditor::kWidth, kEditorHeight);
+	const DeviceInstanceId id = f.add(mur::kTraits.tag);
+	REQUIRE(id != kNoInstance);
+	f.editor.syncCards();
+	f.editor.resized();
+	auto* card = dynamic_cast<ui::MurmurationCard*>(f.editor.cardOfDeviceForTest(id));
+	REQUIRE(card != nullptr);
+	ui::FlockView* view = card->viewForTest();
+	REQUIRE(view != nullptr);
+	using H = ui::FlockView::Handle;
+	const int handles[] = { H::WingspanRight, H::WingspanLeft, H::AltitudeTop, H::AltitudeBottom, H::ReactionRim };
+	// THE PICTURE IS ON THE MODULATION STATE'S WATCHERS, as every knob and box is: an arm or disarm repaints it, so the
+	// halo shows when the source is armed and not at the next mouse move. A repaint cannot be seen headlessly; the
+	// subscription is what a case can check (`FrameWatchers::watches`).
+	CHECK(f.mod.watches(view));
+	// NOTHING ARMED (Grains, the default: Altitude is live): every handle a destination, and quiet.
+	for (const int h : handles) {
+		CAPTURE(h);
+		const ui::ModHandlePlan quiet = view->modPlanOf(h);
+		REQUIRE(quiet.axes.size() == 1);
+		CHECK(quiet.axes[0].offered);
+		CHECK_FALSE(quiet.halo);
+		CHECK_FALSE(quiet.axes[0].hasStroke);
+		// EACH HANDLE'S OWN MAP PUTS ITS BASE WHERE THE HANDLE IS DRAWN — the mirrored left and bottom ones too, so a
+		// stroke starts at the handle it belongs to and not at its partner across home.
+		const visage::Point c = view->handleCentre(h);
+		CHECK(quiet.axes[0].base == doctest::Approx(h == H::AltitudeTop || h == H::AltitudeBottom ? c.y : c.x));
+	}
+	// ARMED: every handle lights.
+	const backplane::Source macro = backplane::Source::core(0);
+	const auto dest = [&](mur::Param p) { return backplane::Destination::control(id, static_cast<size_t>(p)); };
+	f.mod.focus(macro);
+	(void)f.mod.arm(true);
+	REQUIRE(f.mod.armed());
+	REQUIRE(f.bridge.mayRoute(macro, dest(mur::Param::Wingspan)));
+	for (const int h : handles) {
+		CAPTURE(h);
+		CHECK(view->modPlanOf(h).halo);
+	}
+	const auto at = [](visage::Point p) {
+		visage::MouseEvent e;
+		e.position = p;
+		return e;
+	};
+	const auto field = [&](mur::Param p) { return f.bridge.fieldAt(id, static_cast<size_t>(p)); };
+	SUBCASE("Wingspan's right handle: more Wingspan sits further right, so a drag right is more; the value does not move") {
+		const visage::Point c = view->handleCentre(H::WingspanRight);
+		const float before = field(mur::Param::Wingspan);
+		view->onMouseDown().callback(at(c));
+		view->onMouseDrag().callback(at({ c.x + 20.0f, c.y }));
+		view->onMouseUp().callback(at({ c.x + 20.0f, c.y }));
+		f.bridge.drain();
+		CHECK(f.bridge.routeAmount(macro, dest(mur::Param::Wingspan))
+		      == doctest::Approx(ui::Knob::kRouteSeedAmount + 20.0f / ui::Knob::kRouteDragRange));
+		CHECK(field(mur::Param::Wingspan) == before);
+		CHECK(f.bridge.routeAmount(macro, dest(mur::Param::Altitude)) == 0.0f);
+		CHECK(view->modPlanOf(H::WingspanRight).axes[0].hasStroke);
+	}
+	SUBCASE("Altitude's top handle: more Altitude sits higher, so a drag up is more") {
+		const visage::Point c = view->handleCentre(H::AltitudeTop);
+		const float before = field(mur::Param::Altitude);
+		view->onMouseDown().callback(at(c));
+		view->onMouseDrag().callback(at({ c.x, c.y - 20.0f }));
+		view->onMouseUp().callback(at({ c.x, c.y - 20.0f }));
+		f.bridge.drain();
+		CHECK(f.bridge.routeAmount(macro, dest(mur::Param::Altitude))
+		      == doctest::Approx(ui::Knob::kRouteSeedAmount + 20.0f / ui::Knob::kRouteDragRange));
+		CHECK(field(mur::Param::Altitude) == before);
+		CHECK(f.bridge.routeAmount(macro, dest(mur::Param::Wingspan)) == 0.0f);
+		CHECK(view->modPlanOf(H::AltitudeTop).axes[0].hasStroke);
+	}
+	SUBCASE("Wingspan's left handle: more Wingspan sits further left, so a drag LEFT is more") {
+		const visage::Point c = view->handleCentre(H::WingspanLeft);
+		view->onMouseDown().callback(at(c));
+		view->onMouseDrag().callback(at({ c.x - 20.0f, c.y }));
+		view->onMouseUp().callback(at({ c.x - 20.0f, c.y }));
+		f.bridge.drain();
+		CHECK(f.bridge.routeAmount(macro, dest(mur::Param::Wingspan))
+		      == doctest::Approx(ui::Knob::kRouteSeedAmount + 20.0f / ui::Knob::kRouteDragRange));
+		const ui::ModHandlePlan plan = view->modPlanOf(H::WingspanLeft);
+		REQUIRE(plan.axes[0].hasStroke);
+		// THE STROKE RUNS OUTWARD FROM THE LEFT HANDLE: from its base to the left of it.
+		CHECK(plan.axes[0].strokeHi == doctest::Approx(c.x));
+		CHECK(plan.axes[0].strokeLo < c.x);
+	}
+	SUBCASE("Altitude's bottom handle: more Altitude sits lower, so a drag DOWN is more") {
+		const visage::Point c = view->handleCentre(H::AltitudeBottom);
+		view->onMouseDown().callback(at(c));
+		view->onMouseDrag().callback(at({ c.x, c.y + 20.0f }));
+		view->onMouseUp().callback(at({ c.x, c.y + 20.0f }));
+		f.bridge.drain();
+		CHECK(f.bridge.routeAmount(macro, dest(mur::Param::Altitude))
+		      == doctest::Approx(ui::Knob::kRouteSeedAmount + 20.0f / ui::Knob::kRouteDragRange));
+		const ui::ModHandlePlan plan = view->modPlanOf(H::AltitudeBottom);
+		REQUIRE(plan.axes[0].hasStroke);
+		CHECK(plan.axes[0].strokeLo == doctest::Approx(c.y));
+		CHECK(plan.axes[0].strokeHi > c.y);
+	}
+	SUBCASE("Reaction's handle: a press and release routes it at the seeded amount") {
+		const visage::Point c = view->handleCentre(H::ReactionRim);
+		view->onMouseDown().callback(at(c));
+		view->onMouseUp().callback(at(c));
+		f.bridge.drain();
+		CHECK(f.bridge.routeAmount(macro, dest(mur::Param::Reaction)) == doctest::Approx(ui::Knob::kRouteSeedAmount));
+		CHECK(f.bridge.routeAmount(macro, dest(mur::Param::Wingspan)) == 0.0f);
+		CHECK(view->modPlanOf(H::ReactionRim).axes[0].hasStroke);
+	}
+	// DISARMED, THE HALO GOES.
+	(void)f.mod.arm(false);
+	for (const int h : handles) {
+		CAPTURE(h);
+		CHECK_FALSE(view->modPlanOf(h).halo);
+	}
+}
+
+TEST_CASE("Murmuration's window: the flock is on the modulation state's watchers and its handles light when a source is armed") {
+	namespace mur = fx::murmuration;
+	Fixture f;
+	const DeviceInstanceId id = f.add(mur::kTraits.tag);
+	REQUIRE(id != kNoInstance);
+	ui::WidgetRegistry registry;
+	ui::MurmurationExpanded window(f.bridge, registry, id);
+	window.setBounds(0, 0, window.minimumSize().x, window.minimumSize().y);
+	window.resized();
+	window.setModulation(&f.mod, &f.history);
+	ui::FlockView* view = window.viewForTest();
+	REQUIRE(view != nullptr);
+	CHECK(f.mod.watches(view));
+	CHECK_FALSE(view->modPlanOf(ui::FlockView::WingspanRight).halo);
+	f.mod.focus(backplane::Source::core(0));
+	(void)f.mod.arm(true);
+	CHECK(view->modPlanOf(ui::FlockView::WingspanRight).halo);
+	CHECK(view->modPlanOf(ui::FlockView::ReactionRim).halo);
+	(void)f.mod.arm(false);
+	CHECK_FALSE(view->modPlanOf(ui::FlockView::WingspanRight).halo);
+}
+
 //--------------------------------------------------------------------------------------------------//
 // POND — the card and window geometry the UI guide asks for, in every state that changes what is drawn, and the       //
 // pond's map from its unit square to the picture and back.                                                           //
@@ -8386,4 +8529,532 @@ TEST_CASE("Pond's card: dragging the stone on the picture moves it and says so o
 	CHECK(f.bridge.fieldAt(id, static_cast<size_t>(pnd::Param::StoneX)) == doctest::Approx(0.7).epsilon(3e-2));
 	CHECK(f.bridge.fieldAt(id, static_cast<size_t>(pnd::Param::StoneY)) == doctest::Approx(0.6).epsilon(3e-2));
 	CHECK(tray.text().rfind("Pond Stone X", 0) == 0);
+}
+
+TEST_CASE("Pond's card: the stone and floats are modulation targets - an arm reaches and lights them, an armed press routes the nearer axis, the route draws its stroke") {
+	namespace pnd = fx::pond;
+	Fixture f;
+	f.editor.setBounds(0, 0, rack::RackEditor::kWidth, kEditorHeight);
+	const DeviceInstanceId id = f.add(pnd::kTraits.tag);
+	REQUIRE(id != kNoInstance);
+	f.editor.syncCards();
+	f.editor.resized();
+	auto* card = dynamic_cast<ui::PondCard*>(f.editor.cardOfDeviceForTest(id));
+	REQUIRE(card != nullptr);
+	ui::PondView* view = card->viewForTest();
+	REQUIRE(view != nullptr);
+	using H = ui::PondView::Handle;
+	// THE PICTURE IS ON THE MODULATION STATE'S WATCHERS, as every knob and box is: an arm or disarm repaints it, so the
+	// halo shows when the source is armed and not at the next mouse move. A repaint cannot be seen headlessly; the
+	// subscription is what a case can check (`FrameWatchers::watches`).
+	CHECK(f.mod.watches(view));
+	// NOTHING ARMED: both axes of every handle are destinations, and quiet.
+	for (const int h : { static_cast<int>(H::Stone), static_cast<int>(H::Left), static_cast<int>(H::Right) }) {
+		CAPTURE(h);
+		const ui::ModHandlePlan quiet = view->modPlanOf(h);
+		REQUIRE(quiet.axes.size() == 2);
+		CHECK(quiet.axes[0].offered);
+		CHECK(quiet.axes[1].offered);
+		CHECK_FALSE(quiet.halo);
+		CHECK_FALSE(quiet.axes[0].hasStroke);
+		CHECK_FALSE(quiet.axes[1].hasStroke);
+	}
+	// ARMED: every handle lights.
+	const backplane::Source macro = backplane::Source::core(0);
+	const auto dest = [&](pnd::Param p) { return backplane::Destination::control(id, static_cast<size_t>(p)); };
+	f.mod.focus(macro);
+	(void)f.mod.arm(true);
+	REQUIRE(f.mod.armed());
+	REQUIRE(f.bridge.mayRoute(macro, dest(pnd::Param::StoneX)));
+	for (const int h : { static_cast<int>(H::Stone), static_cast<int>(H::Left), static_cast<int>(H::Right) }) {
+		CAPTURE(h);
+		CHECK(view->modPlanOf(h).halo);
+	}
+	const auto at = [](visage::Point p) {
+		visage::MouseEvent e;
+		e.position = p;
+		return e;
+	};
+	SUBCASE("a press a little ACROSS from the stone's centre routes Stone Y (the vertical stroke is the nearer); the value does not move") {
+		const visage::Point c = view->handleCentre(H::Stone);
+		const float x0 = f.bridge.fieldAt(id, static_cast<size_t>(pnd::Param::StoneX));
+		const float y0 = f.bridge.fieldAt(id, static_cast<size_t>(pnd::Param::StoneY));
+		view->onMouseDown().callback(at({ c.x, c.y + 3.0f }));
+		view->onMouseDrag().callback(at({ c.x, c.y - 17.0f })); // up 20: more, along the vertical axis
+		view->onMouseUp().callback(at({ c.x, c.y - 17.0f }));
+		f.bridge.drain();
+		CHECK(f.bridge.routeAmount(macro, dest(pnd::Param::StoneY))
+		      == doctest::Approx(ui::Knob::kRouteSeedAmount + 20.0f / ui::Knob::kRouteDragRange));
+		CHECK(f.bridge.routeAmount(macro, dest(pnd::Param::StoneX)) == 0.0f);
+		CHECK(f.bridge.fieldAt(id, static_cast<size_t>(pnd::Param::StoneX)) == x0);
+		CHECK(f.bridge.fieldAt(id, static_cast<size_t>(pnd::Param::StoneY)) == y0);
+		// THE ROUTE DRAWS ITS STROKE on that axis only.
+		const ui::ModHandlePlan plan = view->modPlanOf(H::Stone);
+		CHECK_FALSE(plan.axes[0].hasStroke);
+		CHECK(plan.axes[1].hasStroke);
+	}
+	SUBCASE("a press a little ALONG from the right float's centre routes Right X, at the seeded amount") {
+		const visage::Point c = view->handleCentre(H::Right);
+		view->onMouseDown().callback(at({ c.x + 3.0f, c.y }));
+		view->onMouseUp().callback(at({ c.x + 3.0f, c.y }));
+		f.bridge.drain();
+		CHECK(f.bridge.routeAmount(macro, dest(pnd::Param::RightX)) == doctest::Approx(ui::Knob::kRouteSeedAmount));
+		CHECK(f.bridge.routeAmount(macro, dest(pnd::Param::RightY)) == 0.0f);
+		const ui::ModHandlePlan plan = view->modPlanOf(H::Right);
+		CHECK(plan.axes[0].hasStroke);
+		CHECK_FALSE(plan.axes[1].hasStroke);
+	}
+	// DISARMED, THE HALO GOES.
+	(void)f.mod.arm(false);
+	CHECK_FALSE(view->modPlanOf(H::Stone).halo);
+}
+
+TEST_CASE("Pond's window: the picture is on the modulation state's watchers and its handles light when a source is armed") {
+	namespace pnd = fx::pond;
+	Fixture f;
+	const DeviceInstanceId id = f.add(pnd::kTraits.tag);
+	REQUIRE(id != kNoInstance);
+	ui::WidgetRegistry registry;
+	ui::PondExpanded window(f.bridge, registry, id);
+	window.setBounds(0, 0, window.minimumSize().x, window.minimumSize().y);
+	window.resized();
+	window.setModulation(&f.mod, &f.history);
+	ui::PondView* view = window.viewForTest();
+	REQUIRE(view != nullptr);
+	CHECK(f.mod.watches(view));
+	CHECK_FALSE(view->modPlanOf(ui::PondView::Left).halo);
+	f.mod.focus(backplane::Source::core(0));
+	(void)f.mod.arm(true);
+	CHECK(view->modPlanOf(ui::PondView::Left).halo);
+	CHECK(view->modPlanOf(ui::PondView::Stone).halo);
+}
+
+//--------------------------------------------------------------------------------------------------//
+// MARBLE RUN — the card and window geometry the UI guide asks for, in every state that changes what is drawn, and the //
+// track's handles from their values to the picture and back.                                                         //
+//--------------------------------------------------------------------------------------------------//
+
+TEST_CASE("Marble Run's card: inside itself, nothing overlapping, under every set of feeds, Sync off or on, folded or open") {
+	namespace mbl = fx::marble;
+	for (const int feed : { 0, 1, 2, 3, 4, 5, 6, 7 }) { // Hits, Clock and Notes, bit by bit
+		for (const bool sync : { false, true }) {
+			for (const bool fold : { false, true }) {
+				CAPTURE(feed);
+				CAPTURE(sync);
+				CAPTURE(fold);
+				Fixture f;
+				const DeviceInstanceId id = f.add(mbl::kTraits.tag);
+				REQUIRE(id != kNoInstance);
+				f.bridge.setField(id, static_cast<size_t>(mbl::Param::FeedHits), (feed & 1) != 0 ? 1.0f : 0.0f);
+				f.bridge.setField(id, static_cast<size_t>(mbl::Param::FeedClock), (feed & 2) != 0 ? 1.0f : 0.0f);
+				f.bridge.setField(id, static_cast<size_t>(mbl::Param::FeedNotes), (feed & 4) != 0 ? 1.0f : 0.0f);
+				f.bridge.setField(id, static_cast<size_t>(mbl::Param::Sync), sync ? 1.0f : 0.0f);
+				f.bridge.drain();
+				f.editor.syncCards();
+				f.editor.setBounds(0, 0, rack::RackEditor::kWidth, kEditorHeight);
+				f.editor.resized();
+				auto* card = dynamic_cast<ui::MarbleCard*>(f.editor.cardOfDeviceForTest(id));
+				REQUIRE(card != nullptr);
+				if (fold) {
+					card->setFolded(true);
+				}
+				card->updateContent();
+				card->resized();
+				CHECK(geometryFindings(*card, card->width(), card->height()) == 0);
+				if (fold) {
+					continue;
+				}
+				// THE HERO IS THE BIGGEST THING ON THE CARD, and Bounce's fader stands as tall as it, beside it.
+				const ui::MarbleView* view = card->viewForTest();
+				REQUIRE(view != nullptr);
+				for (const visage::Frame* child : card->children()) {
+					if (child != view && child->isVisible()) {
+						CHECK(child->width() * child->height() < view->width() * view->height());
+					}
+				}
+				CHECK(view->height() >= 110.0f);
+				const visage::Frame* bounce = card->widgetForTest(mbl::Param::Bounce);
+				CHECK(bounce->height() == doctest::Approx(view->height()));
+				CHECK(bounce->x() >= view->x() + view->width());
+				for (const mbl::Param p : { mbl::Param::FeedHits, mbl::Param::FeedClock, mbl::Param::FeedNotes, mbl::Param::Trig, mbl::Param::Levels, mbl::Param::Spin,
+				                            mbl::Param::Wobble, mbl::Param::BounceVar, mbl::Param::Rumble, mbl::Param::Clack,
+				                            mbl::Param::ClackMaterial, mbl::Param::ClackVar, mbl::Param::Mix }) {
+					CAPTURE(static_cast<int>(p));
+					CHECK(card->widgetForTest(p)->isVisible());
+				}
+				// THE FALL'S HANDLE only while the fall is a time: a division is not a drag (the honesty rule)
+				CHECK(view->handleShown(ui::MarbleView::Height) == !sync);
+				CHECK(view->handleShown(ui::MarbleView::Slope));
+				CHECK(card->widgetForTest(mbl::Param::Rate) == nullptr); // the window's
+			}
+		}
+	}
+}
+
+TEST_CASE("Marble Run's window: every control, inside it, nothing overlapping, Rate by Clock and Height by Sync") {
+	namespace mbl = fx::marble;
+	for (const int feed : { 0, 1, 2, 3, 4, 5, 6, 7 }) { // Hits, Clock and Notes, bit by bit
+		for (const bool sync : { false, true }) {
+			CAPTURE(feed);
+			CAPTURE(sync);
+			Fixture f;
+			const DeviceInstanceId id = f.add(mbl::kTraits.tag);
+			REQUIRE(id != kNoInstance);
+			f.bridge.setField(id, static_cast<size_t>(mbl::Param::FeedHits), (feed & 1) != 0 ? 1.0f : 0.0f);
+			f.bridge.setField(id, static_cast<size_t>(mbl::Param::FeedClock), (feed & 2) != 0 ? 1.0f : 0.0f);
+			f.bridge.setField(id, static_cast<size_t>(mbl::Param::FeedNotes), (feed & 4) != 0 ? 1.0f : 0.0f);
+			f.bridge.setField(id, static_cast<size_t>(mbl::Param::Sync), sync ? 1.0f : 0.0f);
+			f.bridge.drain();
+			ui::WidgetRegistry registry;
+			ui::MarbleExpanded window(f.bridge, registry, id);
+			const visage::Point size = window.minimumSize();
+			window.setBounds(0, 0, size.x, size.y);
+			window.resized();
+			CHECK(geometryFindings(window, size.x, size.y) == 0);
+			for (size_t p = 0; p < static_cast<size_t>(mbl::Param::kCount); ++p) {
+				const auto param = static_cast<mbl::Param>(p);
+				if (param == mbl::Param::Enabled) {
+					continue; // the window header's chip, not the body (the guide)
+				}
+				CAPTURE(p);
+				visage::Frame* w = window.widgetForTest(param);
+				REQUIRE(w != nullptr);
+				bool shown = true;
+				if (param == mbl::Param::Rate || param == mbl::Param::Poisson) {
+					shown = (feed & 2) != 0; // while the clock drops
+				}
+				else if (param == mbl::Param::Height) {
+					shown = !sync;
+				}
+				else if (param == mbl::Param::HeightBeats) {
+					shown = sync;
+				}
+				CHECK(w->isVisible() == shown);
+			}
+			// MIX IS THE LAST SLOT of the master strip.
+			const visage::Frame* mix = window.widgetForTest(mbl::Param::Mix);
+			for (const visage::Frame* child : window.children()) {
+				if (child == mix || !child->isVisible()) {
+					continue;
+				}
+				CHECK(child->y() < mix->y() + mix->height());
+				const bool sameRow = child->y() < mix->y() + mix->height() && child->y() + child->height() > mix->y();
+				if (sameRow) {
+					CHECK(child->x() + child->width() <= mix->x() + 0.01f);
+				}
+			}
+		}
+	}
+}
+
+TEST_CASE("Marble Run's picture: the handles' maps go to the view and back, drags land where dropped, marbles sit on their ramps") {
+	namespace mbl = fx::marble;
+	for (const int levels : { 1, 3, 6 }) {
+		CAPTURE(levels);
+		Fixture f;
+		const DeviceInstanceId id = f.add(mbl::kTraits.tag);
+		REQUIRE(id != kNoInstance);
+		f.bridge.setField(id, static_cast<size_t>(mbl::Param::Levels), static_cast<float>(levels));
+		f.bridge.drain();
+		ui::WidgetRegistry registry;
+		ui::MarbleExpanded window(f.bridge, registry, id);
+		window.setBounds(0, 0, window.minimumSize().x, window.minimumSize().y);
+		window.resized();
+		ui::MarbleView* view = window.viewForTest();
+		REQUIRE(view != nullptr);
+		CHECK(view->levels() == levels);
+		// THE MAPS, both ways, over each handle's whole travel; higher is a longer fall, lower a steeper ramp
+		for (const double t : { 0.0, 0.3, 0.71, 1.0 }) {
+			const double h = mbl::kHeightLog2Min + t * (mbl::kHeightLog2Max - mbl::kHeightLog2Min);
+			CHECK(view->heightOf(view->heightY(h)) == doctest::Approx(h).epsilon(1e-4));
+			CHECK(view->slopeOf(view->slopeY(t)) == doctest::Approx(t).epsilon(1e-4));
+		}
+		CHECK(view->heightY(mbl::kHeightLog2Max) < view->heightY(mbl::kHeightLog2Min));
+		CHECK(view->slopeY(1.0) > view->slopeY(0.0));
+		// THE FALL'S WHOLE TRAVEL IS ABOVE THE TOP RAMP, inside the plot
+		CHECK(view->heightY(mbl::kHeightLog2Min) < view->rampTop(0));
+		CHECK(view->heightY(mbl::kHeightLog2Max) - ui::MarbleView::kHandleRadius >= view->plotBounds().y());
+		// EVERY RAMP IN THE PLOT, each one's low end above the next one's top end, and the last above the cup
+		for (int level = 0; level < levels; ++level) {
+			for (const double a : { 0.0, 1.0 }) {
+				const visage::Point p = view->onRamp(level, a);
+				CHECK(p.y < view->plotBounds().bottom() - ui::MarbleView::kCupHeight + 0.5f);
+				CHECK(p.x >= view->plotBounds().x());
+				CHECK(p.x <= view->plotBounds().right());
+			}
+			if (level + 1 < levels) {
+				CHECK(view->rampTop(level) + view->tiltOf(1.0) < view->rampTop(level + 1));
+			}
+		}
+		// A MARBLE ON A RAMP SITS ON IT, where the engine's position puts it — and an odd ramp runs back
+		for (int level = 0; level < levels; ++level) {
+			for (const double along : { 0.06, 0.5, 0.94 }) {
+				const visage::Point m = view->marbleAt(level, along, 0.0);
+				const visage::Point on = view->onRamp(level, mbl::acrossOf(level, along));
+				CHECK(m.x == doctest::Approx(on.x));
+				CHECK(m.y == doctest::Approx(on.y - ui::MarbleView::kMarbleRadius));
+				CHECK(view->marbleAt(level, along, 1.0).y < m.y); // in the air, above it
+			}
+		}
+		if (levels >= 2) {
+			CHECK(view->marbleAt(1, 0.06, 0.0).x > view->marbleAt(0, 0.06, 0.0).x);
+		}
+		// A DRAG OF EACH HANDLE sets its control to where it is dropped
+		const double wantHeight = mbl::kHeightLog2Min + 0.6 * (mbl::kHeightLog2Max - mbl::kHeightLog2Min);
+		const visage::Point hFrom = view->handleCentre(ui::MarbleView::Height);
+		const visage::Point hTo { hFrom.x, view->heightY(wantHeight) };
+		dragOnRoot(window, view->positionInWindow() + hFrom, view->positionInWindow() + hTo);
+		f.bridge.drain();
+		CHECK(f.bridge.fieldAt(id, static_cast<size_t>(mbl::Param::Height)) == doctest::Approx(wantHeight).epsilon(2e-2));
+		const visage::Point sFrom = view->handleCentre(ui::MarbleView::Slope);
+		const visage::Point sTo { sFrom.x, view->slopeY(0.85) };
+		dragOnRoot(window, view->positionInWindow() + sFrom, view->positionInWindow() + sTo);
+		f.bridge.drain();
+		CHECK(f.bridge.fieldAt(id, static_cast<size_t>(mbl::Param::Slope)) == doctest::Approx(0.85).epsilon(3e-2));
+	}
+}
+
+TEST_CASE("Marble Run's card: dragging the fall on the picture moves it and says so; with Sync on the handle takes no press") {
+	namespace mbl = fx::marble;
+	Fixture f;
+	f.editor.setBounds(0, 0, rack::RackEditor::kWidth, kEditorHeight);
+	const DeviceInstanceId id = f.add(mbl::kTraits.tag);
+	REQUIRE(id != kNoInstance);
+	f.editor.syncCards();
+	f.editor.resized();
+	auto* card = dynamic_cast<ui::MarbleCard*>(f.editor.cardOfDeviceForTest(id));
+	REQUIRE(card != nullptr);
+	ui::MarbleView* view = card->viewForTest();
+	REQUIRE(view != nullptr);
+	const visage::Point from = view->positionInWindow() + view->handleCentre(ui::MarbleView::Height);
+	const visage::Point to = view->positionInWindow() + visage::Point { view->handleCentre(ui::MarbleView::Height).x,
+		                                                                view->heightY(mbl::kHeightLog2Max) };
+	REQUIRE(f.editor.frameAtPoint(from) == view);
+	auto& tray = static_cast<ui::NotifyTray&>(f.editor.notifier());
+	tray.say("");
+	dragOnRoot(f.editor, from, to);
+	f.bridge.drain();
+	CHECK(f.bridge.fieldAt(id, static_cast<size_t>(mbl::Param::Height)) == doctest::Approx(mbl::kHeightLog2Max).epsilon(2e-2));
+	CHECK(tray.text().rfind("Marble Run Height", 0) == 0);
+
+	f.bridge.setField(id, static_cast<size_t>(mbl::Param::Sync), 1.0f);
+	f.bridge.drain();
+	CHECK(view->handleAt(view->handleCentre(ui::MarbleView::Height)) == -1);
+	std::vector<ui::TooltipSource::Offered> offered;
+	view->offeredControls(offered);
+	CHECK(offered.size() == 1); // Slope's alone
+}
+
+TEST_CASE("Marble Run's card: the fall and the tilt are modulation targets - an arm lights them and an armed press routes one") {
+	namespace mbl = fx::marble;
+	Fixture f;
+	f.editor.setBounds(0, 0, rack::RackEditor::kWidth, kEditorHeight);
+	const DeviceInstanceId id = f.add(mbl::kTraits.tag);
+	REQUIRE(id != kNoInstance);
+	f.editor.syncCards();
+	f.editor.resized();
+	auto* card = dynamic_cast<ui::MarbleCard*>(f.editor.cardOfDeviceForTest(id));
+	REQUIRE(card != nullptr);
+	ui::MarbleView* view = card->viewForTest();
+	REQUIRE(view != nullptr);
+	using H = ui::MarbleView::Handle;
+	// THE PICTURE IS ON THE MODULATION STATE'S WATCHERS (`PondView`'s rule): an arm or disarm repaints it.
+	CHECK(f.mod.watches(view));
+	for (const int h : { static_cast<int>(H::Height), static_cast<int>(H::Slope) }) {
+		CAPTURE(h);
+		const ui::ModHandlePlan quiet = view->modPlanOf(h);
+		REQUIRE(quiet.axes.size() == 1);
+		CHECK(quiet.axes[0].offered);
+		CHECK_FALSE(quiet.halo);
+		CHECK_FALSE(quiet.axes[0].hasStroke);
+	}
+	const backplane::Source macro = backplane::Source::core(0);
+	const auto dest = [&](mbl::Param p) { return backplane::Destination::control(id, static_cast<size_t>(p)); };
+	f.mod.focus(macro);
+	(void)f.mod.arm(true);
+	REQUIRE(f.mod.armed());
+	CHECK(view->modPlanOf(H::Height).halo);
+	CHECK(view->modPlanOf(H::Slope).halo);
+	const auto at = [](visage::Point p) {
+		visage::MouseEvent e;
+		e.position = p;
+		return e;
+	};
+	// AN ARMED PRESS ON THE TILT routes Slope; more Slope is lower on the picture (steeper), so the amount follows the axis
+	// and a drag DOWN 20 is more. The value does not move, and the stroke is drawn.
+	const visage::Point c = view->handleCentre(H::Slope);
+	const float s0 = f.bridge.fieldAt(id, static_cast<size_t>(mbl::Param::Slope));
+	view->onMouseDown().callback(at(c));
+	view->onMouseDrag().callback(at({ c.x, c.y + 20.0f }));
+	view->onMouseUp().callback(at({ c.x, c.y + 20.0f }));
+	f.bridge.drain();
+	CHECK(f.bridge.routeAmount(macro, dest(mbl::Param::Slope))
+	      == doctest::Approx(ui::Knob::kRouteSeedAmount + 20.0f / ui::Knob::kRouteDragRange));
+	CHECK(f.bridge.routeAmount(macro, dest(mbl::Param::Height)) == 0.0f);
+	CHECK(f.bridge.fieldAt(id, static_cast<size_t>(mbl::Param::Slope)) == s0);
+	CHECK(view->modPlanOf(H::Slope).axes[0].hasStroke);
+	CHECK_FALSE(view->modPlanOf(H::Height).axes[0].hasStroke);
+	(void)f.mod.arm(false);
+	CHECK_FALSE(view->modPlanOf(H::Slope).halo);
+}
+
+TEST_CASE("Marble Run's window: the picture is on the modulation state's watchers and its handles light when a source is armed") {
+	namespace mbl = fx::marble;
+	Fixture f;
+	const DeviceInstanceId id = f.add(mbl::kTraits.tag);
+	REQUIRE(id != kNoInstance);
+	ui::WidgetRegistry registry;
+	ui::MarbleExpanded window(f.bridge, registry, id);
+	window.setBounds(0, 0, window.minimumSize().x, window.minimumSize().y);
+	window.resized();
+	window.setModulation(&f.mod, &f.history);
+	ui::MarbleView* view = window.viewForTest();
+	REQUIRE(view != nullptr);
+	CHECK(f.mod.watches(view));
+	CHECK_FALSE(view->modPlanOf(ui::MarbleView::Height).halo);
+	f.mod.focus(backplane::Source::core(0));
+	(void)f.mod.arm(true);
+	CHECK(view->modPlanOf(ui::MarbleView::Height).halo);
+	CHECK(view->modPlanOf(ui::MarbleView::Slope).halo);
+}
+
+TEST_CASE("Marble Run's picture draws the obstacles the engine runs: Gaps' holes, Bumpers' posts, Ramp Var's tilts") {
+	namespace mbl = fx::marble;
+	Fixture f;
+	const DeviceInstanceId id = f.add(mbl::kTraits.tag);
+	REQUIRE(id != kNoInstance);
+	f.bridge.setField(id, static_cast<size_t>(mbl::Param::Levels), 3.0f);
+	f.bridge.setField(id, static_cast<size_t>(mbl::Param::ObstacleAmount), 0.8f);
+	f.bridge.setField(id, static_cast<size_t>(mbl::Param::ObstacleKind), static_cast<float>(mbl::ObstacleKind::Gaps));
+	f.bridge.setField(id, static_cast<size_t>(mbl::Param::ObstacleGaps), 0.5f);
+	f.bridge.drain();
+	ui::WidgetRegistry registry;
+	ui::MarbleExpanded window(f.bridge, registry, id);
+	window.setBounds(0, 0, window.minimumSize().x, window.minimumSize().y);
+	window.resized();
+	ui::MarbleView* view = window.viewForTest();
+	REQUIRE(view != nullptr);
+	// GAPS: each ramp drawn in pieces between the engine's holes, mirrored across on the odd ramps
+	for (int level = 0; level < 3; ++level) {
+		CAPTURE(level);
+		const mbl::Gaps g = mbl::gapsOf(level, 0.5f, 0.8f);
+		const std::vector<ui::MarbleView::Span> spans = view->spansOf(level);
+		REQUIRE(g.count >= 1);
+		// WHAT IS DRAWN AND WHAT IS A HOLE COVER THE RAMP EXACTLY (holes that overlap are one break): measured on a grid
+		double drawn = 0.0;
+		for (const auto& sp : spans) {
+			drawn += sp.to - sp.from;
+		}
+		int holeCells = 0;
+		int wrong = 0;
+		constexpr int kGrid = 20000;
+		for (int i = 0; i < kGrid; ++i) {
+			const double across = (i + 0.5) / kGrid;
+			const bool hole = mbl::inGap(g, mbl::acrossOf(level, across)); // the engine's x at this place across
+			bool shown = false;
+			for (const auto& sp : spans) {
+				shown = shown || (across >= sp.from && across < sp.to);
+			}
+			holeCells += hole ? 1 : 0;
+			wrong += (shown == hole) ? 1 : 0; // drawn exactly where there is no hole
+		}
+		CHECK(wrong <= 2); // the grid's edges at a hole's ends
+		CHECK(drawn + static_cast<double>(holeCells) / kGrid == doctest::Approx(1.0).epsilon(1e-3));
+		for (int j = 0; j < g.count; ++j) {
+			const double a = mbl::acrossOf(level, g.gap[static_cast<size_t>(j)].from);
+			const double b = mbl::acrossOf(level, g.gap[static_cast<size_t>(j)].to);
+			const double mid = 0.5 * (a + b);
+			bool covered = false;
+			for (const auto& s : spans) {
+				covered = covered || (mid >= s.from && mid <= s.to);
+			}
+			CHECK_FALSE(covered); // a hole's middle is not drawn
+		}
+	}
+	CHECK(view->bumperHeight() == 0.0f);
+	// BUMPERS: a post, as tall as the first throw is far
+	f.bridge.setField(id, static_cast<size_t>(mbl::Param::ObstacleKind), static_cast<float>(mbl::ObstacleKind::Bumpers));
+	f.bridge.drain();
+	CHECK(view->spansOf(0).size() == 1);
+	CHECK(view->bumperHeight() == doctest::Approx(std::max(3.0, mbl::bumperOf(0.0f, 0.8f).reach * 0.8 * view->rampGap())));
+	// RAMP VAR: each ramp tilted by its own slope, the engine's law
+	f.bridge.setField(id, static_cast<size_t>(mbl::Param::ObstacleKind), static_cast<float>(mbl::ObstacleKind::RampVar));
+	f.bridge.setField(id, static_cast<size_t>(mbl::Param::ObstacleRampVar), 0.4f);
+	f.bridge.drain();
+	const float slope = f.bridge.fieldAt(id, static_cast<size_t>(mbl::Param::Slope));
+	for (int level = 0; level < 3; ++level) {
+		CAPTURE(level);
+		const double want = mbl::rampSlopeOf(level, slope, 0.4f, 0.8f);
+		CHECK(view->slopeAt(level) == doctest::Approx(want));
+		const float drop = std::fabs(view->onRamp(level, 1.0).y - view->onRamp(level, 0.0).y);
+		CHECK(drop == doctest::Approx(view->tiltOf(want)));
+	}
+	CHECK(view->slopeAt(0) != doctest::Approx(view->slopeAt(1)));
+}
+
+TEST_CASE("Marble Run under Twist draws every obstacle at its share, and each kind cell shows Twist's own value") {
+	namespace mbl = fx::marble;
+	Fixture f;
+	const DeviceInstanceId id = f.add(mbl::kTraits.tag);
+	REQUIRE(id != kNoInstance);
+	constexpr float kAmount = 0.8f;
+	constexpr float kTwist = 0.7f;
+	f.bridge.setField(id, static_cast<size_t>(mbl::Param::Levels), 3.0f);
+	f.bridge.setField(id, static_cast<size_t>(mbl::Param::ObstacleAmount), kAmount);
+	f.bridge.setField(id, static_cast<size_t>(mbl::Param::ObstacleKind), static_cast<float>(mbl::ObstacleKind::Twist));
+	f.bridge.setField(id, static_cast<size_t>(mbl::Param::ObstacleTwist), kTwist);
+	f.bridge.setField(id, static_cast<size_t>(mbl::Param::ObstacleRampVar), 0.4f);
+	f.bridge.setField(id, static_cast<size_t>(mbl::Param::ClackMaterial), static_cast<float>(mbl::ClackKind::Twist));
+	f.bridge.setField(id, static_cast<size_t>(mbl::Param::SpaceKind), static_cast<float>(mbl::SpaceKind::Twist));
+	f.bridge.drain();
+	ui::WidgetRegistry registry;
+	ui::MarbleExpanded window(f.bridge, registry, id);
+	window.setBounds(0, 0, window.minimumSize().x, window.minimumSize().y);
+	window.resized();
+	(void)window.updateContent();
+	ui::MarbleView* view = window.viewForTest();
+	REQUIRE(view != nullptr);
+	const auto share = [&](mbl::ObstacleKind k) {
+		return static_cast<float>(kAmount * mbl::twistWeightOf(static_cast<size_t>(k), kTwist));
+	};
+	// EVERY OBSTACLE AT ONCE, each at Amount x its weight: the holes, the post and the tilts all drawn
+	REQUIRE(share(mbl::ObstacleKind::Gaps) > 0.0f);
+	REQUIRE(share(mbl::ObstacleKind::Gaps) < kAmount);
+	for (int level = 0; level < 3; ++level) {
+		CAPTURE(level);
+		const mbl::Gaps g = mbl::gapsOf(level, 0.0f, share(mbl::ObstacleKind::Gaps));
+		double drawn = 0.0;
+		for (const auto& sp : view->spansOf(level)) {
+			drawn += sp.to - sp.from;
+		}
+		double holes = 0.0; // the holes' own widths, where they do not overlap
+		constexpr int kGrid = 20000;
+		for (int i = 0; i < kGrid; ++i) {
+			holes += mbl::inGap(g, (i + 0.5) / kGrid) ? 1.0 / kGrid : 0.0;
+		}
+		CHECK(holes > 0.0);
+		CHECK(drawn == doctest::Approx(1.0 - holes).epsilon(1e-3));
+		const float slope = f.bridge.fieldAt(id, static_cast<size_t>(mbl::Param::Slope));
+		CHECK(view->slopeAt(level) == doctest::Approx(mbl::rampSlopeOf(level, slope, 0.4f, share(mbl::ObstacleKind::RampVar))));
+	}
+	CHECK(view->bumperHeight()
+	      == doctest::Approx(std::max(3.0, mbl::bumperOf(0.0f, share(mbl::ObstacleKind::Bumpers)).reach * 0.8 * view->rampGap())));
+	// THE CELLS SHOW TWIST's OWN VALUE under Twist, though every kind's value is live then; a kind's own under that kind
+	const auto active = [&](mbl::Param kind) {
+		auto* cell = dynamic_cast<ui::ModeValueCell*>(window.widgetForTest(kind));
+		REQUIRE(cell != nullptr);
+		return cell->activeParam();
+	};
+	CHECK(active(mbl::Param::ClackMaterial) == static_cast<long>(mbl::Param::ClackTwist));
+	CHECK(active(mbl::Param::ObstacleKind) == static_cast<long>(mbl::Param::ObstacleTwist));
+	CHECK(active(mbl::Param::SpaceKind) == static_cast<long>(mbl::Param::SpaceTwist));
+	f.bridge.setField(id, static_cast<size_t>(mbl::Param::ObstacleKind), static_cast<float>(mbl::ObstacleKind::Bumpers));
+	f.bridge.setField(id, static_cast<size_t>(mbl::Param::ClackMaterial), static_cast<float>(mbl::ClackKind::Tin));
+	f.bridge.drain();
+	(void)window.updateContent();
+	CHECK(active(mbl::Param::ObstacleKind) == static_cast<long>(mbl::Param::ObstacleBumpers));
+	CHECK(active(mbl::Param::ClackMaterial) == static_cast<long>(mbl::Param::ClackTin));
+	// AND THE PICTURE BACK TO ONE: Bumpers alone, at the whole Amount
+	CHECK(view->spansOf(0).size() == 1);
+	CHECK(view->bumperHeight() == doctest::Approx(std::max(3.0, mbl::bumperOf(0.0f, kAmount).reach * 0.8 * view->rampGap())));
 }

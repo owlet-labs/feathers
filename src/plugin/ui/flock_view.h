@@ -24,7 +24,9 @@
 #include "backplane/device_host.h"
 #include "device/modulatable.h"
 #include "fx/murmuration/murmuration_types.h"
+#include "plugin/ui/frame_watchers.h"
 #include "plugin/ui/mod_handle.h"
+#include "plugin/ui/mod_state.h"
 #include "plugin/ui/tooltip.h"
 
 #include <visage/ui.h>
@@ -85,6 +87,13 @@ public:
 	};
 	[[nodiscard]] const Model& modelForTest() const noexcept { return model_; }
 
+	/// **THE PICTURE WATCHES THE MODULATION STATE**, as every knob and box does (`OwlttGraph::refreshWatch`'s shape): arming or
+	/// disarming a source notifies the state's watchers, and a frame that is not one repaints only when something else asks — so
+	/// the handles' halo waited for a mouse move. Found through the nest-aware `routingStateOf` of the handles' own controls;
+	/// the card and the window call it once they have handed those controls the state, and `refresh`/`draw` again (a state
+	/// installed after that is found there).
+	void refreshWatch();
+
 	//-- geometry, in the view's own coordinates, shared by the drawing, the hit tests and the cases ------------//
 	enum Handle : int { WingspanRight, WingspanLeft, AltitudeTop, AltitudeBottom, ReactionRim, kHandles };
 	[[nodiscard]] visage::Bounds plotBounds() const;
@@ -98,10 +107,12 @@ public:
 	/// WHETHER A HANDLE IS THE ACTIVE ONE — under the pointer or in the hand, either of a mirrored pair counting.
 	[[nodiscard]] bool isActive(int handle) const;
 	[[nodiscard]] bool labelsShownForTest() const noexcept { return hovering_ || dragging_ >= 0; }
+	/// WHAT A HANDLE'S MODULATION WILL PAINT (`ModHandle::plan`) — each handle its own, a mirrored pair's maps mirrored.
+	[[nodiscard]] ModHandlePlan modPlanOf(int handle) const { return mods_[static_cast<size_t>(handle)].plan(); }
 
 private:
 	[[nodiscard]] device::Modulatable& controlOf(int handle) const;
-	[[nodiscard]] size_t modOf(int handle) const; ///< which of the three ModHandles a handle draws and routes through
+	[[nodiscard]] size_t modOf(int handle) const; ///< which control a handle sets: 0 Wingspan, 1 Altitude, 2 Reaction
 	[[nodiscard]] double valueAt(int handle, visage::Point p) const;
 	[[nodiscard]] float halfWidth() const;
 	[[nodiscard]] float halfHeight() const;
@@ -112,7 +123,9 @@ private:
 	device::Modulatable& wingspan_;
 	device::Modulatable& altitude_;
 	device::Modulatable& reaction_;
-	std::array<ModHandle, 3> mods_ {}; ///< wingspan, altitude, reaction
+	std::array<ModHandle, kHandles> mods_ {}; ///< one per handle, by `Handle`
+	Watch watch_;
+	const ModState* watched_ = nullptr;
 	bool altitudeLive_ = true;
 	int dragging_ = -1;
 	bool hovering_ = false; ///< the pointer is over the picture: the handles say their names

@@ -30,6 +30,7 @@
 #include <cmath>
 #include <cstddef>
 #include <limits>
+#include <memory>
 #include <utility>
 #include <string>
 #include <vector>
@@ -2503,4 +2504,192 @@ TEST_CASE("Twin Key: the twins ring at the played note, Semis from it, and keep 
 	e.setTarget(off);
 	settle(e, 0.05);
 	CHECK(e.twinHzForTest(3) == doctest::Approx(300.0).epsilon(1e-4));
+}
+
+//--------------------------------------------------------------------------------------------------//
+// THE TRIG AND THE NOTES — what else startles the flock, Marble Run's two roads.                    //
+//--------------------------------------------------------------------------------------------------//
+
+namespace {
+device::NoteEvent noteOn(uint32_t at, double velocity = 0.8) {
+	device::NoteEvent e {};
+	e.kind = device::NoteEvent::Kind::On;
+	e.timeSamples = at;
+	e.velocity = velocity;
+	return e;
+}
+/// A FLOCK ON SILENCE, prepared, the predator hearing nothing: only a strike can scatter it.
+void ready(mur::Murmuration& e, const mur::Settings& s) {
+	e.setTarget(s);
+	e.prepare(kSampleRate);
+	settle(e, 0.1);
+}
+} // namespace
+
+TEST_CASE("the Trig startles the flock on the block where it rises, once per rise, and the predator hears nothing of it") {
+	mur::Settings s {};
+	mur::Murmuration e;
+	ready(e, s);
+	const auto block = [&](float trig) {
+		s.trig = trig;
+		e.setTarget(s);
+		std::vector<float> l(256, 0.0f);
+		std::vector<float> r = l;
+		e.processStereo(l.data(), r.data(), 256);
+	};
+	const uint64_t start = static_cast<uint64_t>(0.1 * kSampleRate); // the settle's samples
+	block(0.0f);
+	CHECK(e.strikesForTest() == 0);
+	block(0.6f); // past the fire level: a strike, on this block's first sample
+	CHECK(e.strikesForTest() == 1);
+	CHECK(e.lastStrikeAtForTest() == start + 256);
+	CHECK(e.trigFiresForTest() == 1);
+	CHECK(e.hitsForTest() == 1); // counted with the hits, so the picture flashes for it
+	block(1.0f); // held high: nothing more
+	block(0.3f); // fallen, not below the re-arm level
+	block(0.7f);
+	CHECK(e.strikesForTest() == 1);
+	block(0.1f);
+	block(0.5f); // re-armed, and up to the fire level, inclusive
+	CHECK(e.strikesForTest() == 2);
+	CHECK(e.lastStrikeAtForTest() == start + 6 * 256);
+}
+
+TEST_CASE("Notes startles the flock on every note-on, on its own sample; with Notes off a note does nothing") {
+	using NoteEvent = device::NoteEvent;
+	mur::Settings s {};
+	s.notes = true;
+	const auto block = [](mur::Murmuration& e, int frames = 256) {
+		std::vector<float> l(static_cast<size_t>(frames), 0.0f);
+		std::vector<float> r = l;
+		e.processStereo(l.data(), r.data(), frames);
+	};
+	const uint64_t start = static_cast<uint64_t>(0.1 * kSampleRate);
+	{
+		mur::Murmuration e;
+		ready(e, s);
+		NoteEvent off = noteOn(20);
+		off.kind = NoteEvent::Kind::Off;
+		// AN OFF AND A ZERO-VELOCITY ON STRIKE NOTHING; TWO ONS ON ONE SAMPLE ARE ONE STRIKE (a chord is one hit)
+		const NoteEvent events[] = { off, noteOn(40, 0.0), noteOn(100), noteOn(100), noteOn(200) };
+		e.queueNotes(events, std::size(events));
+		block(e);
+		CHECK(e.strikesForTest() == 2);
+		CHECK(e.lastStrikeAtForTest() == start + 200);
+		// ONE PAST THE CALL's END waits for the next
+		const NoteEvent late = noteOn(300);
+		e.queueNotes(&late, 1);
+		block(e);
+		CHECK(e.strikesForTest() == 2);
+		block(e);
+		CHECK(e.strikesForTest() == 3);
+		CHECK(e.lastStrikeAtForTest() == start + 2 * 256 + (300 - 256));
+	}
+	// A HOST THAT CUTS ON ITS TICK: the note at its time less where the call starts in the tick; one before, dropped
+	{
+		mur::Murmuration e;
+		ready(e, s);
+		const NoteEvent events[] = { noteOn(10), noteOn(40) };
+		e.queueNotes(events, std::size(events));
+		e.setTickPhase(32);
+		block(e, 32);
+		CHECK(e.strikesForTest() == 1);
+		CHECK(e.lastStrikeAtForTest() == start + (40 - 32));
+	}
+	// NOTES OFF: not even queued
+	{
+		mur::Settings o = s;
+		o.notes = false;
+		mur::Murmuration e;
+		ready(e, o);
+		const NoteEvent one = noteOn(10);
+		e.queueNotes(&one, 1);
+		block(e);
+		CHECK(e.strikesForTest() == 0);
+	}
+}
+
+TEST_CASE("a note's strike and the Trig's on the same sample scatter the flock the same, to the bit; none leaves it calm") {
+	using NoteEvent = device::NoteEvent;
+	mur::Settings s {};
+	s.notes = true;
+	const std::vector<float> silence(2048, 0.0f);
+	// THE NOTE at the second block's first sample
+	mur::Murmuration byNote;
+	ready(byNote, s);
+	(void)render(byNote, std::vector<float>(silence.begin(), silence.begin() + 256), 256);
+	const NoteEvent one = noteOn(0);
+	byNote.queueNotes(&one, 1);
+	const Run a2 = render(byNote, std::vector<float>(silence.begin() + 256, silence.end()), 256);
+	// THE TRIG rising on the same block
+	mur::Murmuration byTrig;
+	ready(byTrig, s);
+	(void)render(byTrig, std::vector<float>(silence.begin(), silence.begin() + 256), 256);
+	mur::Settings t = s;
+	t.trig = 1.0f;
+	byTrig.setTarget(t);
+	const Run b2 = render(byTrig, std::vector<float>(silence.begin() + 256, silence.end()), 256);
+	// NEITHER
+	mur::Murmuration calm;
+	ready(calm, s);
+	(void)render(calm, silence, 256);
+	REQUIRE(byNote.strikesForTest() == 1);
+	REQUIRE(byTrig.strikesForTest() == 1);
+	CHECK(byNote.lastStrikeAtForTest() == byTrig.lastStrikeAtForTest());
+	bool same = true;
+	bool moved = false;
+	for (int k = 0; k < byNote.birdCount(); ++k) {
+		for (size_t ax = 0; ax < 3; ++ax) {
+			const auto i = static_cast<size_t>(k);
+			same = same && byNote.birdsForTest()[i].pos[ax] == byTrig.birdsForTest()[i].pos[ax]
+			       && byNote.birdsForTest()[i].vel[ax] == byTrig.birdsForTest()[i].vel[ax];
+			moved = moved || byNote.birdsForTest()[i].pos[ax] != calm.birdsForTest()[i].pos[ax];
+		}
+	}
+	CHECK(same);
+	CHECK(moved); // a strike scattered them: not the calm flock
+	CHECK(a2.left == b2.left);
+}
+
+TEST_CASE("Murmuration's note road: a listener that passes every note on, active only while Notes is on") {
+	using NoteEvent = device::NoteEvent;
+	const device::NoteOps& ops = mur::kNoteOps;
+	REQUIRE(mur::kDescriptor.notes == &ops);
+	CHECK(ops.listensOnly);
+	std::vector<unsigned char> buffer(ops.stateBytes + ops.stateAlign);
+	void* storage = buffer.data();
+	size_t space = buffer.size();
+	storage = std::align(ops.stateAlign, ops.stateBytes, storage, space);
+	REQUIRE(storage != nullptr);
+	ops.construct(storage);
+	mur::State st {};
+	const auto apply = [&] {
+		const mur::Row row = mur::rowOf(st);
+		ops.setFields(storage, row.data(), row.size());
+	};
+	apply();
+	ops.prepare(storage, kSampleRate);
+	CHECK_FALSE(ops.active(storage));
+	st.settings.notes = true;
+	apply();
+	CHECK(ops.active(storage));
+	NoteEvent off = noteOn(5);
+	off.kind = NoteEvent::Kind::Off;
+	off.key = 61;
+	const NoteEvent in[] = { noteOn(64), off };
+	NoteEvent out[4] {};
+	size_t count = 0;
+	ops.processNotes(storage, in, std::size(in), out, std::size(out), &count);
+	REQUIRE(count == 2);
+	CHECK(out[0].kind == NoteEvent::Kind::On);
+	CHECK(out[0].timeSamples == 64);
+	CHECK(out[1].kind == NoteEvent::Kind::Off);
+	CHECK(out[1].key == 61);
+	std::vector<float> l(256, 0.0f);
+	std::vector<float> r = l;
+	mur::kAudioOps.processStereo(storage, l.data(), r.data(), 256);
+	const auto* engine = static_cast<const mur::Murmuration*>(storage); // the ops state's first member
+	CHECK(engine->strikesForTest() == 1);
+	CHECK(engine->lastStrikeAtForTest() == 64);
+	ops.destruct(storage);
 }

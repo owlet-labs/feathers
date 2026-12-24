@@ -177,11 +177,12 @@ TEST_CASE("the browser's groups are the categories, in category order, devices a
 	                                    "Rhythm & Glitch", "Modulation FX", "Utility", "Modulators", "Note FX", "Oscillators", "Containers" });
 	for (const auto& g : groups) {
 		if (g.name == "Time & Space") {
-			REQUIRE(g.entries.size() == 4);
+			REQUIRE(g.entries.size() == 5);
 			CHECK(std::string(g.entries[0].name) == "Delay");
 			CHECK(std::string(g.entries[1].name) == "Featherverb");
-			CHECK(std::string(g.entries[2].name) == "Murmuration");
-			CHECK(std::string(g.entries[3].name) == "Pond");
+			CHECK(std::string(g.entries[2].name) == "Marble Run");
+			CHECK(std::string(g.entries[3].name) == "Murmuration");
+			CHECK(std::string(g.entries[4].name) == "Pond");
 		}
 	}
 }
@@ -208,6 +209,8 @@ TEST_CASE("every registered device files under the category it was assigned") {
 		{ "Murmuration", device::Category::TimeSpace },
 		// POND (2026-12-22): a modal surface the input rings and two floats read — a resonant space, like a plate.
 		{ "Pond", device::Category::TimeSpace },
+		// MARBLE RUN (2026-12-23): a bouncing-ball stutter, each landing a replay of the slice its marble carries — Time & Space.
+		{ "Marble Run", device::Category::TimeSpace },
 		{ "SKLITTER", device::Category::RhythmGlitch }, { "Automod", device::Category::ModulationFx },
 		{ "Waypoint", device::Category::FilterEq }, { "Bus Utility", device::Category::Utility },
 		{ "Harm", device::Category::Oscillators },       { "Chain", device::Category::Containers },

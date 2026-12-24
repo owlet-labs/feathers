@@ -46,6 +46,8 @@ param murm murm_twin_semis unit=number min=-24 max=24 stepped=0
 param murm murm_twin_spread unit=percent min=0 max=1 stepped=0
 param murm murm_twin_var unit=percent min=0 max=1 stepped=0
 param murm murm_roost unit=choice choice=Off|On
+param murm murm_trig unit=percent min=0 max=1 stepped=0
+param murm murm_notes unit=choice choice=Off|On
 param murm murm_hp_wet unit=log_hertz min=4.321928094887362 max=12.965784284662087 stepped=0
 param murm murm_sub_thru unit=choice choice=Off|On
 param murm murm_mix unit=percent min=0 max=1 stepped=0

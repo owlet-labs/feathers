@@ -30,6 +30,7 @@
 #include "plugin/ui/knob.h"
 #include "plugin/ui/mode_value_cell.h"
 #include "plugin/ui/switch_chip.h"
+#include "plugin/ui/trig_pad.h"
 #include "plugin/ui/value_box.h"
 #include "plugin/ui/wet_highpass_control.h"
 #include "plugin/ui/widget_registry.h"
@@ -55,7 +56,8 @@
 //   (Linger's Rate in Free only. Arp and Motion are mode cells: the dropdown is the kind, and each kind keeps a value of
 //   its own — an arp's -1..1, a motion's unbounded coordinate.)
 //   ─────────────────────────────────────────────────────────────────
-//   [Roost]                                   (◯)HP Wet [Sub Thru]   (◯)Mix
+//   [Roost] (◉) [Notes]                       (◯)HP Wet [Sub Thru]   (◯)Mix   (the Trig's pad and Notes: what else
+//                                                                           startles the flock, besides a hit)
 //
 // Every control the card offers is here (Wingspan, Altitude and Reaction as the same handles), and Flock and Seed besides.
 // The grain group is hidden in Taps. The window is clamped, not scrolled: its minimum size holds every control.
@@ -147,6 +149,8 @@ private:
 	std::unique_ptr<Knob> grainVar_;
 	float twinY_ = 0.0f; ///< where the Twin group's label sits
 	std::unique_ptr<SwitchChip> roost_;
+	std::unique_ptr<TrigPad> trig_;      ///< the Trig's pad: a press, or a route, startles the flock
+	std::unique_ptr<SwitchChip> notes_; ///< Notes: a played note startles it
 	std::unique_ptr<Knob> linger_;
 	std::unique_ptr<ModeValueCell> arp_;
 	std::unique_ptr<ValueBox> sync_;

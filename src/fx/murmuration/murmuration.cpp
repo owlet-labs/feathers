@@ -111,6 +111,11 @@ void Murmuration::reset() noexcept {
 	armed_ = true;
 	sinceHit_ = minHitSamples_; // a hit at the very first sample is allowed
 	hits_ = 0;
+	trigEdge_.reset();
+	trigFires_ = 0;
+	notes_.reset();
+	strikes_ = 0;
+	lastStrikeAt_ = 0;
 	mix_.reset();
 	distance_ = {};
 	motion_ = {};
@@ -637,6 +642,12 @@ void Murmuration::processFrames(float* left, float* right, int frames, bool mono
 	}
 	mix_.set(target_.mix);
 	const bool roost = target_.roost;
+	// THE TRIG, ONE COMPARE A BLOCK; ITS STRIKE on the block's first sample. The notes due in this call, each on its sample.
+	bool trigStrike = trigEdge_.step(target_.trig);
+	if (trigStrike) {
+		++trigFires_;
+	}
+	notes_.begin();
 	// THE LOOP'S STEP for this block: Rate, or the synced division of the host's beat; clamped to the line.
 	const double stepSeconds = loopSeconds(target_.sync, target_.rate, secondsPerBeat_);
 	loopLength_ = std::clamp(static_cast<size_t>(std::lround(stepSeconds * sampleRate_)), size_t { 2 },
@@ -751,6 +762,16 @@ void Murmuration::processFrames(float* left, float* right, int frames, bool mono
 		}
 		else if (!armed_ && onsetFast_ < kRearmRatio * onsetSlow_) {
 			armed_ = true;
+		}
+		// A TRIG'S RISE OR A PLAYED NOTE STARTLES THE FLOCK AS A HIT DOES — a trigger asks, so it is no hit the predator heard:
+		// the predator stays armed, and several on one sample are one strike, as a chord is one hit.
+		const bool noteStrike = notes_.dueAt(i) > 0 && target_.notes;
+		if (trigStrike || noteStrike) {
+			trigStrike = false;
+			++hits_;
+			++strikes_;
+			lastStrikeAt_ = sampleCount_;
+			scatter();
 		}
 
 		const bool fed = gains.linger > 0.0 || regen > 0.0;
@@ -999,6 +1020,7 @@ void Murmuration::processFrames(float* left, float* right, int frames, bool mono
 		}
 		++sampleCount_;
 	}
+	notes_.end(frames);
 	publish();
 }
 
@@ -1009,6 +1031,7 @@ void Murmuration::publish() noexcept {
 	std::array<float, static_cast<size_t>(Reading::kCount)> v {};
 	v[static_cast<size_t>(Reading::Birds)] = static_cast<float>(birdCount_);
 	v[static_cast<size_t>(Reading::HitSeq)] = static_cast<float>(hits_ % 65536u);
+	v[static_cast<size_t>(Reading::TrigSeq)] = static_cast<float>(trigFires_ % 65536u);
 	for (int k = 0; k < birdCount_; ++k) {
 		for (size_t a = 0; a < 3; ++a) {
 			v[birdReading(static_cast<size_t>(k), a)] = birds_[static_cast<size_t>(k)].pos[a];
@@ -1066,7 +1089,11 @@ const device::AudioOps kAudioOps {
 	    [](void* storage, const float* fields, size_t fieldsPresent) {
 		    asMurmuration(storage)->setFields(fields, fieldsPresent);
 	    },
-	.setNoteContext = [](void* storage, const device::NoteContext& note) { asMurmuration(storage)->engine.setNoteContext(note); },
+	.setNoteContext =
+	    [](void* storage, const device::NoteContext& note) {
+		    asMurmuration(storage)->engine.setNoteContext(note);
+		    asMurmuration(storage)->engine.setTickPhase(note.tickPhase);
+	    },
 	.setTransportClock = [](void* storage, const device::TransportClock& clock) {
 		asMurmuration(storage)->engine.setTransportClock(clock);
 	},
@@ -1114,5 +1141,30 @@ bool formatText(size_t control, double value, const device::TextView&, char* out
 } // namespace
 
 const device::TextOps kTextOps { .format = &formatText };
+
+const device::NoteOps kNoteOps {
+	.stateBytes = sizeof(OpsMurmuration),
+	.stateAlign = alignof(OpsMurmuration),
+	.construct = [](void* storage) { new (storage) OpsMurmuration {}; },
+	.destruct = [](void* storage) { asMurmuration(storage)->~OpsMurmuration(); },
+	// THE NOTE TABLE CARRIES NO LONGEST BLOCK: a rack prepares this object once, through the audio table.
+	.prepare = [](void* storage, double sampleRate) { asMurmuration(storage)->engine.prepare(sampleRate); },
+	.setFields = [](void* storage, const float* fields, size_t fieldsPresent) {
+		asMurmuration(storage)->setFields(fields, fieldsPresent);
+	},
+	// **A LISTENER, SO A PASS-THROUGH**: every note goes on down the chain as it came, and with Notes on its onsets are
+	// queued for the next process call, where each startles the flock on its sample.
+	.processNotes =
+	    [](void* storage, const device::NoteEvent* in, size_t inCount, device::NoteEvent* out, size_t outCapacity,
+	       size_t* outCount) {
+		    const size_t n = std::min(inCount, outCapacity);
+		    std::copy(in, in + n, out);
+		    *outCount = n;
+		    asMurmuration(storage)->engine.queueNotes(in, n);
+	    },
+	.listensOnly = true,
+	// NOTES OFF IS NO NOTE DEVICE: the host passes it over, so a flock that does not listen costs the note road nothing.
+	.active = [](const void* storage) { return static_cast<const OpsMurmuration*>(storage)->state.notes; },
+};
 
 } // namespace feathers::fx::murmuration

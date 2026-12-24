@@ -24,6 +24,7 @@
 #include "device/registry.h"
 #include "fx/fx_tenant.h"
 #include "fx/wet_highpass.h"
+#include "mod/trig.h"
 
 #include <algorithm>
 #include <array>
@@ -136,6 +137,8 @@ enum class Param : int {
 	TwinSpread, ///< 0..1: how far apart the birds' twins are tuned, up to ±kTwinSpreadOctaves (golden sequence)
 	TwinVar,  ///< 0..1: how far each grain retunes its bird's twin, a log-Laplace spread; Grains only
 	Roost,    ///< freeze the buffer (Off/On)
+	Trig,     ///< the house Trig (`mod/trig.h`): a rise startles the flock, as a hit does
+	Notes,    ///< Off/On: a played note startles the flock, on its own sample (`fx/note_onsets.h`)
 	HpWet,    ///< log2(Hz): the flock's highpass, after the effect and inside the mix (`fx/wet_highpass.h`); bottom off
 	SubThru,  ///< give back from the dry what HP Wet took (Off/On), so the low end stays whole at any Mix
 	Mix,      ///< dry to flock, 0..1
@@ -1259,6 +1262,13 @@ inline constexpr fx::ParamDesc kParamDescs[] = {
 	 .min = 0.0, .max = 1.0, .def = 0.0, .stepped = true, .unit = fx::ParamUnit::Choice, .names = kOffOnNames,
 	 .modulatable = true, .offsetsMayLeaveRange = false,
 	 .tooltip = "Freeze what the flock is playing: the birds keep flying over a held texture"},
+	mod::trigParamDesc("murm_trig", "Murmuration Trig",
+	                   mod::trigTooltip<"Startles the flock when it rises, as a hit does — from a route, or a press on the pad.">()),
+	{.key = "murm_notes", .name = "Murmuration Notes",
+	 .min = 0.0, .max = 1.0, .def = 0.0, .stepped = true, .unit = fx::ParamUnit::Choice, .names = kOffOnNames,
+	 .modulatable = false, .offsetsMayLeaveRange = false,
+	 .tooltip = "Startle the flock on every note played into this lane, on the note's own sample — a pattern's steps scatter "
+	            "it", .shortName = "Notes"},
 	{.key = "murm_hp_wet", .name = "Murmuration HP Wet",
 	 .min = fx::kWetHighpassLog2Min, .max = fx::kWetHighpassLog2Max, .def = fx::kWetHighpassLog2Min, .stepped = false,
 	 .unit = fx::ParamUnit::LogHertz, .names = {},
@@ -1323,6 +1333,8 @@ struct Settings {
 	float twinSpread = 0.5f;
 	float twinVar = 0.0f;
 	bool roost = false;
+	float trig = 0.0f;
+	bool notes = false;
 	float hpWet = static_cast<float>(fx::kWetHighpassLog2Min);
 	bool subThru = false;
 	float mix = 0.5f;
@@ -1350,7 +1362,7 @@ void setValueOf(State* state, Param param, float value);
 
 /// THE READINGS, published once a block: how many birds there are, how many hits the predator has heard (mod 65536, so
 /// the card can flash on a new one), then every bird's position — across, height, depth — in -1..1.
-enum class Reading : size_t { Birds, HitSeq, Positions, Levels = Positions + 3 * kMaxBirds, kCount = Levels + kMaxBirds };
+enum class Reading : size_t { Birds, HitSeq, TrigSeq, Positions, Levels = Positions + 3 * kMaxBirds, kCount = Levels + kMaxBirds };
 static_assert(static_cast<size_t>(Reading::kCount) <= 224, "the readings store holds 224 values per device");
 [[nodiscard]] constexpr size_t birdReading(size_t bird, size_t axis) noexcept {
 	return static_cast<size_t>(Reading::Positions) + 3 * bird + axis;
@@ -1362,12 +1374,15 @@ static_assert(static_cast<size_t>(Reading::kCount) <= 224, "the readings store h
 
 extern const device::AudioOps kAudioOps;
 extern const device::TextOps kTextOps;
+extern const device::NoteOps kNoteOps;
 
 inline constexpr device::Descriptor kDescriptor {
 	.traits = kTraits,
 	.params = kParamDescs,
 	.outputs = {},
 	.audio = &kAudioOps,
+	// A LISTENER ON THE NOTE ROAD, for Notes: a played note startles the flock (`fx/note_onsets.h`).
+	.notes = &kNoteOps,
 	.text = &kTextOps,
 	.category = device::Category::TimeSpace,
 };

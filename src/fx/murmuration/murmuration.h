@@ -23,6 +23,8 @@
 
 #include "fx/dyn/meter_ramp.h"
 #include "fx/murmuration/murmuration_types.h"
+#include "fx/note_onsets.h"
+#include "mod/trig.h"
 
 #include <array>
 #include <cstdint>
@@ -56,6 +58,14 @@ public:
 
 	/// WHERE THE FLOCK IS PUBLISHED once a block (`Reading`), for the card's picture. A null `publish` publishes nothing.
 	void setReadingsSink(const device::ReadingsSink& sink) noexcept { sink_ = sink; }
+	/// THE NOTES' ROAD (`fx/note_onsets.h`), Marble Run's: the block's events, queued only while Notes is on, and where
+	/// the next call starts in its tick.
+	void queueNotes(const device::NoteEvent* in, size_t count) noexcept {
+		if (target_.notes) {
+			notes_.queue(in, count);
+		}
+	}
+	void setTickPhase(int phase) noexcept { notes_.setTickPhase(phase); }
 	/// THE PLAYED NOTE, for Twin Key: latched while a key is held, so the twins keep the last note after the release.
 	void setNoteContext(const device::NoteContext& note) noexcept {
 		if (note.gate && std::isfinite(note.pitchSemitones)) {
@@ -85,6 +95,10 @@ public:
 	[[nodiscard]] int birdCount() const noexcept { return birdCount_; }
 	/// HOW MANY HITS THE PREDATOR HAS DETECTED since the last reset.
 	[[nodiscard]] uint64_t hitsForTest() const noexcept { return hits_; }
+	/// THE STRIKES THAT WERE NO HIT: the Trig's rises and the notes', and the sample (since reset) of the last.
+	[[nodiscard]] uint64_t strikesForTest() const noexcept { return strikes_; }
+	[[nodiscard]] uint64_t lastStrikeAtForTest() const noexcept { return lastStrikeAt_; }
+	[[nodiscard]] uint32_t trigFiresForTest() const noexcept { return trigFires_; }
 	/// THE LENGTH OF BIRD k's CURRENT GRAIN, in samples.
 	[[nodiscard]] int grainLengthForTest(int bird) const noexcept { return grains_[static_cast<size_t>(bird)].length; }
 	/// BIRD k's CURRENT GRAIN's pitch ratio.
@@ -263,6 +277,13 @@ private:
 	bool armed_ = true;
 	uint64_t sinceHit_ = 0;
 	uint64_t hits_ = 0;
+	// THE TRIG AND THE NOTES — Marble Run's two roads: the Trig's edge read once a block (the row is resolved once a
+	// block, so that is where its edge is), striking on the block's first sample; a note on its own.
+	mod::TrigEdge trigEdge_ {};
+	uint32_t trigFires_ = 0;
+	fx::NoteOnsets notes_ {};
+	uint64_t strikes_ = 0;
+	uint64_t lastStrikeAt_ = 0;
 	float fastUp_ = 1.0f;
 	float fastDown_ = 1.0f;
 	float slowStep_ = 1.0f;

@@ -21,6 +21,7 @@
 
 #include "plugin/ui/flock_view.h"
 
+#include "plugin/ui/mod_route_menu.h"
 #include "plugin/ui/plot_grid.h"
 #include "plugin/ui/theme.h"
 #include "plugin/ui/value_announce.h"
@@ -45,19 +46,29 @@ constexpr float kDiagonal = 0.70710678f; ///< the Reaction handle sits on the ci
 FlockView::FlockView(const backplane::DeviceHost& host, DeviceInstanceId device, device::Modulatable& wingspan,
                      device::Modulatable& altitude, device::Modulatable& reaction)
     : host_(host), device_(device), wingspan_(wingspan), altitude_(altitude), reaction_(reaction) {
-	// EVERY HANDLE IS A `ModHandle`, its axis the coordinate the handle moves along.
-	mods_[0] = ModHandle({ ModHandleAxis { &wingspan_, true, [this](double v) {
-		                     return plotBounds().x() + 0.5f * plotBounds().width() + kNearest +
-		                            (halfWidth() - kNearest) * static_cast<float>(v);
-	                     } } });
-	mods_[1] = ModHandle({ ModHandleAxis { &altitude_, false, [this](double v) {
-		                     return plotBounds().y() + 0.5f * plotBounds().height() - kNearest -
-		                            (halfHeight() - kNearest) * static_cast<float>(v);
-	                     } } });
-	mods_[2] = ModHandle({ ModHandleAxis { &reaction_, true, [this](double v) {
-		                     return plotBounds().x() + 0.5f * plotBounds().width() +
-		                            (kNearest + (reactionReach() - kNearest) * static_cast<float>(v)) * kDiagonal;
-	                     } } });
+	// EVERY HANDLE IS A `ModHandle`, its axis the coordinate the handle moves along. A MIRRORED PAIR IS TWO: the left
+	// and bottom handles move away from home as the value grows, so their maps run the other way. One map shared by a
+	// pair put the far handle's stroke on the near side and ran its amount drag backwards.
+	const auto across = [this](float side) {
+		return [this, side](double v) {
+			return plotBounds().x() + 0.5f * plotBounds().width() +
+			       side * (kNearest + (halfWidth() - kNearest) * static_cast<float>(v));
+		};
+	};
+	const auto upward = [this](float side) {
+		return [this, side](double v) {
+			return plotBounds().y() + 0.5f * plotBounds().height() -
+			       side * (kNearest + (halfHeight() - kNearest) * static_cast<float>(v));
+		};
+	};
+	mods_[WingspanRight] = ModHandle({ ModHandleAxis { &wingspan_, true, across(1.0f) } });
+	mods_[WingspanLeft] = ModHandle({ ModHandleAxis { &wingspan_, true, across(-1.0f) } });
+	mods_[AltitudeTop] = ModHandle({ ModHandleAxis { &altitude_, false, upward(1.0f) } });
+	mods_[AltitudeBottom] = ModHandle({ ModHandleAxis { &altitude_, false, upward(-1.0f) } });
+	mods_[ReactionRim] = ModHandle({ ModHandleAxis { &reaction_, true, [this](double v) {
+		                               return plotBounds().x() + 0.5f * plotBounds().width() +
+		                                      (kNearest + (reactionReach() - kNearest) * static_cast<float>(v)) * kDiagonal;
+	                               } } });
 
 	onMouseDown() = [this](const visage::MouseEvent& e) {
 		const int which = handleAt(e.position);
@@ -70,7 +81,7 @@ FlockView::FlockView(const backplane::DeviceHost& host, DeviceInstanceId device,
 			redraw();
 			return;
 		}
-		ModHandle& mod = mods_[modOf(which)];
+		ModHandle& mod = mods_[static_cast<size_t>(which)];
 		// A RIGHT-CLICK ON A ROUTED HANDLE OPENS THE SOURCES MENU, as a knob's does.
 		if (e.shouldTriggerPopup() && mod.showMenu(*this)) {
 			return;
@@ -88,7 +99,7 @@ FlockView::FlockView(const backplane::DeviceHost& host, DeviceInstanceId device,
 		if (dragging_ < 0) {
 			return;
 		}
-		ModHandle& mod = mods_[modOf(dragging_)];
+		ModHandle& mod = mods_[static_cast<size_t>(dragging_)];
 		if (mod.routing()) {
 			mod.dragRoute(e);
 		}
@@ -107,7 +118,7 @@ FlockView::FlockView(const backplane::DeviceHost& host, DeviceInstanceId device,
 			return;
 		}
 		device::Modulatable& c = controlOf(dragging_);
-		if (mods_[modOf(dragging_)].endRoute()) {
+		if (mods_[static_cast<size_t>(dragging_)].endRoute()) {
 			// the route gesture is closed
 		}
 		else if (gestureOpen_) {
@@ -278,7 +289,17 @@ const char* FlockView::tooltipAt(visage::Point local) const {
 // THE READINGS AND THE DRAWING.                                                                      //
 //--------------------------------------------------------------------------------------------------//
 
+void FlockView::refreshWatch() {
+	ModState* state = routingStateOf(wingspan_);
+	if (state == watched_) {
+		return;
+	}
+	watched_ = state;
+	watch_ = state != nullptr ? state->watch(this) : Watch {};
+}
+
 bool FlockView::refresh() {
+	refreshWatch(); // a state installed after the card or window bound one is found here
 	const size_t count = host_.readingCountAt(device_);
 	if (count < static_cast<size_t>(mur::Reading::kCount)) {
 		// NOTHING PUBLISHED (the device is not running): no flock to draw, rather than a frozen one.
@@ -325,6 +346,7 @@ bool FlockView::refresh() {
 }
 
 void FlockView::draw(visage::Canvas& canvas) {
+	refreshWatch();
 	const visage::Bounds plot = plotBounds();
 	if (plot.width() <= 0.0f || plot.height() <= 0.0f) {
 		return;
@@ -383,7 +405,7 @@ void FlockView::draw(visage::Canvas& canvas) {
 			continue;
 		}
 		const visage::Point at = handleCentre(h);
-		const ModHandle& mod = mods_[modOf(h)];
+		const ModHandle& mod = mods_[static_cast<size_t>(h)];
 		mod.drawUnder(canvas, at.x, at.y, kHandleRadius);
 		canvas.setColor(h == ReactionRim ? kAccent : kValue);
 		canvas.circle(at.x - kHandleRadius, at.y - kHandleRadius, 2.0f * kHandleRadius);

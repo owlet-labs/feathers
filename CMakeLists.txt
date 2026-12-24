@@ -783,6 +783,9 @@ add_library(feathers-ui STATIC
 	src/plugin/ui/pond_card.cpp
 	src/plugin/ui/pond_expanded.cpp
 	src/plugin/ui/pond_view.cpp
+	src/plugin/ui/marble_card.cpp
+	src/plugin/ui/marble_expanded.cpp
+	src/plugin/ui/marble_view.cpp
 	src/plugin/ui/plugin_card.cpp
 	src/plugin/ui/knob_list.cpp
 	src/plugin/ui/hosted_window.cpp

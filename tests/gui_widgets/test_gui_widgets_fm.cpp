@@ -4205,7 +4205,7 @@ TEST_CASE("fm card: a marker's readout names it and says the control's own text 
 	const visage::Point end = s.markerCentre(1);
 	s.processMouseMove(at(end.x, 30.0f));
 	CHECK(s.readoutForTest().rfind("End ", 0) == 0);
-	s.processMouseMove(at(s.xOf(0.5), 30.0f)); // away from every marker
+	s.processMouseMove(at(s.xOf(0.5), 12.0f)); // away from every marker
 	CHECK(s.readoutForTest().empty());
 	// DOUBLE-CLICK RESETS (the house rule: double-click resets, triple-click types).
 	s.processMouseDown(clicks(s.markerCentre(0).x, 30.0f, 1));

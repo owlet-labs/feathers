@@ -626,6 +626,61 @@ TEST_CASE("the record: Noise 0 is no noise to the bit; Play keeps it turning ove
 	CHECK_FALSE(d.holdsTail());
 }
 
+TEST_CASE("the noise follows the wet: a share min(1, peak / kNoiseFollowFull) of Noise, falling with it by kNoiseRelease") {
+	// STOP, TAPE LIVE: the wet is the input itself, so the follower's peak is the sine's.
+	const auto presenceAt = [](float level, double seconds) {
+		candle::Settings s = allWet(candle::Wick::Stop);
+		s.noise = 1.0f;
+		s.noiseKind = static_cast<int>(candle::NoiseKind::Hiss);
+		Engine e;
+		e.prepare(kSampleRate);
+		const size_t frames = static_cast<size_t>(seconds * kSampleRate);
+		(void) render(e, s, sine(frames, 440.0, level));
+		return e.presenceForTest();
+	};
+	for (const float level : { 0.01f, 0.05f, 0.2f }) {
+		CHECK(presenceAt(level, 0.5) == doctest::Approx(level / candle::kNoiseFollowFull).scale(0.0).epsilon(0.01));
+	}
+	CHECK(presenceAt(0.5f, 0.5) == doctest::Approx(1.0).scale(0.0)); // above full, the whole of Noise
+	// THE SOUND STOPS: the follower falls by kNoiseRelease, so the noise is gone, exactly, when the share is kNoiseOff.
+	const size_t frames = static_cast<size_t>(4.0 * kSampleRate);
+	const size_t onFor = static_cast<size_t>(1.0 * kSampleRate);
+	const float level = 0.2f;
+	const std::vector<float> in = sine(frames, 440.0, level, onFor);
+	candle::Settings s = allWet(candle::Wick::Stop);
+	s.noise = 0.0f;
+	Engine a;
+	a.prepare(kSampleRate);
+	const Run dry = render(a, s, in);
+	s.noise = 1.0f;
+	s.noiseKind = static_cast<int>(candle::NoiseKind::Hiss);
+	Engine b;
+	b.prepare(kSampleRate);
+	const Run both = render(b, s, in);
+	size_t lastNoise = 0;
+	for (size_t i = 0; i < frames; ++i) {
+		if (both.left[i] != dry.left[i]) {
+			lastNoise = i;
+		}
+	}
+	const double gone = static_cast<double>(lastNoise - onFor) / kSampleRate;
+	const double expected = candle::kNoiseRelease * std::log(level / (candle::kNoiseFollowFull * candle::kNoiseOff));
+	MESSAGE("noise gone " << gone << " s after the sound, the law " << expected << " s");
+	CHECK(gone == doctest::Approx(expected).scale(0.0).epsilon(0.05));
+	CHECK(gone < 1.0); // no hold
+	// MELT: it follows the wax, not the input: a fifth of a second after the input stops the wax still burns, and so
+	// does the noise.
+	candle::Settings m = allWet(candle::Wick::Melt);
+	m.noise = 1.0f;
+	m.noiseKind = static_cast<int>(candle::NoiseKind::Hiss);
+	Engine c;
+	c.prepare(kSampleRate);
+	const size_t mframes = onFor + static_cast<size_t>(0.2 * kSampleRate);
+	const Run melt = render(c, m, sine(mframes, 440.0, 0.3f, onFor));
+	CHECK(rms(melt.left, mframes - 2400, mframes) > 0.01); // the wax burns on
+	CHECK(c.presenceForTest() > 0.3);
+}
+
 TEST_CASE("Crackle: pops at crackleRateOf(age) a second on average, and a scratch every turn, exactly") {
 	candle::Settings s = allWet(candle::Wick::Melt);
 	s.noise = 1.0f;

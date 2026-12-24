@@ -48,8 +48,10 @@ middle.
   ages the record from a little dust to a worn, scratched plate), Hiss (the groove's surface noise; its value its
   tone, dark to bright), Rumble (the motor and the platter, low and breathing with the turn; its value how much hum),
   Sputter (the wick spitting: short bright crackles in bursts with the flicker; its value how wet the wick is), or
-  Record (all four together, its value the record's age). The noise plays while the candle burns: it follows the
-  sound coming in and the wax, so it stops when they do; in Stop it slows and stops with the platter.
+  Record (all four together, its value the record's age). The noise follows the wet: it is as loud as the wax is
+  (in Stop, as the sound going onto the tape), up to the whole of Noise from about -12 dBFS, so a quiet tail carries
+  quiet noise and it fades out as the tail does; in Stop it slows and stops with the platter. **Play** keeps it whole
+  over silence.
 - **The dubplate**: Cut (how the wax was cut to the plate: the lows thinned and the highs rolled off into a narrower,
   warmer band, and the level pressed together a little, as a lacquer cut squeezes a mix), Wear (a dubplate dulls
   every time it is played: each layer of wax loses its highs faster than its lows as it ages, so a tail darkens as it

@@ -123,6 +123,15 @@ inline constexpr const char* kNoiseKindNames[] = { "Crackle", "Digicrack", "Hiss
 
 /// THE NOISE's LEVEL AT NOISE 1, over the layers' own (`kDustLevel`, `kHissLevel`, ...): about +18 dB.
 inline constexpr double kNoiseGain = 8.0;
+/// THE NOISE FOLLOWS THE WET: its level is the wax's own (in Stop, the sound going onto the tape), a peak follower that
+/// falls by kNoiseRelease a time constant, as a share of kNoiseFollowFull (-12 dBFS) and above it the whole Noise. So a
+/// quiet tail carries quiet noise and the noise fades as it does; Play holds it whole.
+inline constexpr double kNoiseFollowFull = 0.25;
+inline constexpr double kNoiseRelease = 0.12;
+/// THE FOLLOWER's SMOOTHING, a time constant in seconds, both ways: a bass's ripple off the peaks.
+inline constexpr double kNoiseFollowSmooth = 0.02;
+/// THE NOISE's OFF: the follower below this share of full, the record has stopped (-60 dB of it), exactly.
+inline constexpr double kNoiseOff = 1.0e-3;
 
 /// THE NOISE's FILTER: a kind with its own value per kind (Marble Run's Clack Material, a mode cell), so turning a
 /// value never rolls into the next kind. Open (no filter, and no value), Low (a lowpass coming down),

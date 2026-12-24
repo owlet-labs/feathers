@@ -177,7 +177,7 @@ void Candle::prepare(double sampleRate) {
 	slowFall_ = stepFor(kOnsetSlowFallSeconds, sampleRate_);
 	minHitSamples_ = static_cast<uint64_t>(std::max(1L, std::lround(kMinHitSeconds * sampleRate_)));
 	impactStep_ = std::pow(10.0, -3.0 / (kImpactSeconds * sampleRate_));
-	presenceUp_ = 1.0 - std::exp(-1.0 / (0.02 * sampleRate_));
+	presenceUp_ = 1.0 - std::exp(-1.0 / (kNoiseFollowSmooth * sampleRate_));
 	{
 		const auto coef = [&](double hz) {
 			const double g = std::tan(kPi * std::min(hz, 0.45 * sampleRate_) / sampleRate_);
@@ -189,7 +189,7 @@ void Candle::prepare(double sampleRate) {
 		playCoef_ = coef(kPlaybackFreshHz);
 		playHighStep_ = 1.0 - std::exp(-kTwoPi * kPlaybackLowHz / sampleRate_);
 	}
-	presenceDown_ = 1.0 - std::exp(-1.0 / (0.3 * sampleRate_));
+	presenceDown_ = 1.0 - std::exp(-1.0 / (kNoiseRelease * sampleRate_));
 	cutAttack_ = 1.0 - std::exp(-1.0 / (0.003 * sampleRate_));
 	cutRelease_ = 1.0 - std::exp(-1.0 / (0.08 * sampleRate_));
 	// THE HISS's AND THE RUMBLE's SCALES, measured once here on a stream of their own: each chain's raw level, so Noise 1
@@ -287,7 +287,7 @@ void Candle::reset() noexcept {
 	walk_ = walkTarget_ = {};
 	gust_ = flame_ = flameFrom_ = flameStep_ = 0.0;
 	turn_ = warp_ = warpTarget_ = flutter_ = wowCents_ = 0.0;
-	presence_ = 0.0;
+	presence_ = follow_ = 0.0;
 	cluster_ = clusterTarget_ = 0.5;
 	clickVoices_ = {};
 	nextClick_ = 0;
@@ -1558,14 +1558,21 @@ void Candle::processFrames(float* left, float* right, int frames, bool mono) noe
 			wetL *= swell;
 			wetR *= swell;
 		}
-		// THE RECORD TURNS, and plays while the candle burns: the input sounding, wax still out, or a tape not live.
+		// THE RECORD TURNS, and plays while the candle burns: the input or the wax heard (above kBurnFloor), or a tape
+		// not live.
 		const double speed = stop && bands_[0].phase != StopPhase::Live ? std::max(0.0, bands_[0].v) : 1.0;
 		turn_ = std::fmod(turn_ + speed / (kTurnSeconds * sampleRate_), 1.0);
-		const bool burning = target_.play || std::fabs(xl) > 1.0e-4f || std::fabs(xr) > 1.0e-4f || olaLive_ > 0
-		                     || (stop && bands_[0].phase != StopPhase::Live);
-		presence_ += ((burning ? 1.0 : 0.0) - presence_) * (burning ? presenceUp_ : presenceDown_);
-		if (presence_ < 1.0e-3 && !burning) {
-			presence_ = 0.0; // -60 dB of the noise: the record has stopped
+		// THE NOISE FOLLOWS THE WET, before the noise is in it (so it never holds itself up): the wax, or in Stop the
+		// sound going onto the tape. While the tape is not live it plays back what it took, so the follower holds.
+		const bool taping = stop && bands_[0].phase != StopPhase::Live;
+		if (!taping) {
+			const double peak = std::max(std::fabs(stop ? static_cast<double>(xl) : wetL), std::fabs(stop ? static_cast<double>(xr) : wetR));
+			follow_ = peak >= follow_ ? peak : follow_ + (peak - follow_) * presenceDown_;
+		}
+		const double share = target_.play ? 1.0 : std::min(1.0, follow_ / kNoiseFollowFull);
+		presence_ += (share - presence_) * presenceUp_;
+		if (!target_.play && !taping && share < kNoiseOff && presence_ < kNoiseOff) {
+			presence_ = follow_ = 0.0; // -60 dB of the noise: the record has stopped
 		}
 		double nl = 0.0;
 		double nr = 0.0;

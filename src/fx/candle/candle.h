@@ -282,7 +282,8 @@ private:
 	double warpTarget_ = 0.0;
 	double flutter_ = 0.0;
 	double wowCents_ = 0.0;
-	double presence_ = 0.0;       ///< the record plays while the candle burns
+	double presence_ = 0.0;       ///< the noise's share of Noise: the wet's follower, smoothed
+	double follow_ = 0.0;         ///< the wet's peak follower, falling by kNoiseRelease
 	double presenceUp_ = 1.0;
 	double presenceDown_ = 1.0;
 	double cluster_ = 0.5;        ///< where the dust bunches

@@ -4613,8 +4613,8 @@ TEST_CASE("Featherverb's cloud holds a band's place steady on noise, keeps its l
 		const double mean = sum / n;
 		const double spread = std::sqrt(squares / n - mean * mean);
 		MESSAGE("band balance on unrelated noise: mean ", mean, ", standard deviation ", spread);
-		// With the level's own 20 ms / 200 ms sums in their place this is three times as large and more.
-		CHECK(spread < 0.09);
+		// Measured: 0.02. With the level's own 20 ms / 200 ms sums in their place it is 0.12.
+		CHECK(spread < 0.05);
 		CHECK(std::fabs(mean) < 0.05);
 		CHECK(widths / n == doctest::Approx(0.5).epsilon(0.05));
 	}

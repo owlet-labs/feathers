@@ -276,20 +276,20 @@ TEST_CASE("Featherverb's card draws IN, WET and GR beside Input, at the dB posit
 	CHECK(probe.count == 2);
 	CHECK(std::fabs(card->meterForTest().gr - 0.5f) < 1e-6f);
 }
-TEST_CASE("Featherverb's window seats Input in its grid and the meter in the cell beside it") {
+TEST_CASE("Featherverb's window shows Input in its bottom row and the meter beside the cloud") {
 	VerbRig rig;
 	ui::FeatherverbExpanded& panel = *rig.panel;
 	visage::Frame* input = rig.cell(fvx::Param::InputGain);
 	REQUIRE(input != nullptr);
 	CHECK(input->isVisible());
+	CHECK(input->bounds().y() >= ui::FeatherverbExpanded::kMasterY);
 	const visage::Bounds meter = panel.meterBoundsForTest();
 	CHECK(meter.width() > 0.0f);
-	CHECK(meter.x() >= input->bounds().right());
-	CHECK(meter.right() <= input->bounds().right() + input->bounds().width());
-	CHECK(meter.y() == doctest::Approx(input->bounds().y()));
-	// NO CONTROL UNDER IT: the meter takes a cell the grid left empty.
+	CHECK(meter.x() >= panel.cloudForTest().bounds().right());
+	CHECK(meter.right() <= panel.width());
+	// NO CONTROL UNDER IT.
 	for (const visage::Frame* cell : panel.cellsForTest()) {
-		if (cell != nullptr && cell->isVisible() && cell != input) {
+		if (cell != nullptr && cell->isVisible() && cell->parent() == &panel) {
 			CAPTURE(cell->bounds().x());
 			CAPTURE(cell->bounds().y());
 			CHECK_FALSE(cell->bounds().overlaps(meter));

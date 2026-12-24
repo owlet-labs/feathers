@@ -30,10 +30,12 @@
 #include "fx/dyn/meter_ramp.h"
 #include "mod/mseg/mseg_types.h"
 #include "fx/featherverb/featherverb_aurora.h"
+#include "fx/featherverb/featherverb_cloud.h"
 #include "fx/featherverb/featherverb_core.h"
 #include "fx/featherverb/featherverb_oversample.h"
 #include "fx/featherverb/featherverb_types.h"
 
+#include <array>
 #include <cstddef>
 #include <cmath>
 #include <atomic>
@@ -311,6 +313,11 @@ private:
 	dyn::HeldPeak limiterGr_ {};
 	device::ReadingsSink sink_ {};
 	void publish() noexcept;
+	/// HP WET (`fx/wet_highpass.h`), the corner it was last set to, and the wet's picture.
+	fx::WetHighpass hp_ {};
+	float hpLog2_ = 0.0f;
+	WetCloud cloud_ {};
+	bool analysing_ = false;
 	int coreOs_ = 1;
 	HalfbandUp upIn_ {};
 	HalfbandUp upInj_ {};
@@ -384,5 +391,11 @@ private:
 	uint64_t sourceSerial_ = 0;
 	int generated_ = conv::kGeneratedRoom;
 };
+
+/// **WHAT THE WET SOUNDS LIKE AFTER ONE CLICK AT THESE SETTINGS**, band by band (each band's level, balance and
+/// width over the whole response) — the picture's answer while nothing plays. A private device at 48 kHz, run here: it
+/// allocates, so MESSAGE THREAD only. Mix, Dub and Oversample do not change it; a loaded impulse is not read (the
+/// generated room stands in).
+[[nodiscard]] std::array<CloudBand, kCloudBands> clickResponse(Settings settings);
 
 } // namespace feathers::fx::featherverb

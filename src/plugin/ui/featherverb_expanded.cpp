@@ -27,8 +27,12 @@
 #include "fx/featherverb/featherverb_tips.h"
 #include "plugin/ui/knob.h"
 #include "device/utf8_path.h"
+#include "plugin/ui/section_heading.h"
 #include "plugin/ui/switch_chip.h"
 #include "plugin/ui/theme.h"
+#include "plugin/ui/value_box.h"
+#include "plugin/ui/wet_highpass_control.h"
+#include "plugin/ui/zone_coord_cell.h"
 
 #include <algorithm>
 #include <cmath>
@@ -238,39 +242,6 @@ private:
 	int current_ = -1;
 };
 
-/// THE STRIP: a chevron and the word, which fold the drawer; the browser (`ItemStepper`, a child, which takes its
-/// own presses); and at the far right the Lite chip (a sibling, on top).
-class FeatherverbExpanded::Strip final : public visage::Frame {
-public:
-	static constexpr float kStepperX = 130.0f;
-	static constexpr float kArrowW = 16.0f;
-	static constexpr float kNameW = 150.0f;
-
-	explicit Strip(FeatherverbExpanded& panel) : panel_(panel) {
-		onMouseDown() = [this](const visage::MouseEvent&) { panel_.setDrawerOpen(!panel_.drawerOpen()); };
-	}
-	void draw(visage::Canvas& canvas) override {
-		canvas.setColor(withAlpha(kLine, 0.35f));
-		canvas.segment(0.0f, 0.5f, width(), 0.5f, 1.0f, false);
-		canvas.setColor(kInk);
-		const float cx = 14.0f;
-		const float cy = height() * 0.5f;
-		// THE CHEVRON: down while open (the drawer is out), right while folded.
-		if (panel_.drawerOpen()) {
-			canvas.segment(cx - 4.0f, cy - 2.0f, cx, cy + 2.0f, 1.4f, true);
-			canvas.segment(cx, cy + 2.0f, cx + 4.0f, cy - 2.0f, 1.4f, true);
-		}
-		else {
-			canvas.segment(cx - 2.0f, cy - 4.0f, cx + 2.0f, cy, 1.4f, true);
-			canvas.segment(cx + 2.0f, cy, cx - 2.0f, cy + 4.0f, 1.4f, true);
-		}
-		canvas.text("CONVOLUTION", font(kControlSize), visage::Font::kLeft, 26.0f, 0.0f, 100.0f, height());
-	}
-
-private:
-	FeatherverbExpanded& panel_;
-};
-
 bool FeatherverbExpanded::canBrowse() const {
 	return verb() != nullptr; // the generated rooms are always there to walk
 }
@@ -462,10 +433,9 @@ bool FeatherverbExpanded::showIrList() {
 	return true;
 }
 
-visage::Frame& FeatherverbExpanded::stripForTest() const { return *strip_; }
 ItemStepper& FeatherverbExpanded::stepperForTest() const { return *stepper_; }
-float FeatherverbExpanded::prevArrowXForTest() { return 0.5f * Strip::kArrowW; }
-float FeatherverbExpanded::nextArrowXForTest() { return 1.5f * Strip::kArrowW + Strip::kNameW; }
+float FeatherverbExpanded::prevArrowXForTest() { return 0.5f * kArrowW; }
+float FeatherverbExpanded::nextArrowXForTest() { return 1.5f * kArrowW + kNameW; }
 
 
 
@@ -487,11 +457,9 @@ FeatherverbExpanded::FeatherverbExpanded(backplane::DeviceHost& host, WidgetRegi
 	bindPresetIdentity(
 	    *presets_, [&host, id] { return host.devicePreset(id); },
 	    [&host, id](const PresetIdentity& identity) { host.setDevicePreset(id, identity); });
-	strip_ = std::make_unique<Strip>(*this);
 	source_ = std::make_unique<IrSource>(*this);
-	stepper_ = std::make_unique<ItemStepper>(*source_, ItemStepper::Style { kStripHeight - 4.0f, Strip::kNameW, Strip::kArrowW });
-	strip_->addChild(stepper_.get()); // on top of the strip: it takes its own presses, the strip folds on the rest
-	addChild(strip_.get());
+	stepper_ = std::make_unique<ItemStepper>(*source_, ItemStepper::Style { 18.0f, kNameW, kArrowW });
+	addChild(stepper_.get());
 	view_ = std::make_unique<IrView>([this]() { return verb(); }, [this] { bodyEdited(); });
 	addChild(view_.get());
 	stretch_ = std::make_unique<Knob>(std::make_unique<StretchControl>([this]() { return verb(); }, [this] { bodyEdited(); }), "Stretch", notifier);
@@ -500,15 +468,31 @@ FeatherverbExpanded::FeatherverbExpanded(backplane::DeviceHost& host, WidgetRegi
 	lite_ = std::make_unique<SwitchChip>(*liteControl_, "LITE");
 	// NOT A PARAM CONTROL (backlog QK): LITE is the IR body's own state (`LiteControl`), which no source can reach.
 	lite_->setShowsModulation(false);
-	addChild(lite_.get()); // after the strip, so it is on top of it and takes its own press
+	addChild(lite_.get());
 	source_->refresh();
+
+	cloud_ = std::make_unique<FeatherverbCloud>(host, id, controlFor(static_cast<size_t>(fv::Param::Hpf)),
+	                                            controlFor(static_cast<size_t>(fv::Param::Lpf)));
+	addChild(cloud_.get());
+	// THE MASTER STRIP holds four of the grid's own cells, moved into it.
+	master_ = std::make_unique<MasterStrip>();
+	const auto slot = [this](fv::Param p, float w, float h) {
+		visage::Frame* cell = cellOf(static_cast<size_t>(p));
+		removeChild(cell);
+		return MasterStrip::Slot { cell, w, h };
+	};
+	const float knobH = Knob::columnHeight(kKnobDiameter);
+	master_->setSlots({ slot(fv::Param::HpWet, 70.0f, knobH), slot(fv::Param::SubThru, 68.0f, SwitchChip::kHeight),
+	                    slot(fv::Param::Width, 70.0f, knobH), slot(fv::Param::Mix, 70.0f, knobH) });
+	addChild(master_.get());
 }
 
 FeatherverbExpanded::~FeatherverbExpanded() {
-	// THE STEPPER IS THE STRIP'S CHILD but is destroyed first (members go in reverse): detached before either goes,
-	// so no frame is ever left pointing at a freed child.
-	if (strip_ != nullptr && stepper_ != nullptr) {
-		strip_->removeChild(stepper_.get());
+	// THE STRIP'S CELLS belong to the base, which outlives it: taken out before either goes.
+	for (const fv::Param p : { fv::Param::HpWet, fv::Param::SubThru, fv::Param::Width, fv::Param::Mix }) {
+		if (visage::Frame* cell = cellOf(static_cast<size_t>(p)); cell != nullptr && cell->parent() == master_.get()) {
+			master_->removeChild(cell);
+		}
 	}
 }
 
@@ -516,38 +500,11 @@ fv::Featherverb* FeatherverbExpanded::verb() const {
 	return static_cast<fv::Featherverb*>(ownHost().containerSurfaceOf(deviceId()));
 }
 
-bool FeatherverbExpanded::drawnBySubclass(size_t index) const {
-	return index == static_cast<size_t>(fv::Param::ConvMode) || index == static_cast<size_t>(fv::Param::ConvPredelay)
-	       || index == static_cast<size_t>(fv::Param::ConvFeedback);
-}
+bool FeatherverbExpanded::drawnBySubclass(size_t) const { return true; }
 
-float FeatherverbExpanded::drawerHeight() const {
-	return kStripHeight + (open_ ? kViewHeight + cellHeight() + kRowGap + kPad : 0.0f);
-}
+visage::Point FeatherverbExpanded::minimumSize() const { return { kWidth, kHeight }; }
 
-visage::Bounds FeatherverbExpanded::drawerBounds() const {
-	const float h = drawerHeight();
-	return { 0.0f, std::max(0.0f, static_cast<float>(height()) - h), static_cast<float>(width()), h };
-}
-
-visage::Point FeatherverbExpanded::minimumSize() const {
-	const visage::Point grid = GenericExpanded::minimumSize();
-	return { std::max(grid.x, kGridWidth), grid.y + drawerHeight() };
-}
-
-visage::Point FeatherverbExpanded::maximumSize() const {
-	return { kNoCap, minimumSize().y + kPad };
-}
-
-void FeatherverbExpanded::setDrawerOpen(bool open) {
-	if (open == open_) {
-		return;
-	}
-	open_ = open;
-	resized();
-	redraw();
-	minimumSizeChanged();
-}
+visage::Point FeatherverbExpanded::maximumSize() const { return { kNoCap, kHeight + kPad }; }
 
 std::string FeatherverbExpanded::stripText() const {
 	const fv::Featherverb* v = verb();
@@ -571,32 +528,109 @@ std::string FeatherverbExpanded::stripText() const {
 }
 
 void FeatherverbExpanded::resized() {
-	GenericExpanded::resized();
-	const visage::Bounds d = drawerBounds();
-	strip_->setBounds(0.0f, d.y(), d.width(), kStripHeight);
-	stepper_->setBounds(Strip::kStepperX, 0.0f, stepper_->totalWidth(), kStripHeight);
-	lite_->setBounds(d.width() - kPad - 48.0f, d.y() + 0.5f * (kStripHeight - SwitchChip::kHeight), 48.0f,
-	                 SwitchChip::kHeight);
-	const size_t mode = static_cast<size_t>(fv::Param::ConvMode);
-	const size_t pre = static_cast<size_t>(fv::Param::ConvPredelay);
-	const size_t fb = static_cast<size_t>(fv::Param::ConvFeedback);
-	view_->setVisible(open_);
-	stretch_->setVisible(open_);
-	if (!open_) {
-		hideCell(mode);
-		hideCell(pre);
-		hideCell(fb);
-		return;
+	GenericExpanded::resized(); // hides every cell (all are this window's to seat)
+	const float w = static_cast<float>(width());
+	const auto seat = [this](fv::Param p, float x, float y, float wide, float high) {
+		visage::Frame* cell = cellOf(static_cast<size_t>(p));
+		if (cell == nullptr) {
+			return;
+		}
+		cell->setVisible(relevant(static_cast<size_t>(p)));
+		cell->setBounds(x, y, wide, high);
+	};
+	const auto face = [this](fv::Param p, float diameter) {
+		visage::Frame* cell = cellOf(static_cast<size_t>(p));
+		if (auto* knob = dynamic_cast<Knob*>(cell); knob != nullptr) {
+			knob->setFaceDiameter(diameter);
+		}
+		else if (auto* zone = dynamic_cast<ZoneCoordCell*>(cell); zone != nullptr) {
+			zone->setFaceDiameter(diameter);
+		}
+	};
+	const float knobH = Knob::columnHeight(kKnobDiameter);
+	seat(fv::Param::SizeMode, kPad, 4.0f, 150.0f, ValueBox::kHeight);
+
+	cloud_->setBounds(kPad, kCloudY, std::max(0.0f, w - 2.0f * kPad - kMeterWidth - 4.0f), kCloudHeight);
+
+	constexpr float kSpaceCell = 84.0f;
+	float x = kPad;
+	for (const fv::Param p : { fv::Param::Size, fv::Param::Room, fv::Param::Predelay, fv::Param::Matrix, fv::Param::Character }) {
+		face(p, kKnobDiameter);
+		seat(p, x, kKnobY, kSpaceCell, kCellHeight);
+		x += kSpaceCell;
 	}
-	const float viewY = d.y() + kStripHeight;
-	view_->setBounds(kPad, viewY, std::max(0.0f, d.width() - 2.0f * kPad), kViewHeight);
-	const float rowY = viewY + kViewHeight + kRowGap * 0.5f;
-	(void)seatCell(mode, kPad, rowY);
-	(void)seatCell(pre, kPad + kCellWidth, rowY);
-	(void)seatCell(fb, kPad + 2.0f * kCellWidth, rowY);
-	stretch_->setFaceDiameter(Knob::kDiameter);
-	stretch_->setBounds(kPad + 3.0f * kCellWidth, rowY, kCellWidth, cellHeight());
+	x = 456.0f;
+	for (const fv::Param p : { fv::Param::Decay, fv::Param::Damping }) {
+		face(p, kKnobDiameter);
+		seat(p, x, kKnobY, kSpaceCell, kCellHeight);
+		x += kSpaceCell;
+	}
+
+	// THE CONVOLUTION: its header row, then the impulse with its four knobs.
+	const float rowY = kConvY + 6.0f;
+	if (auto* mode = dynamic_cast<ValueBox*>(cellOf(static_cast<size_t>(fv::Param::ConvMode))); mode != nullptr) {
+		mode->setCompact(true);
+	}
+	seat(fv::Param::ConvMode, 112.0f, rowY, 110.0f, 18.0f);
+	stepper_->setBounds(232.0f, rowY, stepper_->totalWidth(), 18.0f);
+	lite_->setBounds(232.0f + stepper_->totalWidth() + 12.0f, rowY + 1.0f, 48.0f, SwitchChip::kHeight);
+	view_->setBounds(kPad, kViewY, kViewWidth, kViewHeight);
+	const float knobsX = kPad + kViewWidth + 4.0f;
+	const float cell = std::max(0.0f, w - kPad - knobsX) / 4.0f;
+	const float smallH = Knob::columnHeight(kConvKnobDiameter);
+	const fv::Param conv[] = { fv::Param::ConvBlend, fv::Param::ConvPredelay, fv::Param::ConvFeedback };
+	for (size_t i = 0; i < std::size(conv); ++i) {
+		face(conv[i], kConvKnobDiameter);
+		seat(conv[i], knobsX + static_cast<float>(i) * cell, kViewY + 6.0f, cell, smallH);
+		// SEATED ALWAYS, greyed where the mode leaves it without effect (`applyEnables`).
+		if (visage::Frame* f = cellOf(static_cast<size_t>(conv[i])); f != nullptr) {
+			f->setVisible(true);
+		}
+	}
+	stretch_->setFaceDiameter(kConvKnobDiameter);
+	stretch_->setBounds(knobsX + 3.0f * cell, kViewY + 6.0f, cell, smallH);
+
+	// THE BOTTOM ROW: Oversample, Dub and Input, then the master strip against the right edge.
+	const float chipY = kMasterY + 0.5f * (kMasterHeight - SwitchChip::kHeight);
+	seat(fv::Param::Oversample, kPad, chipY, 100.0f, SwitchChip::kHeight);
+	seat(fv::Param::Dub, kPad + 108.0f, chipY, 56.0f, SwitchChip::kHeight);
+	face(fv::Param::InputGain, kKnobDiameter);
+	seat(fv::Param::InputGain, kPad + 176.0f, kMasterY + 0.5f * (kMasterHeight - knobH), 70.0f, knobH);
+	for (const fv::Param p : { fv::Param::HpWet, fv::Param::Width, fv::Param::Mix }) {
+		face(p, kKnobDiameter);
+	}
+	for (const fv::Param p : { fv::Param::HpWet, fv::Param::SubThru, fv::Param::Width, fv::Param::Mix }) {
+		if (visage::Frame* f = cellOf(static_cast<size_t>(p)); f != nullptr) {
+			f->setVisible(true);
+		}
+	}
+	master_->setBounds(270.0f, kMasterY, std::max(0.0f, w - 270.0f), kMasterHeight);
+	master_->resized();
+	shownMode_ = -1; // what a re-seat undid is put back
 	(void)applyEnables();
+	(void)applySubThru();
+}
+
+std::vector<visage::Bounds> FeatherverbExpanded::headingBoundsForTest() const {
+	const float h = kSectionHeadingHeight;
+	return { { 176.0f, 4.0f, 240.0f, ValueBox::kHeight }, // the engine's description
+		     { kPad, kHeadingY, 424.0f, h },
+		     { 456.0f, kHeadingY, 252.0f, h },
+		     { kPad, kConvY + 6.0f, 90.0f, 18.0f } };
+}
+
+bool FeatherverbExpanded::applySubThru() {
+	const auto at = [this](fv::Param p) { return ownHost().fieldAt(deviceId(), static_cast<size_t>(p)); };
+	const bool live = wetHighpassFiltering(at(fv::Param::HpWet), fx::kWetHighpassLog2Min, false, 0.0, 0.0)
+	                  && at(fv::Param::Dub) < 0.5f && at(fv::Param::Mix) > 0.0f;
+	auto* chip = dynamic_cast<SwitchChip*>(cellOf(static_cast<size_t>(fv::Param::SubThru)));
+	if (chip == nullptr) {
+		return false;
+	}
+	chip->setEnabled(live);
+	const bool moved = live != subThruLive_;
+	subThruLive_ = live;
+	return moved;
 }
 
 bool FeatherverbExpanded::applyEnables() {
@@ -606,6 +640,9 @@ bool FeatherverbExpanded::applyEnables() {
 	}
 	shownMode_ = mode;
 	const bool on = mode != fv::kConvOff;
+	if (auto* blend = dynamic_cast<Knob*>(cellOf(static_cast<size_t>(fv::Param::ConvBlend))); blend != nullptr) {
+		blend->setEnabled(relevant(static_cast<size_t>(fv::Param::ConvBlend)));
+	}
 	for (const fv::Param p : { fv::Param::ConvPredelay, fv::Param::ConvFeedback }) {
 		if (auto* knob = dynamic_cast<Knob*>(cellOf(static_cast<size_t>(p))); knob != nullptr) {
 			knob->setEnabled(on);
@@ -643,9 +680,23 @@ bool FeatherverbExpanded::updateContent() {
 		showFolderMenu(folder);
 	}
 	bool told = GenericExpanded::updateContent();
-	if (open_ && GenericExpanded::cellOf(static_cast<size_t>(fv::Param::ConvMode)) != nullptr
-	    && !GenericExpanded::cellOf(static_cast<size_t>(fv::Param::ConvMode))->isVisible()) {
-		resized(); // the base's re-layout hid what the drawer seats
+	// THE BASE'S RE-LAYOUT (a live set that moved) hid what is seated here.
+	if (visage::Frame* engine = cellOf(static_cast<size_t>(fv::Param::SizeMode)); engine != nullptr && !engine->isVisible()) {
+		resized();
+		told = true;
+	}
+	if (const int engine = static_cast<int>(std::lround(ownHost().fieldAt(deviceId(), static_cast<size_t>(fv::Param::SizeMode))));
+	    engine != shownEngine_) {
+		shownEngine_ = engine;
+		resized(); // Oversample comes and goes with Aurora
+		redraw();
+		told = true;
+	}
+	cloud_->refreshWatch();
+	if (cloud_->refresh()) {
+		told = true;
+	}
+	if (applySubThru()) {
 		told = true;
 	}
 	if (applyEnables()) {
@@ -691,23 +742,23 @@ void FeatherverbExpanded::draw(visage::Canvas& canvas) {
 }
 
 visage::Bounds FeatherverbExpanded::meterBounds() const {
-	// THE CELL AFTER INPUT'S, in its row (Input is the grid's last: `Param::InputGain`). Empty when Input is not laid
-	// out, or when its row has no cell to its right.
-	const visage::Frame* cell = cellOf(static_cast<size_t>(fv::Param::InputGain));
-	if (cell == nullptr || !cell->isVisible()) {
-		return {};
-	}
-	const visage::Bounds b = cell->bounds();
-	const float right = static_cast<float>(width()) - bodyRightInset() - bodyToggleReserve();
-	if (static_cast<float>(b.right() + b.width()) > right) {
-		return {};
-	}
-	const float wide = std::min(static_cast<float>(b.width()), featherverb_meter::kWidth);
-	return { static_cast<float>(b.right()) + 0.5f * (static_cast<float>(b.width()) - wide), static_cast<float>(b.y()), wide,
-		     static_cast<float>(b.height()) };
+	return { static_cast<float>(width()) - kPad - kMeterWidth, kCloudY + 2.0f, kMeterWidth, kCloudHeight - 4.0f };
 }
 
 void FeatherverbExpanded::drawBodyExtras(visage::Canvas& canvas) {
+	const float w = static_cast<float>(width());
+	const int engine = std::clamp(
+	    static_cast<int>(std::lround(ownHost().fieldAt(deviceId(), static_cast<size_t>(fv::Param::SizeMode)))), 0, fv::kModes - 1);
+	canvas.setColor(kInk);
+	canvas.text(fv::kEngineDescriptions[engine], font(kControlSize), visage::Font::kLeft, 176.0f, 4.0f, w - 176.0f - kPad,
+	            ValueBox::kHeight);
+	drawSectionHeading(canvas, "SPACE", kPad, kHeadingY, 424.0f);
+	drawSectionHeading(canvas, "TONE", 456.0f, kHeadingY, 252.0f);
+	canvas.setColor(withAlpha(kLine, 0.8f));
+	canvas.segment(0.0f, kConvY, w, kConvY, 1.0f, false);
+	canvas.segment(0.0f, kMasterY, w, kMasterY, 1.0f, false);
+	canvas.setColor(kAccent);
+	canvas.text("CONVOLUTION", font(kKnobLabelSize), visage::Font::kLeft, kPad, kConvY + 6.0f, 96.0f, 18.0f);
 	featherverb_meter::draw(canvas, meterBounds(), featherverb_meter::read(ownHost(), deviceId()));
 }
 

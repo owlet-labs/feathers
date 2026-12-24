@@ -243,9 +243,8 @@ const Entry* entryFor(const device::Descriptor& desc) {
 		      -> std::unique_ptr<ExpandedView> {
 			  return std::make_unique<EqExpanded>(h, r, s, n);
 		  } },
-		// FEATHERVERB'S PANEL: `GenericExpanded` over the descriptor, which seats `Size Mode`
-		// (a `modeCell` Choice) as a zone knob with `Size` as its box — the IW shape, and the one the
-		// design asks for — and below the grid, the conv drawer (`FeatherverbExpanded`, backlog JD).
+		// FEATHERVERB'S WINDOW (`FeatherverbExpanded`): the engine, the wet cloud, Space and Tone, the convolution strip
+		// and the master strip, its cells `GenericExpanded`'s own.
 		{ fx::featherverb::kTraits.tag,
 		  [](backplane::DeviceHost& h, ParamBridge*, WidgetRegistry& r, DeviceInstanceId s, Notifier* n)
 		      -> std::unique_ptr<ExpandedView> {

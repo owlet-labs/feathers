@@ -22,7 +22,9 @@
 #pragma once
 
 #include "device/registry.h"
+#include "fx/featherverb/featherverb_cloud.h"
 #include "fx/fx_tenant.h"
+#include "fx/wet_highpass.h"
 
 #include <algorithm>
 #include <array>
@@ -120,6 +122,9 @@ enum class Param : int {
 	ConvPredelay, ///< backlog JD: the convolver's own delay, 0..`kConvPredelayMaxSeconds` (squared taper)
 	ConvFeedback, ///< backlog JD: the convolution fed back into itself, through its predelay
 	InputGain, ///< backlog LA: dB on what enters the reverb and the convolution; the dry is untouched
+	HpWet,     ///< a highpass on the wet (reverb and convolution), log2(Hz); off at the bottom (`fx/wet_highpass.h`)
+	SubThru,   ///< gives back from the dry what HP Wet took
+	Dub,       ///< Mix becomes the send into the reverb and the convolution; the dry passes whole, the wet at unity
 
 	kCount,
 };
@@ -135,6 +140,13 @@ inline constexpr const char* kOffOnNames[] = { "Off", "On" };
 /// Featherverb's own engine (`featherverb_aurora.h`), run in the core's place.
 inline constexpr const char* kSizeModeNames[] = { "Mouse", "Rabbit", "Lake", "Trees",
 	                                               "Feather", "Sky", "Aurora", "Vast", "Owl" };
+/// What each engine is, as the window says it beside the dropdown.
+inline constexpr const char* kEngineDescriptions[] = {
+	"The smallest room", "A small room",            "A large room",
+	"A cathedral",       "Complex stereo structure", "A bright and windy field",
+	"A modulated reverb", "Long dark tails",         "A blooming tail and sustain",
+};
+static_assert(std::size(kEngineDescriptions) == kModes);
 /// The firmware zone (`zone2 >> 7`) each menu entry selects.
 /// Aurora has no zone of its own; while it runs, the idle core is kept on Sky's.
 inline constexpr int kModeZone[] = { 0, 1, 2, 3, 4, 5, 5, 7, 6 };
@@ -245,7 +257,9 @@ enum class Reading : size_t {
 	WetPeak,
 	/// THE WET LIMITER'S GAIN REDUCTION, as a POSITIVE number of dB. 0 is none.
 	LimiterGr,
-	kCount,
+	/// THE WET'S PICTURE (`featherverb_cloud.h`): `kCloudBands` triples of level, balance and width, from here.
+	Cloud,
+	kCount = Cloud + 3 * kCloudBands,
 };
 
 inline constexpr const char* kTags[] = { "reverb", "space", "fx" };
@@ -254,6 +268,8 @@ inline constexpr uint8_t kFaceOrder[] = {
 	static_cast<uint8_t>(Param::SizeMode), static_cast<uint8_t>(Param::Size),
 	static_cast<uint8_t>(Param::Room),     static_cast<uint8_t>(Param::Matrix),
 	static_cast<uint8_t>(Param::Decay),    static_cast<uint8_t>(Param::Mix),
+	static_cast<uint8_t>(Param::HpWet),    static_cast<uint8_t>(Param::SubThru),
+	static_cast<uint8_t>(Param::Dub),
 	// INPUT ALONE ON THE LAST ROW, and the meter beside it in the room the row leaves (`ui::FeatherverbCard`).
 	static_cast<uint8_t>(Param::InputGain),
 };
@@ -382,7 +398,7 @@ inline constexpr fx::ParamDesc kParamDescs[] = {
      .tooltip = "Zone 1: how the three early lines feed each other and how long two of "
                 "them are — L/R, Front, Depth, Space, Diffuse, Stereo, Swirl, Complex",
      .shortName = "Matrix"},
-    {.key = "featherverb_size_mode", .name = "Featherverb Size Mode",
+    {.key = "featherverb_size_mode", .name = "Featherverb Engine",
      .min = 0.0,
      .max = static_cast<double>(kModes - 1),
      .def = 4.0,
@@ -391,11 +407,10 @@ inline constexpr fx::ParamDesc kParamDescs[] = {
      .names = kSizeModeNames,
      .modulatable = false,
      .offsetsMayLeaveRange = false,
-     .tooltip = "Zone 2: Mouse to Trees are rooms from small to cathedral; Feather, Sky, "
+     .tooltip = "Which reverb. Mouse to Trees are rooms from small to cathedral; Feather, Sky, "
                 "Vast and Owl are each a different reverb. Aurora is Featherverb's own: a tail that slowly climbs "
                 "as it rings (Matrix sets how fast)",
-     .shortName = "Size",
-     .modeCell = true},
+     .shortName = "Engine"},
     {.key = "featherverb_size", .name = "Featherverb Size",
      .min = 0.0,
      .max = 1.0,
@@ -405,9 +420,7 @@ inline constexpr fx::ParamDesc kParamDescs[] = {
      .names = {},
      .modulatable = true,
      .offsetsMayLeaveRange = false,
-     .tooltip = "Where inside the chosen size: longer lines, more tail, less early",
-     .gateControl = static_cast<int16_t>(Param::SizeMode),
-     .gateMask = kEveryMode,
+     .tooltip = "Where inside the chosen engine: longer lines, more tail, less early",
      .shortName = "Size"},
     {.key = "featherverb_decay", .name = "Featherverb Decay",
      .min = 0.0,
@@ -475,8 +488,7 @@ inline constexpr fx::ParamDesc kParamDescs[] = {
      .tooltip = "What the convolution does: Off (and costs nothing), Parallel beside the reverb, Series "
                 "after it, Conv Only in place of it (and the reverb costs nothing), or Exciter inside it: the "
                 "room feeds the reverb's own loop and the tail grows out of it",
-     .shortName = "Conv",
-     .modeCell = true},
+     .shortName = "Conv"},
     {.key = "featherverb_conv_blend", .name = "Featherverb Conv Blend",
      .min = 0.0,
      .max = 1.0,
@@ -527,6 +539,42 @@ inline constexpr fx::ParamDesc kParamDescs[] = {
      .tooltip = "Gain on what goes into the reverb, before it; the dry is untouched. The meter beside it shows what "
                 "goes in, the wet, and how hard the wet's limiter is working",
      .shortName = "Input"},
+    {.key = "featherverb_hp_wet", .name = "Featherverb HP Wet",
+     .min = fx::kWetHighpassLog2Min,
+     .max = fx::kWetHighpassLog2Max,
+     .def = fx::kWetHighpassLog2Min,
+     .stepped = false,
+     .unit = fx::ParamUnit::LogHertz,
+     .names = {},
+     .modulatable = true,
+     .offsetsMayLeaveRange = false,
+     .tooltip = "Highpass the reverb and the convolution, after them and inside the mix — keeps the tail out of the "
+                "low end. At the bottom, off",
+     .shortName = "HP Wet"},
+    {.key = "featherverb_sub_thru", .name = "Featherverb Sub Thru",
+     .min = 0.0,
+     .max = 1.0,
+     .def = 0.0,
+     .stepped = true,
+     .unit = fx::ParamUnit::Choice,
+     .names = kOffOnNames,
+     .modulatable = false,
+     .offsetsMayLeaveRange = false,
+     .tooltip = "Gives back from the dry signal what HP Wet took away, so the low end stays whole at any Mix; inactive "
+                "while HP Wet is at its bottom, at Mix 0, and in Dub, where the dry is already whole",
+     .shortName = "Sub Thru"},
+    {.key = "featherverb_dub", .name = "Featherverb Dub",
+     .min = 0.0,
+     .max = 1.0,
+     .def = 0.0,
+     .stepped = true,
+     .unit = fx::ParamUnit::Choice,
+     .names = kOffOnNames,
+     .modulatable = false,
+     .offsetsMayLeaveRange = false,
+     .tooltip = "Mix becomes a SEND into the reverb and the convolution and the dry passes at full level beside it. "
+                "Pull the send down and the tail keeps washing out",
+     .shortName = "Dub"},
 };
 static_assert(std::size(kParamDescs) == static_cast<size_t>(Param::kCount));
 
@@ -550,6 +598,9 @@ struct Settings {
 	float convPredelay = 0.0f;
 	float convFeedback = 0.0f;
 	float inputGainDb = 0.0f;
+	float hpWet = static_cast<float>(fx::kWetHighpassLog2Min); ///< log2(Hz); at the bottom, off
+	bool subThru = false;
+	bool dub = false;
 
 	friend bool operator==(const Settings&, const Settings&) = default;
 };

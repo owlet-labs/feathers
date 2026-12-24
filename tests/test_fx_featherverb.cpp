@@ -35,6 +35,7 @@
 #include <utility>
 #include <cmath>
 #include <cstdint>
+#include <cstring>
 #include <cstdlib>
 #include <vector>
 
@@ -4365,4 +4366,327 @@ TEST_CASE("Featherverb's meter: the wet's peak after its limiter, the limiter's 
 	CHECK(hot.gr > 6.0f);
 	CHECK(hot.wetPeak <= fv::kWetCeiling);
 	CHECK(hot.wetPeak > 0.5f);
+}
+
+//--------------------------------------------------------------------------------------------------//
+// HP WET, SUB THRU, DUB AND THE WET'S PICTURE                                                        //
+//--------------------------------------------------------------------------------------------------//
+
+namespace {
+
+/// A device under `s` over `x` (L = R), in one block size, the wet ceiling lifted (its arithmetic is not the claim).
+std::pair<std::vector<float>, std::vector<float>> renderSettings(const fv::Settings& s, const std::vector<float>& x) {
+	fv::Featherverb dev;
+	dev.setTarget(s);
+	dev.prepare(48000.0);
+	dev.setWetLimiterForTest(false);
+	std::vector<float> l = x, r = x;
+	for (size_t at = 0; at < l.size(); at += 256) {
+		const int n = static_cast<int>(std::min<size_t>(256, l.size() - at));
+		dev.processStereo(l.data() + at, r.data() + at, n);
+	}
+	return { l, r };
+}
+
+/// THE INDEPENDENT RESTATEMENT of one Butterworth two-pole (the cookbook biquad, in double), high or low, run twice.
+std::vector<double> butterworthTwice(const std::vector<float>& x, double hz, bool high) {
+	const double w = 2.0 * 3.14159265358979323846 * hz / 48000.0;
+	const double alpha = std::sin(w) / std::sqrt(2.0);
+	const double c = std::cos(w);
+	const double a0 = 1.0 + alpha;
+	const double b0 = (high ? (1.0 + c) : (1.0 - c)) * 0.5 / a0;
+	const double b1 = (high ? -(1.0 + c) : (1.0 - c)) / a0;
+	const double a1 = -2.0 * c / a0;
+	const double a2 = (1.0 - alpha) / a0;
+	std::vector<double> y(x.begin(), x.end());
+	for (int pass = 0; pass < 2; ++pass) {
+		double x1 = 0.0, x2 = 0.0, y1 = 0.0, y2 = 0.0;
+		for (double& v : y) {
+			const double in = v;
+			v = b0 * in + b1 * x1 + b0 * x2 - a1 * y1 - a2 * y2;
+			x2 = x1;
+			x1 = in;
+			y2 = y1;
+			y1 = v;
+		}
+	}
+	return y;
+}
+
+std::vector<float> halved(std::vector<float> x) {
+	for (float& v : x) {
+		v *= 0.5f;
+	}
+	return x;
+}
+
+} // namespace
+
+TEST_CASE("Featherverb's new controls default off, at the descriptor and in the settings") {
+	const fv::Settings s;
+	CHECK(s.hpWet == static_cast<float>(feathers::fx::kWetHighpassLog2Min));
+	CHECK_FALSE(s.subThru);
+	CHECK_FALSE(s.dub);
+	CHECK(fv::kParamDescs[static_cast<size_t>(fv::Param::HpWet)].def == feathers::fx::kWetHighpassLog2Min);
+	CHECK(fv::kParamDescs[static_cast<size_t>(fv::Param::SubThru)].def == 0.0);
+	CHECK(fv::kParamDescs[static_cast<size_t>(fv::Param::Dub)].def == 0.0);
+}
+
+TEST_CASE("Featherverb's Dub is the dry whole plus the wet of an input scaled by Mix, reverb and convolution alike") {
+	const std::vector<float> x = plucks();
+	for (const int conv : { fv::kConvOff, fv::kConvParallel, fv::kConvSeries, fv::kConvExciter }) {
+		CAPTURE(conv);
+		fv::Settings dub;
+		dub.convMode = conv;
+		dub.mix = 0.5f;
+		dub.dub = true;
+		fv::Settings wet = dub;
+		wet.dub = false;
+		wet.mix = 1.0f;
+		const auto [l, r] = renderSettings(dub, x);
+		const auto [wl, wr] = renderSettings(wet, halved(x));
+		double worstL = 0.0, worstR = 0.0, peak = 0.0;
+		for (size_t i = 0; i < x.size(); ++i) {
+			worstL = std::max(worstL, static_cast<double>(std::fabs(l[i] - (x[i] + wl[i]))));
+			worstR = std::max(worstR, static_cast<double>(std::fabs(r[i] - (x[i] + wr[i]))));
+			peak = std::max(peak, static_cast<double>(std::fabs(wl[i])));
+		}
+		CHECK(peak > 0.02);
+		CHECK(worstL == 0.0);
+		CHECK(worstR == 0.0);
+	}
+}
+
+TEST_CASE("Featherverb's Dub: Mix pulled to 0 lets the tail wash out, and the device stays awake for it") {
+	for (const bool dub : { true, false }) {
+		CAPTURE(dub);
+		fv::Settings s;
+		s.dub = dub;
+		s.mix = 1.0f;
+		fv::Featherverb dev;
+		dev.setTarget(s);
+		dev.prepare(48000.0);
+		std::vector<float> l = plucks(), r = l;
+		dev.processStereo(l.data(), r.data(), 24000);
+		s.mix = 0.0f;
+		dev.setTarget(s);
+		std::vector<float> zl(48000, 0.0f), zr(48000, 0.0f);
+		dev.processStereo(zl.data(), zr.data(), 48000);
+		double tail = 0.0;
+		for (size_t i = 24000; i < zl.size(); ++i) {
+			tail = std::max(tail, static_cast<double>(std::fabs(zl[i])));
+		}
+		if (dub) {
+			CHECK(tail > 1.0e-3);
+			CHECK(dev.holdsTail());
+		}
+		else {
+			CHECK(tail == 0.0);
+			CHECK_FALSE(dev.holdsTail());
+		}
+	}
+}
+
+TEST_CASE("Featherverb's HP Wet is a 24 dB/oct highpass on the reverb and the convolution, and Mix 0 is the dry") {
+	const std::vector<float> x = plucks();
+	const double corner = 700.0;
+	for (const int conv : { fv::kConvOff, fv::kConvParallel }) {
+		CAPTURE(conv);
+		fv::Settings off;
+		off.mix = 1.0f;
+		off.convMode = conv;
+		fv::Settings on = off;
+		on.hpWet = static_cast<float>(std::log2(corner));
+		const auto [wl, wr] = renderSettings(off, x);
+		const auto [l, r] = renderSettings(on, x);
+		const std::vector<double> el = butterworthTwice(wl, corner, true);
+		const std::vector<double> er = butterworthTwice(wr, corner, true);
+		double peak = 0.0;
+		for (const double v : el) {
+			peak = std::max(peak, std::fabs(v));
+		}
+		CHECK(peak > 0.01);
+		CHECK(worstDiff(l, el) < 1.0e-3 * peak);
+		CHECK(worstDiff(r, er) < 1.0e-3 * peak);
+		on.mix = 0.0f;
+		const auto [dl, dr] = renderSettings(on, x);
+		CHECK(dl == x);
+		CHECK(dr == x);
+	}
+}
+
+TEST_CASE("Featherverb's Sub Thru adds the dry's low, Mix's share of it, and does nothing in Dub") {
+	const std::vector<float> x = plucks();
+	const double corner = 700.0;
+	fv::Settings off;
+	off.mix = 0.6f;
+	off.hpWet = static_cast<float>(std::log2(corner));
+	fv::Settings on = off;
+	on.subThru = true;
+	const auto [al, ar] = renderSettings(off, x);
+	const auto [bl, br] = renderSettings(on, x);
+	const std::vector<double> low = butterworthTwice(x, corner, false);
+	double peak = 0.0, worst = 0.0;
+	for (size_t i = 0; i < x.size(); ++i) {
+		const double want = 0.6 * low[i];
+		peak = std::max(peak, std::fabs(want));
+		worst = std::max(worst, std::fabs(static_cast<double>(bl[i] - al[i]) - want));
+	}
+	CHECK(peak > 0.05);
+	CHECK(worst < 1.0e-3 * peak);
+	off.dub = on.dub = true;
+	const auto [cl, cr] = renderSettings(off, x);
+	const auto [dl, dr] = renderSettings(on, x);
+	CHECK(cl == dl);
+	CHECK(cr == dr);
+}
+
+TEST_CASE("Featherverb's cloud bands read a sine's level, its side and its width") {
+	const size_t band = 9;
+	const double hz = fv::cloudBandHz(band);
+	const struct {
+		float left, right, level, balance, width;
+	} want[] = {
+		{ 0.5f, 0.5f, 0.5f / std::sqrt(2.0f), 0.0f, 0.0f },
+		{ 0.5f, 0.0f, 0.25f, -1.0f, 0.5f },
+		{ 0.0f, 0.5f, 0.25f, 1.0f, 0.5f },
+		{ 0.5f, -0.5f, 0.5f / std::sqrt(2.0f), 0.0f, 1.0f },
+	};
+	for (const auto& w : want) {
+		CAPTURE(w.left);
+		CAPTURE(w.right);
+		fv::WetCloud cloud;
+		cloud.prepare(48000.0);
+		std::vector<float> l(64), r(64);
+		for (int block = 0; block < 3000; ++block) {
+			for (int k = 0; k < 64; ++k) {
+				const double s = std::sin(2.0 * 3.14159265358979323846 * hz * (block * 64 + k) / 48000.0);
+				l[static_cast<size_t>(k)] = static_cast<float>(w.left * s);
+				r[static_cast<size_t>(k)] = static_cast<float>(w.right * s);
+			}
+			cloud.process(l.data(), r.data(), 64);
+		}
+		const fv::CloudBand b = cloud.band(band);
+		// The smoother rises faster than it falls, so a sine's ripple leaves it a little above the mean.
+		CHECK(b.level == doctest::Approx(w.level).epsilon(0.05));
+		CHECK(std::fabs(b.balance - w.balance) < 0.02f);
+		CHECK(std::fabs(b.width - w.width) < 0.02f);
+		CHECK(cloud.band(band + 6).level < 0.2f * b.level);
+	}
+}
+
+TEST_CASE("Featherverb publishes its wet's picture, and a click at the current settings answers while nothing plays") {
+	struct Seen {
+		std::vector<float> values;
+	} seen;
+	fv::Featherverb dev;
+	fv::Settings s;
+	s.mix = 1.0f;
+	dev.setTarget(s);
+	dev.prepare(48000.0);
+	dev.setReadingsSink({ &seen, [](void* c, const float* v, size_t n) { static_cast<Seen*>(c)->values.assign(v, v + n); } });
+	std::vector<float> l = plucks(), r = l;
+	dev.processStereo(l.data(), r.data(), 24000);
+	REQUIRE(seen.values.size() == static_cast<size_t>(fv::Reading::kCount));
+	float loudest = 0.0f;
+	for (size_t b = 0; b < fv::kCloudBands; ++b) {
+		loudest = std::max(loudest, seen.values[static_cast<size_t>(fv::Reading::Cloud) + 3 * b]);
+	}
+	CHECK(loudest > 0.005f);
+
+	// NOTHING LOOKING, NOTHING COMPUTED: the host's `wanted` says so, and the picture reads empty.
+	dev.setReadingsSink({ &seen, [](void* c, const float* v, size_t n) { static_cast<Seen*>(c)->values.assign(v, v + n); },
+	                      [](void*, int) { return false; } });
+	std::vector<float> l2 = plucks(), r2 = l2;
+	dev.processStereo(l2.data(), r2.data(), 24000);
+	for (size_t b = 0; b < fv::kCloudBands; ++b) {
+		CHECK(seen.values[static_cast<size_t>(fv::Reading::Cloud) + 3 * b] == 0.0f);
+	}
+
+	const auto open = fv::clickResponse(s);
+	fv::Settings cut = s;
+	cut.hpfLog2Hz = static_cast<float>(std::log2(4000.0));
+	const auto closed = fv::clickResponse(cut);
+	CHECK(open[3].level > 1.0e-5f);
+	CHECK(closed[3].level < 0.25f * open[3].level);
+}
+
+#if defined(__linux__) && defined(__x86_64__)
+constexpr uint64_t kDefaultRenderHash = 5182905286681133464ull;
+#endif
+
+#if defined(__linux__) && defined(__x86_64__)
+// THE DEFAULT SOUND, pinned to the bit: the hash of the device's output at its defaults, per convolution mode, as it was
+// before HP Wet, Sub Thru and Dub. The value cases above say what those do; this says that off, they do nothing.
+TEST_CASE("Featherverb's default sound is bit-identical to the pinned render, in the reverb and every convolution mode") {
+	uint64_t hash = 1469598103934665603ull;
+	for (const int conv : { fv::kConvOff, fv::kConvParallel, fv::kConvSeries, fv::kConvExciter }) {
+		fv::Settings s;
+		s.convMode = conv;
+		fv::Featherverb dev;
+		dev.setTarget(s);
+		dev.prepare(48000.0);
+		std::vector<float> l = plucks(), r = l;
+		for (float& v : r) {
+			v *= -0.5f;
+		}
+		for (size_t at = 0; at < l.size(); at += 256) {
+			const int n = static_cast<int>(std::min<size_t>(256, l.size() - at));
+			dev.processStereo(l.data() + at, r.data() + at, n);
+		}
+		for (const std::vector<float>* ch : { &l, &r }) {
+			for (const float v : *ch) {
+				uint32_t bits = 0;
+				std::memcpy(&bits, &v, sizeof bits);
+				hash = (hash ^ bits) * 1099511628211ull;
+			}
+		}
+	}
+	MESSAGE("default render hash " << hash);
+	CHECK(hash == kDefaultRenderHash);
+}
+#endif
+
+TEST_CASE("Featherverb's click picture leans as far as the click's own audio does, band by band") {
+	constexpr size_t kTotal = 48 * 512;
+	const fv::Settings defaults;
+	fv::Settings wet = defaults;
+	wet.mix = 1.0f;
+	fv::Featherverb dev;
+	dev.setTarget(wet);
+	dev.prepare(48000.0);
+	std::vector<float> l(kTotal, 0.0f);
+	l[0] = 1.0f;
+	std::vector<float> r = l;
+	for (size_t at = 0; at < kTotal; at += 512) {
+		dev.processStereo(l.data() + at, r.data() + at, 512);
+	}
+	const auto shown = fv::clickResponse(defaults);
+	// THE INDEPENDENT MEASURE: the energy of each channel's spectrum (a direct DFT) between a band's neighbours.
+	const double step = std::pow(400.0, 1.0 / 19.0);
+	double leftmost = 0.0;
+	for (const size_t band : { size_t { 6 }, size_t { 10 }, size_t { 13 }, size_t { 17 } }) {
+		const double mid = 40.0 * std::pow(step, static_cast<double>(band));
+		const auto lo = static_cast<size_t>(std::ceil(mid / std::sqrt(step) * kTotal / 48000.0));
+		const auto hi = static_cast<size_t>(mid * std::sqrt(step) * kTotal / 48000.0);
+		double energy[2] {};
+		for (size_t k = lo; k <= hi; ++k) {
+			const double c = 2.0 * std::cos(2.0 * 3.14159265358979323846 * static_cast<double>(k) / kTotal);
+			for (int ch = 0; ch < 2; ++ch) {
+				double a = 0.0, p = 0.0;
+				for (const float v : ch == 0 ? l : r) {
+					const double q = v + c * a - p;
+					p = a;
+					a = q;
+				}
+				energy[ch] += a * a + p * p - c * a * p;
+			}
+		}
+		const double heardDb = 10.0 * std::log10(energy[0] / energy[1]);
+		const double shownDb = 10.0 * std::log10((1.0 - shown[band].balance) / (1.0 + shown[band].balance));
+		CAPTURE(band);
+		CHECK(std::fabs(shownDb - heardDb) < 0.8);
+		leftmost = std::max(leftmost, heardDb);
+	}
+	CHECK(leftmost > 3.0); // the lean is there to be got wrong
 }

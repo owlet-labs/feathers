@@ -1119,6 +1119,80 @@ TEST_CASE("a Drum in the fx lane: a played key strikes it, stamped at its sample
 	CHECK(laneDrum(rig).staleDroppedForTest() == 0u);
 }
 
+namespace {
+
+/// A DRUM IN THE LANE ON ANY KEY, Voices 4, the Trigger as given (0 One-shot, 1 Gate), seated in a real Synth (Poly, its default).
+void seatDrum(SynthRig& rig, double trigger) {
+	// THE SYNTH'S ONE VOICE IS WHAT THE SECOND HIT STEALS: a re-strike of the key while the first note's voice still sounds takes that voice (the voice manager's polyphony limit), which is where `chokeLaneNote` speaks for the old note.
+	rig.params.setBase(static_cast<clap_id>(feathers::ParamId::VoiceCount), 1.0);
+	feathers::DeviceRow row = drumRow(61);
+	row.field[static_cast<size_t>(dd::Param::Voices)] = 2.0f; // "4"
+	row.field[static_cast<size_t>(dd::Param::Trigger)] = static_cast<float>(trigger);
+	rig.chain.device[0].row = row;
+	rig.chain.count = 1;
+	seatWithLane(rig, {});
+}
+
+/// THE SAME KEY STRUCK TWICE while the first hit still sounds, the second under id `second` (the first under `first`): the key is never let go between them.
+void restrike(SynthRig& rig, int32_t first, int32_t second) {
+	const int64_t zero = static_cast<int64_t>(rig.synth.samplesRenderedForTest());
+	rig.synth.noteOn(0, 60, first, 1.0);
+	rig.render(zero, zero + 2048, 64, zero); // the first hit rings: a drum hit and its voice outlast this
+	REQUIRE(laneDrum(rig).strikesForTest() == 1u);
+	rig.synth.noteOn(0, 60, second, 1.0);
+	rig.render(zero + 2048, zero + 2048 + 512, 64, zero);
+}
+
+} // namespace
+
+TEST_CASE("a Drum in the synth's lane (Voices 4, Poly, one synth voice, One-shot): the same key struck again under a new host id leaves the new hit sounding and does not fade the old one") {
+	// A SAME-KEY RE-STRIKE ENDS THE OLD NOTE (`chokeLaneNote`, with the OLD id) AFTER the new note's On has reached the lane: a choke that ignored the id faded the hit the new note had just struck.
+	SynthRig rig;
+	seatDrum(rig, 0.0);
+	restrike(rig, 1, 2);
+	CHECK(laneDrum(rig).strikesForTest() == 2u);
+	CHECK(laneDrum(rig).soundingForTest() == 2); // both hits, neither fading: the first rings out (its key ending is no cut), the second is whole
+	CHECK(laneDrum(rig).fadingForTest() == 0);
+}
+
+TEST_CASE("a Drum in the synth's lane: the same re-strike with no host ids (-1, as a keyboard or a Pattern sends) is unchanged: two hits, none fading") {
+	SynthRig rig;
+	seatDrum(rig, 0.0);
+	restrike(rig, -1, -1);
+	CHECK(laneDrum(rig).strikesForTest() == 2u);
+	CHECK(laneDrum(rig).soundingForTest() == 2);
+	CHECK(laneDrum(rig).fadingForTest() == 0);
+}
+
+TEST_CASE("a Drum in the synth's lane, Gate: the synth's own steal of the old note is its key ending (the old hit goes to its Release, not a fade) and the new hit is whole") {
+	SynthRig rig;
+	seatDrum(rig, 1.0);
+	restrike(rig, 1, 2);
+	CHECK(laneDrum(rig).strikesForTest() == 2u);
+	CHECK(laneDrum(rig).fadingForTest() == 0);
+	CHECK(laneDrum(rig).releasedForTest() == 1); // the old hit only: the new one's key is still down
+	CHECK(laneDrum(rig).soundingForTest() == 2);
+}
+
+TEST_CASE("a Drum in the synth's lane: a HOST choke names its note: it fades that note's hit and not another's, and a wildcard id fades both") {
+	SynthRig rig;
+	seatDrum(rig, 0.0);
+	restrike(rig, 1, 2);
+	REQUIRE(laneDrum(rig).fadingForTest() == 0);
+	const int64_t zero = static_cast<int64_t>(rig.synth.samplesRenderedForTest());
+	rig.synth.choke(0, 60, 2);
+	rig.render(zero, zero + 64, 64, zero);
+	CHECK(laneDrum(rig).fadingForTest() == 1); // the second hit (id 2): the first is not named
+	CHECK(laneDrum(rig).soundingForTest() == 1);
+	SynthRig all;
+	seatDrum(all, 0.0);
+	restrike(all, 1, 2);
+	const int64_t z2 = static_cast<int64_t>(all.synth.samplesRenderedForTest());
+	all.synth.choke(0, 60, -1);
+	all.render(z2, z2 + 64, 64, z2);
+	CHECK(laneDrum(all).fadingForTest() == 2);
+}
+
 TEST_CASE("an arp upstream of a Drum (in the fx lane before it, or in the strip): every step strikes the drum, stamped at its sample's place in the tick, none dropped as stale (2026-12-23: a step off the tick's start was dropped)") {
 	// THE STEPS ARE THE ARP'S OWN: the held chord at 120 bpm steps every 6000 samples from 0 ("arp in the synth: its steps reach the
 	// voices on their own samples"), and 6000 is not a multiple of the tick, so every step after the first falls inside one.

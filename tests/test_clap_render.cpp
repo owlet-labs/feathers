@@ -14860,10 +14860,12 @@ namespace {
 struct OneShotLoopPlugin {
 	HostedPlugin host { &BitwigOrderHost::host() };
 	OpenEditor editor { host.plugin() };
+	feathers::DeviceInstanceId oscillator = feathers::kNoInstance; ///< lane A's Sample Oscillator
 	explicit OneShotLoopPlugin(const std::string& file) {
 		REQUIRE(engineTo(host, feathers::OscType::Fm) == 0);
 		editorBeat(host, 2);
 		const feathers::DeviceInstanceId osc = setOscillator(host, 0, fsrc::Kind::Sample, file, 1.0f);
+		oscillator = osc;
 		(void)setOscillator(host, 1, fsrc::Kind::Basic, file, 0.0f);
 		feathers::rack::RackBridge* a = fmLaneBridge(host, 0);
 		a->setField(osc, static_cast<size_t>(fsrc::Param::SamplePlay), 1.0f);      // One-shot
@@ -15159,6 +15161,41 @@ TEST_CASE("an FM Sample one-shot: a key let go and struck again inside ONE block
 		(void)r.host.run(kSamplerBlock, back);
 		(void)r.runUntilQuiet(1, 1);
 		CHECK(lowest(r) > before); // the one read went on from where it was: no restart at either key
+	}
+}
+
+TEST_CASE("a stacked FM Sample through the whole plugin: four parts, each reading the file at the Keyed speed times 2^(fan x cents / 1200), from the play point, Poly on and off") {
+	if (std::getenv("DISPLAY") == nullptr) {
+		MESSAGE("skipped: no DISPLAY - run under scripts/venue-xvfb.sh");
+		return;
+	}
+	feathers::hosting::setHostingEnabled(true);
+	const SamplerFolder folder;
+	const std::string file = middleCSine(folder);
+	for (const bool poly : { true, false }) {
+		CAPTURE(poly);
+		OneShotLoopPlugin r(file);
+		feathers::rack::RackBridge* a = fmLaneBridge(r.host, 0);
+		a->setField(r.oscillator, static_cast<size_t>(fsrc::Param::StackCount), 4.0f);
+		a->setField(r.oscillator, static_cast<size_t>(fsrc::Param::StackDetune), 40.0f);
+		a->setField(r.oscillator, static_cast<size_t>(fsrc::Param::Poly), poly ? 1.0f : 0.0f);
+		editorBeat(r.host, 4);
+		EventList on;
+		on.pushNote(CLAP_EVENT_NOTE_ON, 0, 60, 1, 1.0);
+		(void)r.host.run(kSamplerBlock, on);
+		(void)r.runUntilQuiet(19, 1); // 20 blocks: 5120 frames at the root, before the loop (9600)
+		const std::vector<const feathers::fmx::Voice*> v = r.reading();
+		REQUIRE(v.size() == 1);
+		REQUIRE(v[0]->partsForTest(0) == 4);
+		// THE TRAVEL IS THE SPEED TIMES THE BLOCKS RENDERED: a frame a host sample at middle C (the file's key), the part's detune on top.
+		const double frames = 20.0 * kSamplerBlock;
+		for (int p = 0; p < 4; ++p) {
+			CAPTURE(p);
+			const double fan = static_cast<double>(p) / 3.0 - 0.5;
+			const double expected = frames * std::exp2(fan * 40.0 / 1200.0);
+			CHECK(std::fabs(v[0]->samplePartHeadForTest(0, p).frame - expected) < 8.0);
+		}
+		CHECK(v[0]->samplePartHeadForTest(0, 3).frame > v[0]->samplePartHeadForTest(0, 0).frame + 20.0); // not vacuous: the top part is well ahead of the bottom
 	}
 }
 

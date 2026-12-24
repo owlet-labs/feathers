@@ -681,6 +681,35 @@ TEST_CASE("the noise follows the wet: a share min(1, peak / kNoiseFollowFull) of
 	CHECK(c.presenceForTest() > 0.3);
 }
 
+TEST_CASE("the noise's follower: Attack rises and Decay falls as time constants; Attack's bottom is at once") {
+	// STOP, TAPE LIVE: the follower hears the input itself. A level of 0.2 for a second, then silence: the share rises
+	// to 0.2 / kNoiseFollowFull by 1 - exp(-t / attack) and falls by exp(-t / decay) (the presence's smoothing, 5 ms,
+	// is a percent or so of either at these times).
+	const auto presenceAt = [](float attackLog2, float decayLog2, double seconds) {
+		candle::Settings s = allWet(candle::Wick::Stop);
+		s.noise = 1.0f;
+		s.noiseKind = static_cast<int>(candle::NoiseKind::Hiss);
+		s.noiseAttack = attackLog2;
+		s.noiseDecay = decayLog2;
+		const size_t frames = static_cast<size_t>(seconds * kSampleRate);
+		std::vector<float> in(frames, 0.0f);
+		std::fill(in.begin(), in.begin() + static_cast<std::ptrdiff_t>(std::min(frames, static_cast<size_t>(kSampleRate))), 0.2f);
+		Engine e;
+		e.prepare(kSampleRate);
+		(void) render(e, s, in);
+		return e.presenceForTest();
+	};
+	const double full = 0.2 / candle::kNoiseFollowFull;
+	const float tenth = static_cast<float>(std::log2(0.1));
+	const float half = -1.0f;
+	CHECK(presenceAt(tenth, half, 0.1) == doctest::Approx(full * (1.0 - std::exp(-1.0))).scale(0.0).epsilon(0.05));
+	CHECK(presenceAt(tenth, half, 0.3) == doctest::Approx(full * (1.0 - std::exp(-3.0))).scale(0.0).epsilon(0.02));
+	CHECK(presenceAt(tenth, half, 1.5) == doctest::Approx(full * std::exp(-1.0)).scale(0.0).epsilon(0.05));
+	CHECK(presenceAt(tenth, 1.0f, 1.5) == doctest::Approx(full * std::exp(-0.25)).scale(0.0).epsilon(0.05)); // 2 s decay
+	// AT ATTACK's BOTTOM, AT ONCE: a hundredth of a second in, the whole share.
+	CHECK(presenceAt(static_cast<float>(candle::kNoiseAttackLog2Min), half, 0.05) == doctest::Approx(full).scale(0.0).epsilon(0.01));
+}
+
 TEST_CASE("the mixer: each generator at its fader's square — the wax, the blobs, the smoke — and the noise still follows the wax unfaded") {
 	CHECK(candle::levelOf(1.0f) == 1.0);
 	CHECK(candle::levelOf(0.5f) == 0.25);

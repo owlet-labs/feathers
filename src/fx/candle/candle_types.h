@@ -83,6 +83,8 @@ enum class Param : int {
 	SmokeLevel, ///< 0..1: the mixer's smoke (Freeze, Melt)
 	Noise,    ///< 0..1: the mixer's noise: how loud the record's noise is; 0 none
 	Play,     ///< Off/On: the record plays all the time, whatever comes in
+	NoiseAttack, ///< log2(seconds): how fast the noise rises to the sound it follows
+	NoiseDecay,  ///< log2(seconds): how slowly it falls after it (a time constant)
 	NoiseKind,    ///< what the noise is (`NoiseKind`), a mode cell: each kind keeps its own value below
 	NoiseCrackle, ///< each kind's own value, 0..1: Crackle and Digicrack the record's age, Hiss its tone, Rumble its
 	NoiseDigicrack, ///< hum, Sputter the wick's wetness, Record the record's age
@@ -145,13 +147,24 @@ inline constexpr double kNoiseGain = 8.0;
 	const double v = std::clamp(static_cast<double>(fader), 0.0, 1.0);
 	return v * v;
 }
-/// THE NOISE FOLLOWS THE WET: its level is the wax's own (in Stop, the sound going onto the tape), a peak follower that
-/// falls by kNoiseRelease a time constant, as a share of kNoiseFollowFull (-12 dBFS) and above it the whole Noise. So a
-/// quiet tail carries quiet noise and the noise fades as it does; Play holds it whole.
+/// THE NOISE FOLLOWS THE CANDLE: its level is the louder of the sound coming in and the wax (as it would be with every
+/// fader up; in Stop, the sound going onto the tape), a peak follower that rises by Attack and falls by Decay (time
+/// constants), as a share of kNoiseFollowFull (-12 dBFS) and above it the whole Noise. So a quiet tail carries quiet
+/// noise and the noise fades as it does; Play holds it whole.
 inline constexpr double kNoiseFollowFull = 0.25;
+inline constexpr double kNoiseAttackLog2Min = -9.965784284662087; // log2(0.001)
+inline constexpr double kNoiseAttackLog2Max = 0.0;                // 1 s
+inline constexpr double kNoiseAttackLog2Default = kNoiseAttackLog2Min;
+inline constexpr double kNoiseDecayLog2Min = -5.643856189774724;  // log2(0.02)
+inline constexpr double kNoiseDecayLog2Max = 3.0;                 // 8 s
+inline constexpr double kNoiseDecayLog2Default = -3.058893689053568; // log2(0.12)
+/// THE DEFAULT DECAY, seconds.
 inline constexpr double kNoiseRelease = 0.12;
+[[nodiscard]] inline double noiseEnvSecondsOf(float log2Seconds, double lo, double hi) noexcept {
+	return std::exp2(std::clamp(static_cast<double>(log2Seconds), lo, hi));
+}
 /// THE FOLLOWER's SMOOTHING, a time constant in seconds, both ways: a bass's ripple off the peaks.
-inline constexpr double kNoiseFollowSmooth = 0.02;
+inline constexpr double kNoiseFollowSmooth = 0.005;
 /// THE NOISE's OFF: the follower below this share of full, the record has stopped (-60 dB of it), exactly.
 inline constexpr double kNoiseOff = 1.0e-3;
 
@@ -770,6 +783,16 @@ inline constexpr fx::ParamDesc kParamDescs[] = {
 	 .tooltip = "The mixer: how loud the record's noise is. It follows the candle — as loud as the wax would be, whatever "
 	            "its fader — and stops when the sound and the wax do",
 	 .shortName = "Noise"},
+	{.key = "candle_noise_attack", .name = "Wax Noise Attack",
+	 .min = kNoiseAttackLog2Min, .max = kNoiseAttackLog2Max, .def = kNoiseAttackLog2Default, .stepped = false,
+	 .unit = fx::ParamUnit::LogSeconds, .names = {}, .modulatable = true, .offsetsMayLeaveRange = false,
+	 .tooltip = "How fast the noise rises to the sound it follows — the louder of the sound coming in and the wax. At the "
+	            "bottom at once", .shortName = "Attack"},
+	{.key = "candle_noise_decay", .name = "Wax Noise Decay",
+	 .min = kNoiseDecayLog2Min, .max = kNoiseDecayLog2Max, .def = kNoiseDecayLog2Default, .stepped = false,
+	 .unit = fx::ParamUnit::LogSeconds, .names = {}, .modulatable = true, .offsetsMayLeaveRange = false,
+	 .tooltip = "How slowly the noise falls away after the sound it follows: short, it ducks with every gap; long, the "
+	            "record keeps hissing on after the sound has gone", .shortName = "Decay"},
 	{.key = "candle_play", .name = "Wax Play",
 	 .min = 0.0, .max = 1.0, .def = 0.0, .stepped = true, .unit = fx::ParamUnit::Choice, .names = kOffOnNames,
 	 .modulatable = false, .offsetsMayLeaveRange = false,
@@ -959,6 +982,8 @@ struct Settings {
 	float smokeLevel = 1.0f;
 	float noise = 0.0f;
 	bool play = false;
+	float noiseAttack = static_cast<float>(kNoiseAttackLog2Default);
+	float noiseDecay = static_cast<float>(kNoiseDecayLog2Default);
 	int noiseKind = 0;
 	std::array<float, kNoiseKinds> noiseValues { 0.3f, 0.3f, 0.5f, 0.3f, 0.4f, 0.4f }; ///< by `NoiseKind`
 	int noiseFilterKind = 0;

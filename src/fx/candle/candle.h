@@ -314,6 +314,7 @@ private:
 	double follow_ = 0.0;         ///< the wet's peak follower, falling by kNoiseRelease
 	double presenceUp_ = 1.0;
 	double presenceDown_ = 1.0;
+	double followUp_ = 1.0; ///< Attack's step a sample
 	double cluster_ = 0.5;        ///< where the dust bunches
 	double clusterTarget_ = 0.5;
 	std::array<Click, kClickVoices> clickVoices_ {};

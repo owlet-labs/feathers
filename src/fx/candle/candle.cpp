@@ -191,7 +191,6 @@ void Candle::prepare(double sampleRate) {
 		playCoef_ = coef(kPlaybackFreshHz);
 		playHighStep_ = 1.0 - std::exp(-kTwoPi * kPlaybackLowHz / sampleRate_);
 	}
-	presenceDown_ = 1.0 - std::exp(-1.0 / (kNoiseRelease * sampleRate_));
 	cutAttack_ = 1.0 - std::exp(-1.0 / (0.003 * sampleRate_));
 	cutRelease_ = 1.0 - std::exp(-1.0 / (0.08 * sampleRate_));
 	// THE HISS's AND THE RUMBLE's SCALES, measured once here on a stream of their own: each chain's raw level, so Noise 1
@@ -846,6 +845,11 @@ void Candle::latch() noexcept {
 	if (target_.seed != seedLatched_) {
 		seedFrom(target_.seed);
 	}
+	// THE NOISE's FOLLOWER: Attack up, Decay down.
+	followUp_ = static_cast<double>(target_.noiseAttack) <= kNoiseAttackLog2Min + 1.0e-6
+	                ? 1.0 // at the bottom, at once: a peak follower
+	                : 1.0 - std::exp(-1.0 / (noiseEnvSecondsOf(target_.noiseAttack, kNoiseAttackLog2Min, kNoiseAttackLog2Max) * sampleRate_));
+	presenceDown_ = 1.0 - std::exp(-1.0 / (noiseEnvSecondsOf(target_.noiseDecay, kNoiseDecayLog2Min, kNoiseDecayLog2Max) * sampleRate_));
 	const float drip = std::clamp(target_.drip, 0.0f, 1.0f);
 	if (drip != dripLatched_) {
 		dripLatched_ = drip;
@@ -1747,17 +1751,19 @@ void Candle::processFrames(float* left, float* right, int frames, bool mono) noe
 		// THE NOISE FOLLOWS THE WET, before the noise is in it (so it never holds itself up): the wax, or in Stop the
 		// sound going onto the tape. While the tape is not live it plays back what it took, so the follower holds.
 		const bool taping = stop && bands_[0].phase != StopPhase::Live;
+		bool rising = false;
 		if (!taping) {
 			// THE WAX AS IT WOULD BE WITH EVERY FADER UP (this hop's mixer undone), and the sound coming in: with the wax's
 			// faders all down the noise follows the sound alone.
 			const double undo = fadeGain_ > 1.0e-3 ? 1.0 / fadeGain_ : 0.0;
 			const double waxPeak = stop ? 0.0 : undo * std::max(std::fabs(wetL), std::fabs(wetR));
 			const double peak = std::max({ waxPeak, std::fabs(static_cast<double>(xl)), std::fabs(static_cast<double>(xr)) });
-			follow_ = peak >= follow_ ? peak : follow_ + (peak - follow_) * presenceDown_;
+			rising = peak > follow_;
+			follow_ += (peak - follow_) * (rising ? followUp_ : presenceDown_);
 		}
 		const double share = target_.play ? 1.0 : std::min(1.0, follow_ / kNoiseFollowFull);
 		presence_ += (share - presence_) * presenceUp_;
-		if (!target_.play && !taping && share < kNoiseOff && presence_ < kNoiseOff) {
+		if (!target_.play && !taping && !rising && share < kNoiseOff && presence_ < kNoiseOff) {
 			presence_ = follow_ = 0.0; // -60 dB of the noise: the record has stopped
 		}
 		double nl = 0.0;

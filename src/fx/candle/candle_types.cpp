@@ -79,6 +79,8 @@ Row rowOf(const State& state) {
 	put(Param::SmokeLevel, s.smokeLevel);
 	put(Param::Noise, s.noise);
 	put(Param::Play, s.play ? 1.0f : 0.0f);
+	put(Param::NoiseAttack, s.noiseAttack);
+	put(Param::NoiseDecay, s.noiseDecay);
 	put(Param::NoiseKind, static_cast<float>(s.noiseKind));
 	for (size_t k = 0; k < kNoiseKinds; ++k) {
 		row[static_cast<size_t>(Param::NoiseCrackle) + k] = s.noiseValues[k];
@@ -146,6 +148,8 @@ State stateOf(const Row& row, size_t fieldsPresent) {
 	s.smokeLevel = read(Param::SmokeLevel);
 	s.noise = read(Param::Noise);
 	s.play = read(Param::Play) >= 0.5f;
+	s.noiseAttack = read(Param::NoiseAttack);
+	s.noiseDecay = read(Param::NoiseDecay);
 	s.noiseKind = std::clamp(readInt(Param::NoiseKind), 0, static_cast<int>(kNoiseKinds) - 1);
 	for (size_t k = 0; k < kNoiseKinds; ++k) {
 		s.noiseValues[k] = read(static_cast<Param>(static_cast<int>(Param::NoiseCrackle) + static_cast<int>(k)));

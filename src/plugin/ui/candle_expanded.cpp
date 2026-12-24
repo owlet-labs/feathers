@@ -70,6 +70,13 @@ CandleExpanded::CandleExpanded(backplane::DeviceHost& host, WidgetRegistry& regi
 	smokeLevel_ = knob(cdl::Param::SmokeLevel, "Smoke");
 	noise_ = knob(cdl::Param::Noise, "Noise");
 	play_ = std::make_unique<SwitchChip>(control(cdl::Param::Play), "Play");
+	// THE RECORD's ENVELOPE: how it follows the candle, Attack and Decay two pills, and Play under them in the third
+	// pill's place (a child of the cell, so the three read as one).
+	env_ = std::make_unique<PillStack>(
+	    std::array<PillStack::Spec, 2> { PillStack::Spec { &control(cdl::Param::NoiseAttack), nullptr, "Attack" },
+	                                     PillStack::Spec { &control(cdl::Param::NoiseDecay), nullptr, "Decay" } },
+	    "Envelope");
+	env_->addChild(play_.get());
 	// THE KINDS, each a kind with a value per kind (Marble Run's Clack Material cell; the UI guide's rule): what the noise
 	// is, its filter, its grit.
 	noiseKind_ = kindCell(cdl::Param::NoiseKind, "Kind", cdl::kNoiseKindNames, cdl::Param::NoiseCrackle);
@@ -93,7 +100,7 @@ CandleExpanded::CandleExpanded(backplane::DeviceHost& host, WidgetRegistry& regi
 	for (visage::Frame* f : std::initializer_list<visage::Frame*> {
 	         view_.get(), wick_.get(), trig_.get(), hits_.get(), catch_.get(), restart_.get(), stopTime_.get(), back_.get(), halo_.get(),
 	         heat_.get(), wax_.get(), drip_.get(), smear_.get(), blobs_.get(), blobSize_.get(), splat_.get(), pool_.get(),
-	         smoke_.get(), flicker_.get(), noise_.get(), play_.get(), noiseKind_.get(), shape_.get(), noiseFilter_.get(),
+	         smoke_.get(), flicker_.get(), noise_.get(), env_.get(), noiseKind_.get(), shape_.get(), noiseFilter_.get(),
 	         grit_.get(), cut_.get(), wear_.get(), wow_.get(),
 	         seed_.get(), mix_.get(), waxLevel_.get(), blobLevel_.get(), smokeLevel_.get(), notes_.get(), clock_.get(),
 	         poisson_.get(), rate_.get(), soak_.get(), toneOn_.get() }) {
@@ -259,7 +266,12 @@ void CandleExpanded::layOut() {
 	recordY_ = y;
 	y += kLabelHeight;
 	flicker_->setBounds(left, y, kCell, kCellHeight);
-	play_->setBounds(left + kCell + 4.0f, y + (kCellHeight - SwitchChip::kHeight) * 0.5f, kCell - 8.0f, SwitchChip::kHeight);
+	env_->setBounds(left + kCell, y, kCell, kCellHeight);
+	{
+		const visage::Bounds slot = env_->pillBounds(2);
+		play_->setBounds(slot.x() + 4.0f, slot.y() + 0.5f * (slot.height() - SwitchChip::kHeight), slot.width() - 8.0f,
+		                 SwitchChip::kHeight);
+	}
 	noiseKind_->setBounds(left + 2.0f * kCell, y, kCell, kCellHeight);
 	shape_->setBounds(left + 3.0f * kCell, y, kCell, kCellHeight);
 	toneX_ = left + 4.0f * kCell + kGroupGap;
@@ -375,6 +387,8 @@ visage::Frame* CandleExpanded::widgetForTest(cdl::Param p) const {
 	case cdl::Param::BlobLevel: return blobLevel_.get();
 	case cdl::Param::SmokeLevel: return smokeLevel_.get();
 	case cdl::Param::Play: return play_.get();
+	case cdl::Param::NoiseAttack:
+	case cdl::Param::NoiseDecay: return env_.get();
 	case cdl::Param::NoiseKind:
 	case cdl::Param::NoiseCrackle:
 	case cdl::Param::NoiseDigicrack:

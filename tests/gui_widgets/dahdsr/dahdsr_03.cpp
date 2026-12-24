@@ -1483,10 +1483,10 @@ TEST_CASE("every control a DEVICE declares has something on one of its surfaces 
 		table.push_back(std::move(e));
 	}
 	{
-		// FEATHERVERB: `GenericCard` on the face (six), and `GenericExpanded` as the panel — built
-		// through `makeExpandedView`, so this also asserts the entry table has its arm. The panel is
-		// the only surface that seats `Size Mode` as a zone knob with `Size` inside it (by design), and
-		// that is asserted too: one mode cell, not a Choice box and a stray knob.
+		// FEATHERVERB: `GenericCard` on the face, and its own window (`FeatherverbExpanded`) as the panel —
+		// built through `makeExpandedView`, so this also asserts the entry table has its arm. The window
+		// seats every control itself: no mode cells, Size and Conv Blend each a knob of its own, and the
+		// two wet filters are handles on the cloud.
 		namespace fv = feathers::fx::featherverb;
 		ui::GenericCard verbCard { f.deviceHost, kNoInstance, fv::kDescriptor, nullptr };
 		ui::WidgetRegistry verbRegistry;
@@ -1494,14 +1494,51 @@ TEST_CASE("every control a DEVICE declares has something on one of its surfaces 
 		auto verbView = ui::makeExpandedView(f.deviceHost, &f.bridge, verbRegistry, kNoInstance,
 		                                     fv::kDescriptor);
 		REQUIRE(verbView != nullptr);
-		auto* verbPanel = dynamic_cast<ui::GenericExpanded*>(verbView.get());
+		auto* verbPanel = dynamic_cast<ui::FeatherverbExpanded*>(verbView.get());
 		REQUIRE(verbPanel != nullptr);
-		// TWO: Size Mode, and Conv Mode with Blend as its box (backlog JD).
-		CHECK(verbPanel->modeCellsForTest().size() == 2);
-		CHECK(verbPanel->followsModeCell(static_cast<size_t>(fv::Param::ConvBlend)));
-		CHECK(verbPanel->followsModeCell(static_cast<size_t>(fv::Param::Size)));
-		// CHARACTER IS UNGATED — a zone knob of its own in every mode, never a box inside Size's cell.
+		verbPanel->setBounds(0.0f, 0.0f, verbPanel->minimumSize().x, verbPanel->minimumSize().y);
+		CHECK(verbPanel->modeCellsForTest().empty());
+		CHECK_FALSE(verbPanel->followsModeCell(static_cast<size_t>(fv::Param::ConvBlend)));
+		CHECK_FALSE(verbPanel->followsModeCell(static_cast<size_t>(fv::Param::Size)));
 		CHECK_FALSE(verbPanel->followsModeCell(static_cast<size_t>(fv::Param::Character)));
+		// WHAT REACHES THEM: a shown knob bound to that control, with room to be grabbed. Conv Blend is
+		// there in the default mode too (greyed where the mode leaves it without effect).
+		for (const fv::Param p : { fv::Param::Size, fv::Param::ConvBlend }) {
+			CAPTURE(static_cast<int>(p));
+			auto* knob = dynamic_cast<ui::Knob*>(verbPanel->widgetForTest(p));
+			REQUIRE(knob != nullptr);
+			CHECK(knob->isVisible());
+			CHECK(knob->width() > 0);
+			CHECK(knob->height() > 0);
+			REQUIRE(knob->control() != nullptr);
+			CHECK(&knob->control()->desc() == &fv::kParamDescs[static_cast<size_t>(p)]);
+		}
+		// CHARACTER IS UNGATED: a zone cell of its own, never a box inside Size's cell.
+		{
+			auto* zone = dynamic_cast<ui::ZoneCoordCell*>(verbPanel->widgetForTest(fv::Param::Character));
+			REQUIRE(zone != nullptr);
+			CHECK(zone->isVisible());
+			CHECK(zone->width() > 0);
+			CHECK(zone->height() > 0);
+			std::vector<ui::ControlFace::Offered> offered;
+			zone->offeredControls(offered);
+			REQUIRE(offered.size() == 1);
+			CHECK(&offered[0].control->desc() == &fv::kParamDescs[static_cast<size_t>(fv::Param::Character)]);
+		}
+		// HIGH PASS AND LOW PASS: the cloud declares them, and it is shown.
+		{
+			ui::FeatherverbCloud& cloud = verbPanel->cloudForTest();
+			CHECK(cloud.isVisible());
+			CHECK(cloud.width() > 0);
+			std::vector<ui::ControlFace::Offered> offered;
+			cloud.offeredControls(offered);
+			for (const fv::Param p : { fv::Param::Hpf, fv::Param::Lpf }) {
+				CAPTURE(static_cast<int>(p));
+				CHECK(std::any_of(offered.begin(), offered.end(), [p](const ui::ControlFace::Offered& o) {
+					return &o.control->desc() == &fv::kParamDescs[static_cast<size_t>(p)];
+				}));
+			}
+		}
 		Entry e { fv::kTraits.tag, {}, {}, false };
 		for (const size_t index : verbCard.paramIndicesForTest()) {
 			e.reached.insert(index);

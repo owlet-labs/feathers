@@ -67,6 +67,19 @@ struct OpsFmSource : wavetable::UserHolder {
 	/// A VOICE'S SAMPLE: the bus instance's running one, taken at the block's start (`pullHandBlocks`). LIFETIME: owned by the bus instance's holder, which parks a replaced sample for the message
 	/// thread to free (`service`); a voice reads it only inside a block, after the pull of that block, and is pulled again before it renders again.
 	const sampler::SampleData* borrowed = nullptr;
+	/// THE ENGINE RUNS THIS BUS INSTANCE (`pullHandBlocks` named itself the source): a bench instance, which no engine pulls, plays as it always did.
+	bool engineHosted = false;
+	/// A KEY WENT DOWN since the bus instance last began a read, and a SAMPLE READ THE KEY BEGAN IS RUNNING (`sampleBus`).
+	bool keyOwed = false;
+	bool keyStarted = false;
+	/// THE BUS INSTANCE OF A SAMPLE KIND IN AN ENGINE: it sounds the file only from a key. Anything else it is made to run for (switched on, the kind changed, a file loaded, the voices all gone and the bus the rest
+	/// of the lane) starts nothing: a Basic oscillator is a drone there, and a file is not. A voice instance is a note's own and always began with it.
+	[[nodiscard]] bool sampleBus() const noexcept { return engineHosted && !isVoice && state.kind == static_cast<int>(Kind::Sample); }
+	/// THE BUS INSTANCE'S READ ENDS where nothing but a key may begin one: a reset, the device off, a kind change.
+	void dropKey() noexcept {
+		keyOwed = false;
+		keyStarted = false;
+	}
 	/// THE BUS INSTANCE ADOPTED THIS BLOCK, for its voices (`beginSharedBlock`): its own `process` must not adopt again in the block they read the sample in.
 	bool sharedThisBlock = false;
 
@@ -90,7 +103,11 @@ struct OpsFmSource : wavetable::UserHolder {
 	}
 
 	void process(float* left, float* right, int frames) {
-		if (!state.enabled || slaved) {
+		if (slaved) {
+			return;
+		}
+		if (!state.enabled) {
+			dropKey(); // switched off: a key held or struck meanwhile is not owed when it comes back
 			return;
 		}
 		// THE BLOCK'S START IS THIS INSTANCE'S DRAIN: a sample posted on the message thread is taken here (the one it replaces parked for the message thread to free: `service`), and the voice is
@@ -109,7 +126,17 @@ struct OpsFmSource : wavetable::UserHolder {
 				voice.setControls(controlsOf());
 			}
 		}
-		if (startPending || !voice.started()) {
+		if (sampleBus()) {
+			if (keyOwed) {
+				begin();
+				keyOwed = false;
+				keyStarted = true;
+			}
+			else if (!keyStarted || !voice.started()) {
+				return; // no key began a read: nothing sounds
+			}
+		}
+		else if (startPending || !voice.started()) {
 			begin();
 		}
 		voice.renderAdd(left, right, frames, false);
@@ -302,7 +329,11 @@ const device::AudioOps kAudioOps {
 	        ops.startPending = true;
         },
     // AS IF JUST SWITCHED ON: a per-voice instance is reset at every note, so the oscillator starts with it.
-    .reset = [](void* storage) { asOps(storage).startPending = true; },
+    .reset =
+        [](void* storage) {
+	        asOps(storage).startPending = true;
+	        asOps(storage).dropKey();
+        },
     .setFields =
         [](void* storage, const float* fields, size_t fieldsPresent) {
 	        Row row {};
@@ -311,7 +342,11 @@ const device::AudioOps kAudioOps {
 		        row[i] = fields[i];
 	        }
 	        OpsFmSource& ops = asOps(storage);
+	        const int kindBefore = ops.state.kind;
 	        ops.state = stateOf(row, take);
+	        if (ops.state.kind != kindBefore) {
+		        ops.dropKey(); // a new kind starts nothing: a read the old one had is not the new one's
+	        }
 	        if (ops.voice.started()) {
 		        ops.voice.setControls(ops.controlsOf());
 	        }
@@ -325,7 +360,19 @@ const device::AudioOps kAudioOps {
 	        if (ops.slaved) {
 		        return;
 	        }
-	        if (ops.startPending) {
+	        if (ops.sampleBus()) {
+		        // A KEY BEGINS THE BUS INSTANCE'S READ, at its next block (`process`); here only the pitch follows and a fall releases.
+		        if (note.gate && !ops.gateHeld) {
+			        ops.keyOwed = true;
+		        }
+		        if (ops.voice.started()) {
+			        ops.voice.setFrequency(ops.noteHz);
+			        if (ops.gateHeld && !note.gate) {
+				        ops.voice.release();
+			        }
+		        }
+	        }
+	        else if (ops.startPending) {
 		        ops.begin();
 	        }
 	        else {
@@ -345,6 +392,9 @@ const device::AudioOps kAudioOps {
         [](const void* storage) {
 	        const OpsFmSource& ops = asOps(storage);
 	        // A SAMPLE KIND THAT HAS RUN OFF, FADED OUT OR HAS NO SAMPLE, ITS TAIL RUNG OUT, holds nothing: done is decided by the output (`fmx::Voice::sampleQuiet`).
+	        if (ops.sampleBus() && !ops.keyStarted && !ops.keyOwed) {
+		        return false; // no key began a read here: nothing to hold
+	        }
 	        return ops.state.enabled && ops.state.level > 0.0f && !(ops.state.kind == static_cast<int>(Kind::Sample) && ops.voice.sampleQuiet());
         },
     .setSidechain = nullptr,
@@ -352,7 +402,10 @@ const device::AudioOps kAudioOps {
     .pullHandBlocks =
         [](void* storage, const void* source) {
 	        OpsFmSource& ops = asOps(storage);
-	        if (source != storage) {
+	        if (source == storage) {
+		        ops.engineHosted = true; // the engine's own bus instance (every block it runs: `runDevice`)
+	        }
+	        else {
 		        ops.isVoice = true; // PULLED FROM A BUS INSTANCE: a lane's voice (`setVoice` alone says nothing: a bench instance is told its voice and has no bus instance to read)
 		        ops.borrowed = asOps(source).sample.slot.running();
 	        }

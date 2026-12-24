@@ -254,7 +254,7 @@ public:
 	[[nodiscard]] visage::Frame* sampleBoxForTest(fx::fmsource::Param p) const;
 	[[nodiscard]] ValueBox* sampleValueBoxForTest(fx::fmsource::Param p) const { return dynamic_cast<ValueBox*>(sampleBoxForTest(p)); }
 	[[nodiscard]] ValueBox* sampleRootForTest() const { return sampleRoot_.get(); }
-	[[nodiscard]] SegmentedControl* sampleLoopForTest() const { return sampleLoop_.get(); }
+	[[nodiscard]] ValueBox* sampleLoopForTest() const { return sampleLoop_.get(); }
 	/// WHAT THE SAMPLE LINE READS: the file's name, or why there is no sound.
 	[[nodiscard]] const std::string& sampleLineForTest() const noexcept { return sampleLine_; }
 	[[nodiscard]] FmSampleLine* sampleLineFrameForTest() const { return sampleLineFrame_.get(); }
@@ -323,7 +323,7 @@ private:
 	std::unique_ptr<SwitchChip> samplePlay_; ///< Gated / One-shot: two states, a switch
 	std::unique_ptr<SwitchChip> sampleReverse_;
 	std::unique_ptr<ValueBox> sampleRoot_;
-	std::unique_ptr<SegmentedControl> sampleLoop_; ///< Off / Forward / Ping-pong: every choice on the face
+	std::unique_ptr<ValueBox> sampleLoop_; ///< Off / Forward / Ping-pong, as the house dropdown
 	size_t smpRootAt_ = static_cast<size_t>(-1), smpStartAt_ = static_cast<size_t>(-1), smpEndAt_ = static_cast<size_t>(-1), smpLoopAt_ = static_cast<size_t>(-1);
 	std::string sampleLine_;
 	/// **WHAT THE TWO SAMPLE PICTURES (the mini wave and the strip) LAST DREW**: compared, never assumed. A swap to another file of the same name leaves the line

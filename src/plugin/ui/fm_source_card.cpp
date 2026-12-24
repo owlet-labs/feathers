@@ -246,7 +246,8 @@ FmSourceCard::FmSourceCard(backplane::DeviceHost& host, WidgetRegistry& registry
 		sampleRoot_ = std::make_unique<ValueBox>(controlAt(smpRootAt_), "Root");
 		sampleRoot_->setCompact(true);
 		addChild(sampleRoot_.get());
-		sampleLoop_ = std::make_unique<SegmentedControl>(controlAt(smpLoopAt_), registry, std::span<const char* const>(fsrc::kSampleLoopNames), notifier_); // all three choices on the face
+		sampleLoop_ = std::make_unique<ValueBox>(controlAt(smpLoopAt_), "Loop"); // the house dropdown: its menu shows Off, Forward and Ping-pong before one is applied (`showChoiceMenu`)
+		sampleLoop_->setCompact(true);
 		addChild(sampleLoop_.get());
 		sampleStyle_ = std::make_unique<SegmentedControl>(control(fsrc::Param::SamplePlayStyle), registry, std::span<const char* const>(fsrc::kSamplePlayStyleNames), notifier_);
 		addChild(sampleStyle_.get());
@@ -575,7 +576,7 @@ void FmSourceCard::layOut() {
 		}
 	}
 	y += kCellHeight + kRowGap;
-	// THE SAMPLE'S LOOP ROW (Off | Forward | Ping-pong, all on the face), then [Root | Poly].
+	// THE SAMPLE'S LOOP ROW (a dropdown: Off, Forward, Ping-pong), then [Root | Poly].
 	if (sampleRoot_ != nullptr) {
 		sampleRoot_->setVisible(open && sample);
 		sampleLoop_->setVisible(open && sample);

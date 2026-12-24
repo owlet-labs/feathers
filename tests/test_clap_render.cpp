@@ -13080,9 +13080,12 @@ struct LaneSampleScript {
 	std::string swapFile;
 	int swapBlock = -1;
 	int clearBlock = -1;
+	/// THE DEVICE COMES UP SWITCHED OFF AND OF THE BASIC KIND, and is made what it is a few blocks at a time with no key down: its kind set to Sample, the file loaded, then switched on, each followed by idle blocks
+	/// (`pre`: every block run before the note, which must be exactly silent).
+	bool staged = false;
 };
 
-std::vector<float> laneSampleRun(const SamplerFolder& folder, const std::string& file, const LaneSampleScript& o) {
+std::vector<float> laneSampleRun(const SamplerFolder& folder, const std::string& file, const LaneSampleScript& o, std::vector<float>* pre = nullptr) {
 	HostedPlugin host;
 	const clap_plugin* p = host.plugin();
 	const auto* chain = static_cast<const clap_plugin_feathers_test_chain*>(p->get_extension(p, CLAP_EXT_FEATHERS_TEST_CHAIN));
@@ -13099,7 +13102,12 @@ std::vector<float> laneSampleRun(const SamplerFolder& folder, const std::string&
 			REQUIRE(chain->set_control(p, slot, "Sampler Mode", 1.0)); // One-shot
 		}
 		else {
-			REQUIRE(chain->set_control(p, slot, "Oscillator Kind", 4.0));        // Sample
+			if (o.staged) {
+				REQUIRE(chain->set_control(p, slot, "Oscillator Enabled", 0.0));
+			}
+			else {
+				REQUIRE(chain->set_control(p, slot, "Oscillator Kind", 4.0)); // Sample
+			}
 			REQUIRE(chain->set_control(p, slot, "Oscillator Sample Play", 1.0)); // One-shot (Loop is Off at its default)
 		}
 	}
@@ -13111,6 +13119,20 @@ std::vector<float> laneSampleRun(const SamplerFolder& folder, const std::string&
 	(void)host.run(kSamplerBlock, events);
 	events.clear();
 	(void)host.run(kSamplerBlock, events);
+	const auto idle = [&](int blocks) {
+		for (int b = 0; b < blocks; ++b) {
+			(void)host.run(kSamplerBlock, events);
+			p->on_main_thread(p);
+			if (pre != nullptr) {
+				pre->insert(pre->end(), host.left().begin(), host.left().begin() + kSamplerBlock);
+			}
+		}
+	};
+	if (o.device && o.staged) {
+		idle(4);
+		REQUIRE(chain->set_control(p, slot, "Oscillator Kind", 4.0)); // Sample, at run time
+		idle(4);
+	}
 	if (o.device) {
 		if (o.sampler) {
 			const std::vector<uint8_t> body = folder.bodyFor(file);
@@ -13120,7 +13142,11 @@ std::vector<float> laneSampleRun(const SamplerFolder& folder, const std::string&
 			REQUIRE(feathers::fx::fmsource::loadSample(const_cast<void*>(chain->device_storage(p, slot)), file).ok);
 		}
 	}
-	(void)host.run(kSamplerBlock, events);
+	idle(o.staged ? 4 : 1);
+	if (o.device && o.staged) {
+		REQUIRE(chain->set_control(p, slot, "Oscillator Enabled", 1.0)); // switched on, no key down
+		idle(8);
+	}
 	events.pushNote(CLAP_EVENT_NOTE_ON, kOn, 60, 60, 1.0);
 	std::vector<float> left;
 	for (int b = 0; b < o.blocks; ++b) {
@@ -13230,6 +13256,53 @@ TEST_CASE("an Oscillator of kind Sample, One-shot, in the Synth's lane sounds it
 
 // A SAMPLE SWAPPED OR CLEARED UNDER VOICES THAT READ IT (the voices borrow the bus instance's sample: LIFETIME, run under ASan): the new file's level takes over, and a cleared sample goes quiet,
 // with the message thread freeing what the audio thread retired between the blocks.
+// **THE BUS INSTANCE STARTS NO READ OF ITS OWN.** In the lane the slot's bus instance runs whenever no voice holds a share (before a note, and as the rest once the voices are gone); a Basic oscillator is a drone
+// there, a file is not: a Sample kind sounds only from a note's voice. So, with no key down, nothing sounds after the kind is set to Sample, a file is loaded, or the device is switched on, EXACTLY; and once the
+// note's One-shot has run off and its voice has ended, nothing sounds again (an earlier block's tail is fine: then zero, not a restart). And the note itself sounds.
+TEST_CASE("an Oscillator of kind Sample, One-shot, in the Synth's lane is exactly silent before a note (kind set, file loaded, switched on) and after the note's voice has ended, and the note sounds, alone and behind a Bus Utility, in Poly, Mono and Legato") {
+	const SamplerFolder folder;
+	const std::string shortFile = folder.write("lane-rest-short.wav", std::vector<float>(48000, 0.25f)); // 1 s = 187.5 blocks: it runs off long after the 6-block key (the One-shot holds the voice to its end), and a restart on the bus would sound for as long again
+	for (const int mode : { 0, 1, 2 }) {
+		for (const bool bus : { false, true }) {
+			CAPTURE(mode);
+			CAPTURE(bus);
+			LaneSampleScript none;
+			none.mode = mode;
+			none.busUtility = bus;
+			none.device = false;
+			none.staged = true;
+			none.blocks = 260;
+			none.offBlock = 6;
+			LaneSampleScript osc = none;
+			osc.device = true;
+			std::vector<float> basePre, oscPre;
+			const std::vector<float> baseline = laneSampleRun(folder, shortFile, none, &basePre);
+			const std::vector<float> run = minus(laneSampleRun(folder, shortFile, osc, &oscPre), baseline);
+			// THE INSTRUMENT CAN SAY SILENT: the lane alone is exactly zero over the idle blocks, and the device's idle blocks are the same length.
+			REQUIRE(!oscPre.empty());
+			REQUIRE(std::all_of(basePre.begin(), basePre.end(), [](float v) { return v == 0.0f; }));
+			CHECK(std::all_of(oscPre.begin(), oscPre.end(), [](float v) { return v == 0.0f; }));
+			// THE NOTE SOUNDS, from its start: the file's 0.25 while the key is down (blocks 0..5).
+			CHECK(blockMean(run, 2, 5) == doctest::Approx(0.25).epsilon(0.25));
+			// AND WHEN ITS VOICE HAS ENDED (the 48000 frames end in block 188; the voice's 2 ms edge ends inside 191) NOTHING SOUNDS AGAIN, to the bit: a restart at the rest, which the fan road did behind the Bus Utility, sounds from block 190 on.
+			bool silent = true;
+			for (size_t i = 200 * kSamplerBlock; i < run.size(); ++i) {
+				silent = silent && run[i] == 0.0f;
+			}
+			CHECK(silent);
+			double peakAfter = 0.0, peakBefore = 0.0;
+			size_t lastLoud = 0;
+			for (size_t i = 0; i < run.size(); ++i) {
+				if (std::fabs(run[i]) > 1e-6f) {
+					lastLoud = i / kSamplerBlock;
+				}
+				(i < 200 * kSamplerBlock ? peakBefore : peakAfter) = std::max(i < 200 * kSamplerBlock ? peakBefore : peakAfter, static_cast<double>(std::fabs(run[i])));
+			}
+			MESSAGE("mode " << mode << " bus " << bus << ": the note sounds to block " << lastLoud << " (peak " << peakBefore << "), peak after block 200 " << peakAfter << " (bound 0), idle blocks " << oscPre.size() / kSamplerBlock);
+		}
+	}
+}
+
 TEST_CASE("an Oscillator of kind Sample in the Synth's lane keeps sounding through a file swapped under its voices and goes quiet when the sample is cleared, alone and behind a Bus Utility") {
 	const SamplerFolder folder;
 	const std::string quiet = folder.write("lane-oneshot-quiet.wav", std::vector<float>(96000, 0.25f));

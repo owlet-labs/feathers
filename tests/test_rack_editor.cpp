@@ -9583,6 +9583,76 @@ TEST_CASE("Candle's picture reads the engine's readings: rings, blobs, stop spee
 	CHECK(fires == 42u);
 }
 
+TEST_CASE("Candle's picture turns on without a reset and writes the wax at its front, fading to a quarter a turn of the candle") {
+	namespace cdl = fx::candle;
+	using R = cdl::Reading;
+	using V = ui::CandleView;
+	Fixture f;
+	const DeviceInstanceId id = f.add(cdl::kTraits.tag);
+	REQUIRE(id != kNoInstance);
+	CandleReadingHost host(f.bridge);
+	ui::DeviceControl heat(host, id, cdl::kDescriptor, static_cast<size_t>(cdl::Param::Heat), nullptr, nullptr);
+	ui::DeviceControl pool(host, id, cdl::kDescriptor, static_cast<size_t>(cdl::Param::Pool), nullptr, nullptr);
+	ui::CandleView view(host, id, heat, pool);
+	view.setBounds(0, 0, 400, 260);
+	for (size_t d = 0; d < static_cast<size_t>(cdl::kShownDrops); ++d) {
+		host.set(R::Drops, 2 * d + 1, -1.0f);
+	}
+	const V::Model& m = view.modelForTest();
+	constexpr double kTwoPi = 2.0 * std::numbers::pi;
+	// RING 3 LOUD FOR ONE REFRESH, at turn 0: the front column takes it.
+	host.set(R::Rings, 3, 0.8f);
+	host.set(R::Turn, 0, 0.0f);
+	(void)view.refresh();
+	const int c0 = view.frontColumn();
+	CHECK(c0 == 12); // pi/2 of the surface, a quarter of the columns round
+	CHECK(m.wax[3][static_cast<size_t>(c0)] == doctest::Approx(0.8).scale(0.0));
+	CHECK(m.wax[2][static_cast<size_t>(c0)] == 0.0f);
+	host.set(R::Rings, 3, 0.0f);
+	// THE TURN STEPS ON A HUNDREDTH AT A TIME, through the record's wrap four times (a whole turn of the candle): every
+	// step the spin goes on by the same angle, never back.
+	const double stepAngle = kTwoPi * static_cast<double>(V::kRotationTurns) * 0.01;
+	const int steps = static_cast<int>(std::lround(1.0 / (0.01 * static_cast<double>(V::kRotationTurns))));
+	REQUIRE(steps == 400);
+	double spinWas = m.spin;
+	for (int k = 1; k <= steps / 2; ++k) {
+		host.set(R::Turn, 0, static_cast<float>(std::fmod(0.01 * k, 1.0)));
+		(void)view.refresh();
+		double d = static_cast<double>(m.spin) - spinWas;
+		d -= kTwoPi * std::round(d / kTwoPi);
+		CHECK(d == doctest::Approx(stepAngle).scale(0.0).epsilon(1e-3));
+		spinWas = m.spin;
+	}
+	// HALF A TURN OF THE CANDLE ON: the wax written at the front is at the back, kept by sqrt(kWaxKeep), and the column
+	// at the front now is half round from it, written with the rings' level now (none).
+	CHECK(m.spin == doctest::Approx(0.5 * kTwoPi).scale(0.0).epsilon(1e-3));
+	CHECK(m.wax[3][static_cast<size_t>(c0)] == doctest::Approx(0.8 * std::sqrt(static_cast<double>(V::kWaxKeep))).scale(0.0).epsilon(1e-3));
+	CHECK(view.frontColumn() == (c0 + V::kWaxColumns / 2) % V::kWaxColumns);
+	CHECK(m.wax[3][static_cast<size_t>(view.frontColumn())] == 0.0f);
+	// A WHOLE TURN, less the column it would be written over at: kept by kWaxKeep to a column's worth.
+	for (int k = steps / 2 + 1; k <= steps - 8; ++k) {
+		host.set(R::Turn, 0, static_cast<float>(std::fmod(0.01 * k, 1.0)));
+		(void)view.refresh();
+	}
+	const double turned = static_cast<double>(m.spin) + (m.spin < 1.0f ? kTwoPi : 0.0);
+	CHECK(m.wax[3][static_cast<size_t>(c0)] == doctest::Approx(0.8 * std::pow(static_cast<double>(V::kWaxKeep), turned / kTwoPi)).scale(0.0).epsilon(1e-3));
+	CHECK(m.wax[3][static_cast<size_t>(c0)] < 0.21f);
+	// BACK AT THE FRONT IT IS WRITTEN OVER with the level now, quieter than what is left there.
+	host.set(R::Rings, 3, 0.1f);
+	for (int k = steps - 7; k <= steps; ++k) {
+		host.set(R::Turn, 0, static_cast<float>(std::fmod(0.01 * k, 1.0)));
+		(void)view.refresh();
+	}
+	CHECK(view.frontColumn() == c0);
+	CHECK(m.wax[3][static_cast<size_t>(c0)] == doctest::Approx(0.1).scale(0.0));
+	// A STANDING RECORD neither turns the candle nor fades its wax.
+	const float held = m.wax[3][static_cast<size_t>((c0 + 6) % V::kWaxColumns)];
+	const float spinHeld = m.spin;
+	(void)view.refresh();
+	CHECK(m.spin == spinHeld);
+	CHECK(m.wax[3][static_cast<size_t>((c0 + 6) % V::kWaxColumns)] == held);
+}
+
 TEST_CASE("Candle's picture moves: a drip falls at the engine's fall for the ring it passes, lands on the pool with a ripple, and smoke rises") {
 	namespace cdl = fx::candle;
 	using R = cdl::Reading;

@@ -380,13 +380,58 @@ bool CandleView::refresh() {
 		model_.running[r] = std::clamp(reading(cdl::Reading::Running, r), 0.0f, 1.0f);
 		model_.fall[r] = std::clamp(reading(cdl::Reading::Fall, r), -200.0f, 200.0f);
 	}
+	for (size_t b = 0; b < static_cast<size_t>(cdl::kStopBands); ++b) {
+		model_.stopSpeeds[b] = std::clamp(reading(cdl::Reading::StopSpeeds, b), 0.0f, 1.0f);
+	}
+	// THE CANDLE TURNS ON WITH THE RECORD, never reset: the turn's step since the last refresh (the shorter way round
+	// its wrap) carries the spin on, and the wax fades by kWaxKeep a whole turn of the candle.
+	const int frontWas = frontColumn();
+	float step = 0.0f;
+	if (was.live) {
+		float d = model_.turn - was.turn;
+		d -= std::round(d);
+		step = kTwoPi * kRotationTurns * d;
+	}
+	if (step != 0.0f) {
+		const float keep = std::pow(kWaxKeep, std::fabs(step) / kTwoPi);
+		for (auto& ring : model_.wax) {
+			for (float& w : ring) {
+				w *= keep;
+			}
+		}
+		model_.spin = std::fmod(model_.spin + step, kTwoPi);
+		if (model_.spin < 0.0f) {
+			model_.spin += kTwoPi;
+		}
+	}
+	// THE WAX WRITES AT THE FRONT: each column the front has come to since the last refresh takes the rings' levels
+	// now, and the one it stays on keeps the loudest.
+	const bool stop = stopping();
+	const auto levelOf = [&](size_t r) {
+		const float level = model_.rings[r];
+		return stop ? level * (0.3f + 0.7f * model_.stopSpeeds[static_cast<size_t>(stopBandOf(static_cast<int>(r)))]) : level;
+	};
+	const int front = frontColumn();
+	int passed = was.live ? (front - frontWas + kWaxColumns) % kWaxColumns : 0;
+	const int dir = step > 0.0f ? -1 : 1; // the spin up brings lower surface angles to the front
+	if (dir < 0) {
+		passed = (kWaxColumns - passed) % kWaxColumns;
+	}
+	for (size_t r = 0; r < static_cast<size_t>(cdl::kRings); ++r) {
+		const float level = levelOf(r);
+		auto& ring = model_.wax[r];
+		if (passed == 0) {
+			ring[static_cast<size_t>(front)] = std::max(ring[static_cast<size_t>(front)], level);
+			continue;
+		}
+		for (int i = 1; i <= passed; ++i) {
+			ring[static_cast<size_t>((frontWas + dir * i + kWaxColumns) % kWaxColumns)] = level;
+		}
+	}
 	model_.smoke = std::clamp(reading(cdl::Reading::Smoke), 0.0f, 1.0f);
 	for (size_t b = 0; b < static_cast<size_t>(cdl::kShownBlobs); ++b) {
 		const float h = reading(cdl::Reading::Blobs, 2 * b);
 		model_.blobs[b] = { h < 0.0f ? -1.0f : std::min(h, 1.0f), std::clamp(reading(cdl::Reading::Blobs, 2 * b + 1), -1.0f, 1.0f) };
-	}
-	for (size_t b = 0; b < static_cast<size_t>(cdl::kStopBands); ++b) {
-		model_.stopSpeeds[b] = std::clamp(reading(cdl::Reading::StopSpeeds, b), 0.0f, 1.0f);
 	}
 	// THE MARKS ON THE POOL, kept here: a droplet lives for tens of milliseconds in the engine, a mark for a turn or so on
 	// the picture. Each splat (a new SplatSeq) leaves a mark at every droplet's place, riding round with the turn.
@@ -446,7 +491,14 @@ float CandleView::motionUnit() noexcept {
 }
 
 float CandleView::rotation() const {
-	return reducedMotion_ ? 0.0f : kTwoPi * kRotationTurns * model_.turn;
+	return reducedMotion_ ? 0.0f : model_.spin;
+}
+
+int CandleView::frontColumn() const noexcept {
+	const float surface = 0.5f * kPi - model_.spin;
+	const float c = surface / kTwoPi * static_cast<float>(kWaxColumns);
+	const int i = static_cast<int>(std::lround(c)) % kWaxColumns;
+	return i < 0 ? i + kWaxColumns : i;
 }
 
 float CandleView::pxPerOctave() const {
@@ -602,15 +654,35 @@ void CandleView::drawRings(visage::Canvas& canvas) const {
 			canvas.segment(x, ringY(r) + dy, x, ringY(r + 1) + dy, 0.8f, true);
 		}
 	}
-	// THE RINGS: the back half dashed and dim, the front half bright, as bright and as heavy as the band is loud.
+	// THE RINGS: the wax's history, written at the front and carried round, each column of a ring as bright and as heavy
+	// as the band was loud when it passed the front; dim and dashed round the back. With the motion reduced the candle
+	// stands still, so the rings show the level now.
+	const float column = kTwoPi / static_cast<float>(kWaxColumns);
 	for (int r = 0; r < cdl::kRings; ++r) {
 		const float level = levelOf(r);
 		const float y = ringY(r);
 		const uint32_t colour = ringColour(r);
-		canvas.setColor(withAlpha(colour, 0.12f + 0.25f * level));
-		ellipseArc(canvas, cx, y, rx, ry, kPi, kTwoPi, 16, 0.8f, true);
-		canvas.setColor(withAlpha(colour, 0.3f + 0.7f * level));
-		ellipseArc(canvas, cx, y, rx, ry, 0.0f, kPi, 16, 0.8f + 1.2f * level, false);
+		if (reducedMotion_ || !model_.live) {
+			canvas.setColor(withAlpha(colour, 0.12f + 0.25f * level));
+			ellipseArc(canvas, cx, y, rx, ry, kPi, kTwoPi, 16, 0.8f, true);
+			canvas.setColor(withAlpha(colour, 0.3f + 0.7f * level));
+			ellipseArc(canvas, cx, y, rx, ry, 0.0f, kPi, 16, 0.8f + 1.2f * level, false);
+		} else {
+			for (int c = 0; c < kWaxColumns; ++c) {
+				const float h = model_.wax[static_cast<size_t>(r)][static_cast<size_t>(c)];
+				const float a = turn + column * static_cast<float>(c);
+				const float depth = 0.5f + 0.5f * std::sin(a); // 1 nearest the viewer, 0 furthest
+				const bool back = std::sin(a) < 0.0f;
+				if (back && c % 2 == 1) {
+					continue; // the back dashed, the dashes fixed on the wax so they turn with it
+				}
+				const float dim = 0.12f + 0.25f * h;
+				const float bright = 0.3f + 0.7f * h;
+				canvas.setColor(withAlpha(colour, dim + depth * depth * (bright - dim)));
+				const float thick = back ? 0.8f : 0.8f + 1.2f * h * depth;
+				ellipseArc(canvas, cx, y, rx, ry, a - 0.5f * column, a + 0.5f * column, 2, thick, false);
+			}
+		}
 		// THE VERTICES: a dot where each front meridian meets the ring.
 		for (int m = 0; m < kMeridianCount; ++m) {
 			const float a = turn + kTwoPi * static_cast<float>(m) / kMeridianCount;

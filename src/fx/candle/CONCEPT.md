@@ -65,7 +65,7 @@ middle.
   mix), Mix, Seed (which drips run fast and where around the head each one falls).
 
 The picture is the candle seen from the side as a wireframe cylinder, drawn from the engine: height is pitch, one
-ring per band, coloured from deep red at the base to pale gold at the top, each ring as bright as that band is loud, and the drips are streaks running down it. The flame at the top is Heat's handle and the pool
+ring per band, coloured from deep red at the base to pale gold at the top. The candle turns with the record, and each band's level is written onto it at the side nearest you and carried round, fading to a quarter each turn of the candle, so the rings show the recent past wrapping round it; the drips are streaks running down it. The flame at the top is Heat's handle and the pool
 at the base is Pool's.
 
 ## Main usage story

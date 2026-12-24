@@ -145,10 +145,17 @@ public:
 		float level = 0.0f; ///< 0..1, the droplet's level when it landed
 		int age = kMarkLife; ///< refreshes since it landed; kMarkLife: gone
 	};
+	/// THE WAX's HISTORY round the candle: kWaxColumns columns fixed on its surface, column c centred at 2 pi c /
+	/// kWaxColumns radians of it. Each refresh writes every ring's level into the column nearest the viewer (drawn at pi/2),
+	/// and the candle carries it round, keeping kWaxKeep of it a whole turn of the candle.
+	static constexpr int kWaxColumns = 48;
+	static constexpr float kWaxKeep = 0.25f;
 	struct Model {
 		bool live = false;
 		float flame = 0.0f;
 		float turn = 0.0f;
+		float spin = 0.0f; ///< the candle's own angle, radians in [0, 2 pi): the turn unwrapped, never reset
+		std::array<std::array<float, kWaxColumns>, fx::candle::kRings> wax {}; ///< 0..1 by ring, then column
 		std::array<float, fx::candle::kRings> rings {};
 		std::array<float, fx::candle::kRings> running {};
 		std::array<float, fx::candle::kRings> fall {}; ///< octaves a second each ring's running wax falls
@@ -158,6 +165,8 @@ public:
 		std::array<Mark, kMarks> marks {};
 	};
 	[[nodiscard]] const Model& modelForTest() const noexcept { return model_; }
+	/// THE COLUMN NEAREST THE VIEWER: the one at surface angle pi/2 - spin.
+	[[nodiscard]] int frontColumn() const noexcept;
 
 	//-- the motion: drips, wisps and ripples the picture runs between readings ----------------------------------//
 	/// A DRIP IN FLIGHT: born where a ring's wax is running, it falls at the engine's own speed for the ring it is

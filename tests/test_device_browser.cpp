@@ -346,7 +346,7 @@ TEST_CASE("groupByCategory files every offered device exactly once, headings in 
 	CHECK(namesOf(device::Category::Modulators)
 	      == std::vector<std::string> { "DAHDSR", "Follower", "LFO", "Macro 1", "Macros", "Macros 8", "Math", "MSEG", "Note Expressions", "Random Trigger", "Sample & Hold", "Step Seq", "Stereo Tool", "Tracker", "Twin Field" });
 	CHECK(namesOf(device::Category::Notes) == std::vector<std::string> { "Arp", "Pattern" });
-	CHECK(namesOf(device::Category::Oscillators) == std::vector<std::string> { "Drum", "FM", "Harm", "Oscillator", "Sampler", "Sampler Engine" });
+	CHECK(namesOf(device::Category::Oscillators) == std::vector<std::string> { "Drum", "FM", "Harm", "Oscillator", "Sampler Engine" }); // the Sampler device is unlisted (`kUnlistedTags`): the add menus offer "Sampler" as the Oscillator set to Sample (`device_shortcuts.h`)
 	CHECK(namesOf(device::Category::Utility) == std::vector<std::string> { "Bus Utility", "Noise", "Sidechain Inject" });
 	CHECK(namesOf(device::Category::FilterEq) == std::vector<std::string> { "Drawn", "EQ", "Filter", "Resonate", "Spectral", "Waypoint" });
 }

@@ -315,8 +315,8 @@ TEST_CASE("every device's row codec carries the whole of every control's declare
 	for (const device::Descriptor& d : kDevices) {
 		++devices;
 		CAPTURE(std::string(d.traits.name));
-		// A DEVICE WITH NO CONTROLS, OR ONE NO ADD MENU OFFERS (the hosted Plugin: its row has no codec, its body names the plugin), HAS NO CODEC RANGE TO CARRY.
-		if (d.params.empty() || device::unlistedInAddMenus(d)) {
+		// A DEVICE WITH NO CONTROLS, OR THE HOSTED PLUGIN (its row has no codec, its body names the plugin), HAS NO CODEC RANGE TO CARRY. A device the add menus merely do not offer (the Sampler) is still registered and still owes one.
+		if (d.params.empty() || std::string_view(d.traits.tag) == "plugin") {
 			continue;
 		}
 		// **EVERY REGISTERED DEVICE OR THE SUITE FAILS.** This is the line that makes the table above

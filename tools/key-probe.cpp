@@ -28,7 +28,7 @@
 // pointer rules — which is the question — rather than by where a test posted them.
 //
 // WHAT IS ASSERTED, per phase:
-//   rest, pointer on the editor   Space reaches the host, forwarded — the DAW keeps its bindings
+//   rest, pointer on the editor   Space, a letter and Caps Lock reach the host as the REAL keys — the DAW keeps its bindings
 //   renaming, pointer on it       nothing but a bare modifier reaches the host; the field holds the text
 //   renaming, pointer OFF it      the same: the X focus is on our window, so the pointer does not matter
 //   committed                     the focus is back on the host's window, and Space reaches it again
@@ -240,10 +240,10 @@ int main() {
 	const auto onlyModifiers = [](const std::vector<Heard>& h) {
 		return std::all_of(h.begin(), h.end(), [](const Heard& e) { return IsModifierKey(e.keysym); });
 	};
-	// `count` presses and `count` releases of one lock key, every one forwarded (sent) by the editor.
-	const auto lockBothWays = [](const std::vector<Heard>& h, KeySym sym, int count) {
+	// `count` presses and `count` releases of one key, each heard as a copy the editor sent (`sent`) or as the real key.
+	const auto keyBothWays = [](const std::vector<Heard>& h, KeySym sym, int count, bool sent) {
 		const auto n = [&](bool press) {
-			return std::count_if(h.begin(), h.end(), [&](const Heard& e) { return e.keysym == sym && e.press == press && e.sent; });
+			return std::count_if(h.begin(), h.end(), [&](const Heard& e) { return e.keysym == sym && e.press == press && e.sent == sent; });
 		};
 		return n(true) == count && n(false) == count;
 	};
@@ -268,7 +268,7 @@ int main() {
 	pointerAt(onX, onY);
 	heard.clear();
 	tap(XK_space);
-	verdict("rest:", spaceBothWays(heard, true) && focus() == parent, describe(heard));
+	verdict("rest:", spaceBothWays(heard, false) && focus() == parent, describe(heard));
 
 	// THE VENUE HOLDS STILL: a key held far past any repeat delay is still ONE press and ONE release, so
 	// no later phase can be failed (or passed) by how long a loaded host took to pump.
@@ -276,7 +276,7 @@ int main() {
 	key(XK_space, true);
 	pump(1200);
 	key(XK_space, false);
-	verdict("held:", heard.size() == 2 && spaceBothWays(heard, true), describe(heard));
+	verdict("held:", heard.size() == 2 && spaceBothWays(heard, false), describe(heard));
 
 	// **CAPS LOCK AT REST REACHES THE HOST**, press and release, forwarded: Bitwig's computer-keyboard mode is
 	// switched by that key, so a host that never hears it is left in the mode when the lock goes off. Run twice,
@@ -284,7 +284,87 @@ int main() {
 	heard.clear();
 	tap(XK_Caps_Lock);
 	tap(XK_Caps_Lock);
-	verdict("rest-caps:", lockBothWays(heard, XK_Caps_Lock, 2), describe(heard));
+	verdict("rest-caps:", keyBothWays(heard, XK_Caps_Lock, 2, false), describe(heard));
+
+	// A LETTER AFTER IT, at rest, is the real key too: a host that took its lock state from the real events it hears is
+	// told the truth by every key.
+	heard.clear();
+	tap(XK_d);
+	verdict("rest-key:", keyBothWays(heard, XK_d, 1, false), describe(heard));
+
+	// A KEY THE EDITOR USES IS KEPT, and the keyboard is let go again: Ctrl+= steps the UI scale (Ctrl is no one's but the host's, so it
+	// is heard; the key it modifies is the editor's and nothing is heard of it), Ctrl+0 puts the scale back, and Space still reaches
+	// the host after both.
+	// (A keyboard focus on the editor's root: with none, nothing takes a key and every key is the host's.)
+	tree->requestKeyboardFocus();
+	pump(40);
+	heard.clear();
+	key(XK_Control_L, true);
+	tap(XK_equal);
+	tap(XK_0);
+	key(XK_Control_L, false);
+	verdict("kept:", onlyModifiers(heard), describe(heard));
+	heard.clear();
+	tap(XK_space);
+	verdict("after-kept:", spaceBothWays(heard, false), describe(heard));
+
+	// WHAT THE GRABS COST: a key on the editor's list that the editor has no use for just now never reaches the host as the real
+	// key, only as the copy the editor sends on (Delete here: nothing is selected). Every key off the list is untouched, as above.
+	heard.clear();
+	tap(XK_Delete);
+	verdict("listed:", keyBothWays(heard, XK_Delete, 1, true), describe(heard));
+
+	// **THE EDITOR'S DISPATCH STALLED, THE KEYS STILL ARRIVE.** A host's main thread can stall (a project load, a modal, a bounce)
+	// with a key pressed over the editor. Nothing of the editor's may then hold a key back from the host or from anything else on the
+	// display: a second client, which listens on the host's window, must hear them, real, while the editor's own connection is not
+	// read for two seconds. (Not one XTEST call below is followed by a pump of the editor.)
+	{
+		Display* other = XOpenDisplay(nullptr);
+		XSelectInput(other, parent, KeyPressMask | KeyReleaseMask);
+		XSync(other, False);
+		const auto drainOther = [&] {
+			std::vector<Heard> got;
+			while (XPending(other) > 0) {
+				XEvent event;
+				XNextEvent(other, &event);
+				if (event.type == KeyPress || event.type == KeyRelease) {
+					got.push_back({ event.type == KeyPress, event.xkey.send_event != 0, XLookupKeysym(&event.xkey, 0) });
+				}
+			}
+			return got;
+		};
+		(void)drainOther();
+		const auto raw = [&](KeySym sym, bool down) {
+			XTestFakeKeyEvent(display, XKeysymToKeycode(display, sym), down ? True : False, 0);
+			XFlush(display);
+			usleep(40000); // apart, so the server stamps each; the editor's connection is still not read
+		};
+		raw(XK_d, true);
+		raw(XK_d, false);
+		raw(XK_Caps_Lock, true);
+		raw(XK_Caps_Lock, false);
+		raw(XK_Caps_Lock, true);
+		raw(XK_Caps_Lock, false);
+		raw(XK_space, true);
+		raw(XK_space, false);
+		XFlush(display);
+		usleep(2000000);
+		const std::vector<Heard> got = drainOther();
+		// A second connection is also told of a release just before each press (a server habit, seen with no editor in the picture): the
+		// count that matters is the presses, each real, and a release after every one.
+		const auto arrived = [&](KeySym sym, int count) {
+			const auto n = [&](bool press) {
+				return std::count_if(got.begin(), got.end(), [&](const Heard& e) { return e.keysym == sym && e.press == press && !e.sent; });
+			};
+			return n(true) == count && n(false) >= count;
+		};
+		verdict("stalled:", arrived(XK_d, 1) && arrived(XK_Caps_Lock, 2) && arrived(XK_space, 1), describe(got));
+		pump(80); // the editor catches up, and the keyboard is not left frozen
+		heard.clear();
+		tap(XK_space);
+		verdict("unstalled:", spaceBothWays(heard, false), describe(heard));
+		XCloseDisplay(other);
+	}
 
 	// RENAMING, POINTER ON THE EDITOR.
 	slot->beginRename();
@@ -309,7 +389,7 @@ int main() {
 	tap(XK_Caps_Lock);
 	tap(XK_Num_Lock);
 	tap(XK_Num_Lock);
-	verdict("name-caps:", slot->renaming() && lockBothWays(heard, XK_Caps_Lock, 2) && lockBothWays(heard, XK_Num_Lock, 2)
+	verdict("name-caps:", slot->renaming() && keyBothWays(heard, XK_Caps_Lock, 2, true) && keyBothWays(heard, XK_Num_Lock, 2, true)
 	                          && slot->field().text() == " !a",
 	        describe(heard) + " text=\"" + slot->field().text() + "\"");
 
@@ -332,7 +412,7 @@ int main() {
 	pointerAt(onX, onY);
 	heard.clear();
 	tap(XK_space);
-	verdict("back-on:", spaceBothWays(heard, true), describe(heard));
+	verdict("back-on:", spaceBothWays(heard, false), describe(heard));
 
 	// CLICKED AWAY MID-EDIT: the user moves the focus to another window of the host's, then the edit ends.
 	slot->beginRename();
@@ -364,6 +444,40 @@ int main() {
 		ui::giveBackX11Keyboard(token);
 		verdict("destroyed:", took && focus() == parent,
 		        std::string(took ? "taken" : "NOT taken") + ", then focus " + (focus() == parent ? "on the host" : "LOST"));
+	}
+
+	// **A REFUSED GRAB STILL SELECTS KEYS FOR THE CLAIM.** Another client holds the keyboard when a name is begun, so the editor's own
+	// grab is refused and the focus is its only claim; the window selects no key events at rest, so with none selected a key to the
+	// focused window would go on up to the host. While the claim stands the editor selects them, and when it ends it selects none.
+	{
+		Display* rivalDisplay = XOpenDisplay(nullptr);
+		const ::Window rival = XCreateSimpleWindow(rivalDisplay, root, 0, 0, 16, 16, 0, 0, 0);
+		XMapWindow(rivalDisplay, rival);
+		XSync(rivalDisplay, False);
+		const int rivalGot = XGrabKeyboard(rivalDisplay, rival, False, GrabModeAsync, GrabModeAsync, CurrentTime);
+		XSync(rivalDisplay, False);
+		const auto keysSelected = [&] {
+			XWindowAttributes attributes {};
+			XGetWindowAttributes(display, editorWindow, &attributes);
+			return (attributes.all_event_masks & KeyPressMask) != 0;
+		};
+		const bool selectedAtRest = keysSelected();
+		slot->beginRename();
+		pump(80);
+		const bool refusedGrab = !ui::keyboardGrabbedForTest(editorWindow);
+		const bool selectedClaimed = keysSelected();
+		slot->field().setVisible(false);
+		pump(80);
+		const bool selectedAfter = keysSelected();
+		XUngrabKeyboard(rivalDisplay, CurrentTime);
+		XSync(rivalDisplay, False);
+		XDestroyWindow(rivalDisplay, rival);
+		XCloseDisplay(rivalDisplay);
+		pump(40);
+		verdict("refused:", rivalGot == GrabSuccess && !selectedAtRest && refusedGrab && selectedClaimed && !selectedAfter,
+		        std::string("rival grab ") + (rivalGot == GrabSuccess ? "held" : "NOT held") + ", ours " + (refusedGrab ? "refused" : "GRANTED")
+		            + ", keys selected: at rest " + (selectedAtRest ? "YES" : "no") + ", claimed " + (selectedClaimed ? "yes" : "NO")
+		            + ", after " + (selectedAfter ? "YES" : "no"));
 	}
 
 	// **THE HOST TAKES THE FOCUS BACK** — what Bitwig's plugin window does (it holds the X focus itself and

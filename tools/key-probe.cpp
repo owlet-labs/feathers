@@ -240,6 +240,13 @@ int main() {
 	const auto onlyModifiers = [](const std::vector<Heard>& h) {
 		return std::all_of(h.begin(), h.end(), [](const Heard& e) { return IsModifierKey(e.keysym); });
 	};
+	// `count` presses and `count` releases of one lock key, every one forwarded (sent) by the editor.
+	const auto lockBothWays = [](const std::vector<Heard>& h, KeySym sym, int count) {
+		const auto n = [&](bool press) {
+			return std::count_if(h.begin(), h.end(), [&](const Heard& e) { return e.keysym == sym && e.press == press && e.sent; });
+		};
+		return n(true) == count && n(false) == count;
+	};
 	const auto spaceBothWays = [](const std::vector<Heard>& h, bool sent) {
 		const auto has = [&](bool press) {
 			return std::any_of(h.begin(), h.end(), [&](const Heard& e) {
@@ -271,6 +278,14 @@ int main() {
 	key(XK_space, false);
 	verdict("held:", heard.size() == 2 && spaceBothWays(heard, true), describe(heard));
 
+	// **CAPS LOCK AT REST REACHES THE HOST**, press and release, forwarded: Bitwig's computer-keyboard mode is
+	// switched by that key, so a host that never hears it is left in the mode when the lock goes off. Run twice,
+	// so the server's lock is where it began.
+	heard.clear();
+	tap(XK_Caps_Lock);
+	tap(XK_Caps_Lock);
+	verdict("rest-caps:", lockBothWays(heard, XK_Caps_Lock, 2), describe(heard));
+
 	// RENAMING, POINTER ON THE EDITOR.
 	slot->beginRename();
 	pump(80);
@@ -285,6 +300,18 @@ int main() {
 	tap(XK_a);
 	verdict("renaming:", slot->renaming() && focusTaken && onlyModifiers(heard) && slot->field().text() == " !a",
 	        describe(heard) + " text=\"" + slot->field().text() + "\" focus " + (focusTaken ? "ours" : "NOT ours"));
+
+	// **AND CAPS LOCK TYPED WHILE A NAME IS BEING TYPED STILL REACHES THE HOST.** The field owns every key it
+	// has no use for (a key visage cannot name is text), and a lock key it swallowed left the host in Caps Lock
+	// mode with the lock off. The field's own text is not touched by it.
+	heard.clear();
+	tap(XK_Caps_Lock);
+	tap(XK_Caps_Lock);
+	tap(XK_Num_Lock);
+	tap(XK_Num_Lock);
+	verdict("name-caps:", slot->renaming() && lockBothWays(heard, XK_Caps_Lock, 2) && lockBothWays(heard, XK_Num_Lock, 2)
+	                          && slot->field().text() == " !a",
+	        describe(heard) + " text=\"" + slot->field().text() + "\"");
 
 	// RENAMING, POINTER OFF THE EDITOR — X would give these to the host's window if the focus were there.
 	pointerAt(offX, offY);

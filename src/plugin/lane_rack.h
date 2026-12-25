@@ -342,6 +342,8 @@ public:
 	/// A Poly device runs at its place over the shared signal this block: the host reports each voice's gain (`setVoiceShare`).
 	[[nodiscard]] bool anyFanOut() const noexcept { return engine_.anyFanOut(); }
 	void setVoiceShare(size_t voice, float gain) noexcept { engine_.setVoiceShare(voice, gain); }
+	/// The same voice's gain per sample over the chunk the share closes (`RackEngine::setVoiceShareWindow`).
+	void setVoiceShareWindow(size_t voice, const float* gains, int frames) noexcept { engine_.setVoiceShareWindow(voice, gains, frames); }
 	/// A per-voice device with a stereo route this block (backlog KU) — see `RackEngine::anyPerVoiceStereo`.
 	[[nodiscard]] bool anyPerVoiceStereo() const noexcept { return engine_.anyPerVoiceStereo(); }
 	void processVoice(size_t voice, float* left, float* right, int frames,

@@ -997,7 +997,7 @@ struct FanChunk {
 	std::array<float, kFrames> r {};
 };
 
-FanChunk runFan(RackEngine& e, float sum, std::initializer_list<std::pair<size_t, float>> sounding) {
+FanChunk runFan(RackEngine& e, float sum, std::initializer_list<std::pair<size_t, float>> sounding, const float* window = nullptr) {
 	FanChunk c;
 	c.l.fill(sum);
 	c.r.fill(sum);
@@ -1007,6 +1007,9 @@ FanChunk runFan(RackEngine& e, float sum, std::initializer_list<std::pair<size_t
 		v.fill(1.0f);
 		e.processVoice(voice, v.data(), nullptr, kFrames, noteAt(60.0f + static_cast<float>(voice)));
 		e.setVoiceShare(voice, gain);
+		if (window != nullptr) {
+			e.setVoiceShareWindow(voice, window, kFrames); // the gain it was heard at, per sample
+		}
 	}
 	e.processBus(c.l.data(), c.r.data(), kFrames);
 	e.endBlock();
@@ -1347,6 +1350,38 @@ TEST_CASE("fan-out: a generator after a bus device adds each note's sound at tha
 			const float from = held;
 			expect(runFan(e, 3.0f, { { 0, next } }), [&](float t) { return from + (next - from) * t; });
 			held = next;
+		}
+	}
+}
+
+// A GENERATOR IN A FAN-OUT FOLLOWS THE GAIN THE VOICE WAS HEARD AT, PER SAMPLE, WHEN THE HOST GIVES IT: the voice stage scales a voice's sound sample by sample, and a fan that only knew the share at the chunk's end drew a
+// straight line from the last chunk's end, which is not where a note's attack or a retriggered voice's new start goes. Given the window, the generator's sound is the window itself; without it, the line, to the bit.
+TEST_CASE("fan-out: a generator carries its sound at the gain the voice was heard at per sample when the host gives it, and on the share's straight line when it does not") {
+	for (const bool windowed : { false, true }) {
+		CAPTURE(windowed);
+		RackEngine e { rack::kRackAxes, kProbes };
+		e.enableFanOut(true);
+		e.setVoices(3);
+		e.prepare(48000.0, 4096);
+		const size_t b = e.addDevice("prbB");
+		const size_t g = e.addDevice("prbG");
+		REQUIRE(g != RackEngine::kNoSlot);
+		e.setField(b, 2, 1.0f);
+		e.setField(g, 0, 1.0f); // Poly
+		e.setField(g, 1, 1.0f);
+		e.setField(g, 2, 1.0f); // what it makes
+		(void)runFan(e, 3.0f, { { 0, 0.5f } });
+		(void)runFan(e, 3.0f, { { 0, 0.5f } }); // settled at 0.5
+		// THE NEXT CHUNK ENDS AT 1.0, BUT THE VOICE WAS HEARD AT 0.5 FOR THE FIRST HALF AND AT 1.0 AFTER IT: a step, not the line.
+		std::array<float, kFrames> window {};
+		for (int k = 0; k < kFrames; ++k) {
+			window[static_cast<size_t>(k)] = k < kFrames / 2 ? 0.5f : 1.0f;
+		}
+		const FanChunk c = runFan(e, 3.0f, { { 0, 1.0f } }, windowed ? window.data() : nullptr);
+		for (int k = 0; k < kFrames; ++k) {
+			const float t = static_cast<float>(k + 1) / static_cast<float>(kFrames);
+			const float expected = windowed ? window[static_cast<size_t>(k)] : 0.5f + 0.5f * t;
+			CHECK(c.l[static_cast<size_t>(k)] == doctest::Approx(4.0f + expected).epsilon(1e-5)); // the shared signal 4, plus the generator's 1 at the gain
 		}
 	}
 }

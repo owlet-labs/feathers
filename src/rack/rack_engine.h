@@ -1447,6 +1447,15 @@ public:
 			fanShare_[voice] = gain;
 		}
 	}
+	/// **AND THE GAIN IT WAS HEARD AT, PER SAMPLE** (`gains`, `frames` of them, the chunk the share closes), for a host that knows it: a generator in a fan then carries its sound at that gain sample by sample, as the
+	/// voice stage scales a voice's sound, where without it the sound follows the share's straight line from the last chunk's end. A host that gives none keeps the line, to the bit (a Rack forwards its voices' shares
+	/// at chunk ends only). Not copied past the fan's scratch. AUDIO THREAD, allocation-free.
+	void setVoiceShareWindow(size_t voice, const float* gains, int frames) noexcept {
+		if (voice < fanGainLen_.size() && gains != nullptr && frames > 0 && static_cast<size_t>(frames) <= fanCap_) {
+			std::copy_n(gains, static_cast<size_t>(frames), fanGain_.data() + voice * fanCap_);
+			fanGainLen_[voice] = static_cast<uint32_t>(frames);
+		}
+	}
 
 	/// TEST ONLY — whether the slot at `lane` ran per voice in the last block.
 	[[nodiscard]] bool polyForTest(size_t lane) const noexcept {
@@ -2429,6 +2438,8 @@ private:
 	static constexpr size_t kFanCap = 256;      ///< frames a fan-out run holds per voice; a longer call runs the rest instance alone
 	size_t fanCap_ = 0;
 	std::vector<float> fanShare_;               ///< per voice: the gain it ended this chunk with (`setVoiceShare`), cleared by the bus pass
+	std::vector<float> fanGain_;                ///< voices x fanCap_: the gain a voice was heard at, per sample, this chunk (`setVoiceShareWindow`); sized with the fan, never in process
+	std::vector<uint32_t> fanGainLen_;          ///< per voice: how many frames of `fanGain_` are this chunk's (0: none given, so the share ramps linearly from the last chunk's end)
 	std::vector<float> fanPrev_;                ///< per voice: its weight at the end of the last chunk
 	std::vector<float> fanTarget_;              ///< per voice: its weight at the end of this one
 	std::vector<uint32_t> fanActive_;           ///< the voices whose instance runs this chunk (weight now or a moment ago)

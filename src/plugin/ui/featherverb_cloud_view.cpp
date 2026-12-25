@@ -21,6 +21,7 @@
 
 #include "plugin/ui/featherverb_cloud_view.h"
 
+#include "plugin/ui/celestial.h" // reducedMotionRequested
 #include "plugin/ui/mod_route_menu.h"
 #include "plugin/ui/theme.h"
 #include "plugin/ui/value_announce.h"
@@ -71,6 +72,8 @@ float jitter(uint32_t band, uint32_t point, uint32_t salt) {
 FeatherverbCloud::FeatherverbCloud(backplane::DeviceHost& host, DeviceInstanceId device, device::Modulatable& highPass,
                                    device::Modulatable& lowPass)
     : host_(host), device_(device), controls_ { &highPass, &lowPass } {
+	still_ = reducedMotionRequested();
+	dots_.reserve(fv::kCloudBands * (kPointsPerBand + 8));
 	for (int h = 0; h < kHandles; ++h) {
 		mods_[static_cast<size_t>(h)] = ModHandle({ ModHandleAxis { controls_[static_cast<size_t>(h)], false, [this](double v) {
 			                                                           return yOfHz(std::exp2(v));
@@ -190,6 +193,69 @@ bool FeatherverbCloud::updateClick() {
 	return true;
 }
 
+float FeatherverbCloud::levelOf(float amplitude) {
+	const float db = 20.0f * std::log10(std::max(amplitude, 1.0e-9f));
+	return std::clamp((db - kFloorDb) / (kFullDb - kFloorDb), 0.0f, 1.0f);
+}
+
+bool FeatherverbCloud::tick(const Bands& heard) {
+	if (still_) {
+		return false;
+	}
+	const bool had = !dots_.empty();
+	for (Dot& dot : dots_) {
+		++dot.age;
+	}
+	std::erase_if(dots_, [](const Dot& dot) { return dot.age >= dot.life; });
+	constexpr float kMeanLife = 0.5f * static_cast<float>(kShortestLife + kLongestLife);
+	for (uint32_t b = 0; b < fv::kCloudBands; ++b) {
+		const fv::CloudBand& band = heard[b];
+		const float level = levelOf(band.level);
+		if (level <= 0.0f) {
+			owed_[b] = 0.0f;
+			continue;
+		}
+		// AS MANY BORN A TICK as keeps the band's standing number: more the louder it is.
+		owed_[b] += (4.0f + level * static_cast<float>(kPointsPerBand - 4)) / kMeanLife;
+		for (; owed_[b] >= 1.0f; owed_[b] -= 1.0f) {
+			const uint32_t n = born_++;
+			// Two draws averaged: dense in the middle, thinning out. A little scatter even at no width.
+			const float u = 0.5f * (jitter(b, n, 1) + jitter(b, n, 2));
+			Dot dot;
+			dot.across = band.balance + u * std::min(1.0f, 2.0f * band.width);
+			dot.nudge = 10.0f * u;
+			dot.up = jitter(b, n, 3);
+			dot.heat = std::clamp(level * (0.75f + 0.25f * jitter(b, n, 4)), 0.0f, 1.0f);
+			dot.life = static_cast<uint16_t>(kShortestLife
+			                                 + static_cast<int>((0.5f + 0.5f * jitter(b, n, 5))
+			                                                    * static_cast<float>(kLongestLife - kShortestLife)));
+			dot.serial = n;
+			dot.band = static_cast<uint8_t>(b);
+			dots_.push_back(dot);
+		}
+	}
+	return had || !dots_.empty();
+}
+
+FeatherverbCloud::DotView FeatherverbCloud::viewOf(const Dot& dot) const {
+	const float w = width();
+	const float spacing = std::fabs(yOfHz(fv::cloudBandHz(1)) - yOfHz(fv::cloudBandHz(0)));
+	const float x = std::clamp(w * 0.5f + dot.across * (w * 0.5f - 8.0f) + dot.nudge, 4.0f, w - 4.0f);
+	const float y = std::clamp(yOfHz(fv::cloudBandHz(dot.band)) + 0.6f * dot.up * spacing, 4.0f, height() - 4.0f);
+	// In over the first fifth of its life, out over the last half.
+	const float t = (static_cast<float>(dot.age) + 1.0f) / static_cast<float>(dot.life);
+	const float alpha = std::clamp(std::min(t / 0.2f, (1.0f - t) / 0.5f), 0.0f, 1.0f);
+	return { x, y, alpha, dot.heat, dot.serial, dot.band };
+}
+
+std::vector<FeatherverbCloud::DotView> FeatherverbCloud::dotsForTest() const {
+	std::vector<DotView> out;
+	for (const Dot& dot : dots_) {
+		out.push_back(viewOf(dot));
+	}
+	return out;
+}
+
 bool FeatherverbCloud::refresh() {
 	refreshWatch();
 	host_.wantReadings(device_);
@@ -204,11 +270,15 @@ bool FeatherverbCloud::refresh() {
 		}
 	}
 	const bool idle = !(loudest > kQuiet);
-	for (size_t b = 0; b < fv::kCloudBands; ++b) {
-		moved = moved || live[b].level != live_[b].level || live[b].balance != live_[b].balance;
+	if (still_) { // the still picture moves when its readings do
+		for (size_t b = 0; b < fv::kCloudBands; ++b) {
+			moved = moved || live[b].level != live_[b].level || live[b].balance != live_[b].balance;
+		}
+		moved = moved && !idle;
 	}
 	live_ = live;
-	moved = (moved && !idle) || idle != idle_;
+	// NOTHING IS BORN OF SILENCE; what is alive lives out its life.
+	moved = tick(idle ? Bands {} : live) || moved || idle != idle_;
 	idle_ = idle;
 	if (idle_) {
 		moved = updateClick() || moved;
@@ -273,41 +343,51 @@ void FeatherverbCloud::draw(visage::Canvas& canvas) {
 	canvas.text("L", font(kControlSize), visage::Font::kLeft, 6.0f, 4.0f, 14.0f, 14.0f);
 	canvas.text("R", font(kControlSize), visage::Font::kRight, w - 20.0f, 4.0f, 14.0f, 14.0f);
 
-	const Bands& bands = idle_ ? click_ : live_;
-	// The click is heard as a shape, not a level: its loudest band is drawn as a middling one.
-	float top = 0.0f;
-	for (const fv::CloudBand& b : bands) {
-		top = std::max(top, b.level);
-	}
-	const float gain = idle_ && top > 0.0f ? 0.06f / top : 1.0f;
-	const float faint = idle_ ? 0.3f : 1.0f;
-	const float spacing = std::fabs(yOfHz(fv::cloudBandHz(1)) - yOfHz(fv::cloudBandHz(0)));
-	const float half = w * 0.5f - 8.0f;
-	for (uint32_t b = 0; b < fv::kCloudBands; ++b) {
-		const fv::CloudBand& band = bands[b];
-		const float db = 20.0f * std::log10(std::max(band.level * gain, 1.0e-9f));
-		const float level = std::clamp((db - kFloorDb) / (kFullDb - kFloorDb), 0.0f, 1.0f);
-		if (level <= 0.0f) {
-			continue;
+	const auto point = [&](float x, float y, float own, float strength, bool glow) {
+		const float d = 2.5f + 4.5f * own;
+		if (glow && own > 0.7f) {
+			canvas.setColor(heat(own, 0.14f * strength));
+			canvas.circle(x - d * 1.5f, y - d * 1.5f, d * 3.0f);
 		}
-		const float y0 = yOfHz(fv::cloudBandHz(b));
-		const float centre = w * 0.5f + band.balance * half;
-		const float spread = std::min(1.0f, 2.0f * band.width) * half;
-		const int points = 4 + static_cast<int>(level * static_cast<float>(kPointsPerBand - 4));
-		for (uint32_t i = 0; i < static_cast<uint32_t>(points); ++i) {
-			// Two draws averaged: dense in the middle, thinning out. A little scatter even at no width.
-			const float u = 0.5f * (jitter(b, i, 1) + jitter(b, i, 2));
-			const float v = jitter(b, i, 3);
-			const float own = std::clamp(level * (0.75f + 0.25f * jitter(b, i, 4)), 0.0f, 1.0f);
-			const float x = std::clamp(centre + u * (spread + 10.0f), 4.0f, w - 4.0f);
-			const float y = std::clamp(y0 + 0.6f * v * spacing, 4.0f, h - 4.0f);
-			const float d = 2.5f + 4.5f * own;
-			if (own > 0.7f && !idle_) {
-				canvas.setColor(heat(own, 0.14f * faint));
-				canvas.circle(x - d * 1.5f, y - d * 1.5f, d * 3.0f);
+		canvas.setColor(heat(own, (0.55f + 0.45f * own) * strength));
+		canvas.circle(x - d * 0.5f, y - d * 0.5f, d);
+	};
+	if (!dots_.empty()) {
+		for (const Dot& dot : dots_) {
+			const DotView v = viewOf(dot);
+			point(v.x, v.y, v.heat, v.alpha, true);
+		}
+	}
+	else if (idle_ || still_) {
+		// THE STILL ARRANGEMENT: the click's answer, or under reduced motion the bands as they read.
+		const Bands& bands = idle_ ? click_ : live_;
+		// The click is heard as a shape, not a level: its loudest band is drawn as a middling one.
+		float top = 0.0f;
+		for (const fv::CloudBand& b : bands) {
+			top = std::max(top, b.level);
+		}
+		const float gain = idle_ && top > 0.0f ? 0.06f / top : 1.0f;
+		const float faint = idle_ ? 0.3f : 1.0f;
+		const float spacing = std::fabs(yOfHz(fv::cloudBandHz(1)) - yOfHz(fv::cloudBandHz(0)));
+		const float half = w * 0.5f - 8.0f;
+		for (uint32_t b = 0; b < fv::kCloudBands; ++b) {
+			const fv::CloudBand& band = bands[b];
+			const float level = levelOf(band.level * gain);
+			if (level <= 0.0f) {
+				continue;
 			}
-			canvas.setColor(heat(own, (0.55f + 0.45f * own) * faint));
-			canvas.circle(x - d * 0.5f, y - d * 0.5f, d);
+			const float y0 = yOfHz(fv::cloudBandHz(b));
+			const float centre = w * 0.5f + band.balance * half;
+			const float spread = std::min(1.0f, 2.0f * band.width) * half;
+			const int points = 4 + static_cast<int>(level * static_cast<float>(kPointsPerBand - 4));
+			for (uint32_t i = 0; i < static_cast<uint32_t>(points); ++i) {
+				const float u = 0.5f * (jitter(b, i, 1) + jitter(b, i, 2));
+				const float v = jitter(b, i, 3);
+				const float own = std::clamp(level * (0.75f + 0.25f * jitter(b, i, 4)), 0.0f, 1.0f);
+				const float x = std::clamp(centre + u * (spread + 10.0f), 4.0f, w - 4.0f);
+				const float y = std::clamp(y0 + 0.6f * v * spacing, 4.0f, h - 4.0f);
+				point(x, y, own, faint, !idle_);
+			}
 		}
 	}
 

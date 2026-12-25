@@ -28,10 +28,12 @@
 #include "plugin/ui/switch_chip.h"
 #include "plugin/ui/widget_registry.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
 #include <string>
+#include <vector>
 #include <visage/app.h>
 
 // FEATHERVERB'S WINDOW: its layout in every state, the cloud and its handles, and what is greyed when.
@@ -150,6 +152,140 @@ TEST_CASE("featherverb window: the cloud shows a click's answer while nothing pl
 		(void)u.win->updateContent();
 	}
 	CHECK_FALSE(cloud.idleForTest());
+	// THE READINGS FEED THE POINTS, and when the playing stops they die out and the redraws with them.
+	CHECK(cloud.dotsForTest().size() > 50);
+	std::fill(u.rig.l.begin(), u.rig.l.end(), 0.0f);
+	std::fill(u.rig.r.begin(), u.rig.r.end(), 0.0f);
+	u.set(P::Mix, 0.0);
+	for (int k = 0; k < 4000 && !(cloud.idleForTest() && cloud.dotsForTest().empty()); ++k) {
+		std::fill(u.rig.l.begin(), u.rig.l.end(), 0.0f);
+		std::fill(u.rig.r.begin(), u.rig.r.end(), 0.0f);
+		u.rig.block();
+		(void)u.win->updateContent();
+	}
+	CHECK(cloud.idleForTest());
+	CHECK(cloud.dotsForTest().empty());
+	(void)cloud.refresh();
+	CHECK_FALSE(cloud.refresh());
+}
+
+namespace {
+/// Every band at `level` (linear), all at one `balance`, with no width.
+ui::FeatherverbCloud::Bands bandsAt(float level, float balance) {
+	ui::FeatherverbCloud::Bands bands {};
+	for (fv::CloudBand& b : bands) {
+		b = { level, balance, 0.0f };
+	}
+	return bands;
+}
+} // namespace
+
+TEST_CASE("featherverb window: a cloud point stays where it was born, and new ones are born where the band is now") {
+	Window u, v;
+	ui::FeatherverbCloud& cloud = u.win->cloudForTest();
+	const float middle = cloud.width() * 0.5f;
+	for (int k = 0; k < 40; ++k) {
+		(void)cloud.tick(bandsAt(0.05f, -0.5f));
+		(void)v.win->cloudForTest().tick(bandsAt(0.05f, -0.5f));
+	}
+	const auto before = cloud.dotsForTest();
+	REQUIRE(before.size() > 100);
+	uint32_t newest = 0;
+	for (const auto& d : before) {
+		CHECK(d.x < middle);
+		newest = std::max(newest, d.serial);
+	}
+	// NO CLOCK AND NO CHANCE: the same ticks give the same points.
+	const auto twin = v.win->cloudForTest().dotsForTest();
+	REQUIRE(twin.size() == before.size());
+	CHECK(twin.back().x == before.back().x);
+	CHECK(twin.back().y == before.back().y);
+	// THE BAND GOES RIGHT.
+	for (int k = 0; k < 10; ++k) {
+		(void)cloud.tick(bandsAt(0.05f, 0.5f));
+	}
+	size_t survivors = 0, born = 0;
+	for (const auto& d : cloud.dotsForTest()) {
+		if (d.serial <= newest) {
+			const auto was = std::find_if(before.begin(), before.end(), [&](const auto& o) { return o.serial == d.serial; });
+			REQUIRE(was != before.end());
+			CHECK(d.x == was->x);
+			CHECK(d.y == was->y);
+			++survivors;
+		}
+		else {
+			CHECK(d.x > middle);
+			++born;
+		}
+	}
+	CHECK(survivors > 50);
+	CHECK(born > 20);
+}
+
+TEST_CASE("featherverb window: cloud points fade in and out, die out in silence, and louder bands bear more and brighter") {
+	Window u;
+	ui::FeatherverbCloud& cloud = u.win->cloudForTest();
+	const auto run = [&](float level, int ticks) {
+		bool alive = false;
+		for (int k = 0; k < ticks; ++k) {
+			alive = cloud.tick(bandsAt(level, 0.0f));
+		}
+		return alive;
+	};
+	const auto meanHeat = [&] {
+		float sum = 0.0f;
+		for (const auto& d : cloud.dotsForTest()) {
+			sum += d.heat;
+		}
+		return sum / static_cast<float>(cloud.dotsForTest().size());
+	};
+	(void)run(0.003f, 120);
+	const size_t quiet = cloud.dotsForTest().size();
+	const float dim = meanHeat();
+	(void)run(0.0f, 100);
+	(void)run(0.08f, 120);
+	CHECK(cloud.dotsForTest().size() > 2 * quiet);
+	CHECK(meanHeat() > 2.0f * dim);
+	// ONE POINT'S LIFE: faint at birth, full in the middle, faint at the end.
+	(void)run(0.0f, 100);
+	(void)run(0.08f, 2);
+	REQUIRE_FALSE(cloud.dotsForTest().empty());
+	const uint32_t first = cloud.dotsForTest().front().serial;
+	std::vector<float> alphas;
+	for (int k = 0; k < ui::FeatherverbCloud::kLongestLife + 2; ++k) {
+		for (const auto& d : cloud.dotsForTest()) {
+			if (d.serial == first) {
+				alphas.push_back(d.alpha);
+			}
+		}
+		(void)cloud.tick(bandsAt(0.0f, 0.0f));
+	}
+	REQUIRE(alphas.size() + 2 >= static_cast<size_t>(ui::FeatherverbCloud::kShortestLife) - 2);
+	CHECK(alphas.front() < 0.3f);
+	CHECK(*std::max_element(alphas.begin(), alphas.end()) == 1.0f);
+	CHECK(alphas.back() < 0.1f);
+	// SILENCE: none left, and then nothing to redraw.
+	CHECK(cloud.dotsForTest().empty());
+	CHECK_FALSE(run(0.0f, 1));
+}
+
+TEST_CASE("featherverb window: under reduced motion the cloud bears no points") {
+#ifdef _WIN32
+	(void)_putenv_s("FEATHERS_REDUCED_MOTION", "1");
+#else
+	(void)setenv("FEATHERS_REDUCED_MOTION", "1", 1);
+#endif
+	Window u;
+#ifdef _WIN32
+	(void)_putenv_s("FEATHERS_REDUCED_MOTION", "");
+#else
+	(void)unsetenv("FEATHERS_REDUCED_MOTION");
+#endif
+	ui::FeatherverbCloud& cloud = u.win->cloudForTest();
+	for (int k = 0; k < 40; ++k) {
+		CHECK_FALSE(cloud.tick(bandsAt(0.05f, 0.0f)));
+	}
+	CHECK(cloud.dotsForTest().empty());
 }
 
 TEST_CASE("featherverb window: Sub Thru is greyed unless HP Wet filters a dry Mix turned down; Blend, Pre, Feedback and Stretch by the Conv mode") {
@@ -238,5 +374,7 @@ TEST_CASE("PHOTO: featherverb's window idle and playing, and its card (writes on
 	card.setBounds(0.0f, 0.0f, 216.0f, 336.0f);
 	play(u, 600, &card);
 	save(*u.win, min.x, min.y, std::string(dir) + "/window-playing.png");
+	play(u, 4, &card); // a few ticks on: the same points, a few spent and a few born
+	save(*u.win, min.x, min.y, std::string(dir) + "/window-playing-later.png");
 	save(card, 216.0f, 336.0f, std::string(dir) + "/card.png");
 }

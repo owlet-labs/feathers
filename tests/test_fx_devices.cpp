@@ -2422,6 +2422,16 @@ DeviceRow honestyBaseFor(const device::Descriptor& desc) {
 		// shortest stop, so the tape is down and back within the probe.
 		row.field[static_cast<size_t>(fx::candle::Param::FeedHits)] = 1.0f;
 		row.field[static_cast<size_t>(fx::candle::Param::StopTime)] = static_cast<float>(fx::candle::kStopTimeLog2Min);
+		// AND WHAT THE LATE CONTROLS WAIT FOR, so each is heard from the base and not only from the one arrangement, far down
+		// the list, that happens to raise it: some smoke (Smoke Level and Smoke On have smoke to act on), the dry in the
+		// mixer (Dry On has a dry to switch), the wet's highpass off its bottom (Sub Thru has a filter to answer), and the
+		// tone's filter and grit both at work (Tone On has a tone to move, the Grit kind a grit to change).
+		row.field[static_cast<size_t>(fx::candle::Param::Smoke)] = 0.5f;
+		row.field[static_cast<size_t>(fx::candle::Param::DryLevel)] = 0.5f;
+		row.field[static_cast<size_t>(fx::candle::Param::HpWet)] = static_cast<float>(0.5 * (fx::kWetHighpassLog2Min + fx::kWetHighpassLog2Max));
+		row.field[static_cast<size_t>(fx::candle::Param::NoiseFilterKind)] = 1.0f;
+		row.field[static_cast<size_t>(fx::candle::Param::NoiseFilterLow)] = 0.3137f;
+		row.field[static_cast<size_t>(fx::candle::Param::GritWarm)] = 0.3137f;
 	}
 	return row;
 }
@@ -2743,24 +2753,46 @@ HonestySweep honestySweep(const std::function<bool(const device::Descriptor&)>& 
 				{ d.min + span * 0.3137, d.min + span * 0.7211 },
 			};
 			bool moved = false;
-			for (const auto& [lowValue, highValue] : probes) {
-				for (const DeviceRow& base : arrangements) {
-					DeviceRow lowRow = base;
-					DeviceRow highRow = base;
-					lowRow.field[p] = static_cast<float>(lowValue);
-					highRow.field[p] = static_cast<float>(highValue);
-					if (lowRow.field[p] == highRow.field[p]) {
-						continue;
+			// **THE ORDER THE PAIRS ARE TRIED IN: WHERE ITS OWN GATE IS OPEN FIRST.** A control gated on a kind that is not the
+			// default's is heard only in the few arrangements that choose its kind, and they sit wherever the kind's own walk put
+			// them: every arrangement before them was rendered twice to no purpose. So the arrangements its declaration calls it
+			// live in are tried first, and the rest after. A control with no gate has one part, the whole list.
+			//
+			// **AND, IN EACH PART, EVERY PROBE ON THE FIRST ARRANGEMENT BEFORE ANY OTHER ARRANGEMENT GETS ONE.** A control whose ends
+			// and midpoint are one setting (see the probes above) is heard by the last probe alone, and probe by probe it was taken
+			// through every arrangement three times before that probe had its turn. After that, probe by probe as before, so the
+			// ends still go first everywhere else. Every arrangement still meets every probe: only the order is chosen.
+			std::vector<const DeviceRow*> open;
+			std::vector<const DeviceRow*> shut;
+			for (const DeviceRow& base : arrangements) {
+				const bool gated = d.gateControl >= 0 && static_cast<size_t>(d.gateControl) < desc->params.size();
+				(gated && device::relevantFor(d, base.field[static_cast<size_t>(d.gateControl)]) ? open : shut).push_back(&base);
+			}
+			std::vector<std::pair<const DeviceRow*, size_t>> visits; // an arrangement and the probe it is given
+			for (const std::vector<const DeviceRow*>* part : { &open, &shut }) {
+				for (size_t k = 0; k < std::size(probes) && !part->empty(); ++k) {
+					visits.push_back({ part->front(), k });
+				}
+				for (size_t k = 0; k < std::size(probes); ++k) {
+					for (size_t at = 1; at < part->size(); ++at) {
+						visits.push_back({ (*part)[at], k });
 					}
-					renderWith(lowRow, aL, aR);
-					renderWith(highRow, bL, bR);
-					for (int i = 0; i < frames; ++i) {
-						if (aL[i] != bL[i] || aR[i] != bR[i]) {
-							moved = true;
-							break;
-						}
-					}
-					if (moved) {
+				}
+			}
+			REQUIRE(visits.size() == arrangements.size() * std::size(probes));
+			for (const auto& [base, k] : visits) {
+				DeviceRow lowRow = *base;
+				DeviceRow highRow = *base;
+				lowRow.field[p] = static_cast<float>(probes[k].first);
+				highRow.field[p] = static_cast<float>(probes[k].second);
+				if (lowRow.field[p] == highRow.field[p]) {
+					continue;
+				}
+				renderWith(lowRow, aL, aR);
+				renderWith(highRow, bL, bR);
+				for (int i = 0; i < frames; ++i) {
+					if (aL[i] != bL[i] || aR[i] != bR[i]) {
+						moved = true;
 						break;
 					}
 				}

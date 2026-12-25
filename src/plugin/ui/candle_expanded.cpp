@@ -167,13 +167,13 @@ bool CandleExpanded::isLive(cdl::Param p) const {
 	return device::relevantFor(d, host_.fieldAt(device_, static_cast<size_t>(d.gateControl)));
 }
 
-int CandleExpanded::stateKey() const {
-	// EVERY WICK-GATED CONTROL, bit by bit: a change of wick that changes what is shown relays the window.
-	int key = 0;
-	int bit = 0;
-	for (const cdl::Param p : { cdl::Param::Catch, cdl::Param::Restart, cdl::Param::StopTime, cdl::Param::Heat, cdl::Param::Back, cdl::Param::Smear,
-	                            cdl::Param::BlobSize, cdl::Param::Pool, cdl::Param::Smoke, cdl::Param::Wear }) {
-		key |= (isLive(p) ? 1 : 0) << bit++;
+CandleExpanded::StateKey CandleExpanded::stateKey() const {
+	// EVERY GATED CONTROL, bit by bit, asked by the one rule the layout shows and hides by (`isLive`): a gate move that
+	// changes what is live relays the window, whichever gate it was. A hand-kept list of the wick's controls left out
+	// the ones other gates hide (Poisson, by the Clock feed), so a gate move and a resize disagreed about them.
+	StateKey key;
+	for (size_t i = 0; i < key.size(); ++i) {
+		key[i] = cdl::kParamDescs[i].gateControl >= 0 && isLive(static_cast<cdl::Param>(i));
 	}
 	return key;
 }

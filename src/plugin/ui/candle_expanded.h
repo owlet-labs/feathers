@@ -38,7 +38,9 @@
 #include "plugin/ui/wet_highpass_control.h"
 #include "plugin/ui/widget_registry.h"
 
+#include <bitset>
 #include <memory>
+#include <optional>
 #include <span>
 #include <string>
 #include <vector>
@@ -107,12 +109,14 @@ private:
 	void refreshHp();
 	void refreshChannels();
 	void refreshClock();
-	[[nodiscard]] int stateKey() const;
+	/// WHICH GATED CONTROLS ARE LIVE, a bit a control: what the layout shows and hides by.
+	using StateKey = std::bitset<static_cast<size_t>(fx::candle::Param::kCount)>;
+	[[nodiscard]] StateKey stateKey() const;
 
 	backplane::DeviceHost& host_;
 	DeviceInstanceId device_ = kNoInstance;
 	Notifier* notifier_ = nullptr;
-	int laidOutKey_ = -1;
+	std::optional<StateKey> laidOutKey_; ///< none until the first layout
 	float wickY_ = 0.0f; ///< where the group labels sit, for `draw`
 	float headX_ = 0.0f;
 	float lightX_ = 0.0f;

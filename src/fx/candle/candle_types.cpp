@@ -71,6 +71,7 @@ Row rowOf(const State& state) {
 	put(Param::BlobSize, s.blobSize);
 	put(Param::Splat, s.splat);
 	put(Param::Pool, s.pool);
+	put(Param::PoolTrack, s.poolTrack ? 1.0f : 0.0f);
 	put(Param::Smoke, s.smoke);
 	put(Param::Halo, s.halo);
 	put(Param::Flicker, s.flicker);
@@ -149,6 +150,7 @@ State stateOf(const Row& row, size_t fieldsPresent) {
 	s.blobSize = read(Param::BlobSize);
 	s.splat = read(Param::Splat);
 	s.pool = read(Param::Pool);
+	s.poolTrack = read(Param::PoolTrack) >= 0.5f;
 	s.smoke = read(Param::Smoke);
 	s.halo = read(Param::Halo);
 	s.flicker = read(Param::Flicker);

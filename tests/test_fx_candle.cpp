@@ -1237,6 +1237,7 @@ TEST_CASE("every control's row is its own: the descriptor's key at each Param, b
 		{ candle::Param::BlobSize, "candle_blob_size" },
 		{ candle::Param::Splat, "candle_splat" },
 		{ candle::Param::Pool, "candle_pool" },
+		{ candle::Param::PoolTrack, "candle_pool_track" },
 		{ candle::Param::Smoke, "candle_smoke" },
 		{ candle::Param::Halo, "candle_halo" },
 		{ candle::Param::Flicker, "candle_flicker" },
@@ -1449,6 +1450,53 @@ TEST_CASE("the mixer's switches: a channel off is not made at all, as silent as 
 		CHECK(cross.left[i] == doctest::Approx(in[i]).scale(1e-7));
 		CHECK(dub.left[i] == doctest::Approx(1.5 * in[i]).scale(1e-7));
 	}
+}
+
+TEST_CASE("Track: the pool follows the played note, Pool its transposition from middle C; the notes heard though Notes is off") {
+	using NoteEvent = feathers::device::NoteEvent;
+	const auto noteOn = [](int16_t key) {
+		NoteEvent e {};
+		e.kind = NoteEvent::Kind::On;
+		e.key = key;
+		e.velocity = 0.8;
+		e.timeSamples = 10;
+		return e;
+	};
+	candle::Settings s = allWet(candle::Wick::Melt);
+	s.pool = static_cast<float>(std::log2(candle::kPoolTrackRefHz));
+	s.poolTrack = true;
+	Engine e;
+	e.prepare(kSampleRate);
+	e.setTarget(s);
+	std::vector<float> l(256, 0.1f);
+	std::vector<float> r = l;
+	const auto block = [&] {
+		std::fill(l.begin(), l.end(), 0.1f);
+		std::fill(r.begin(), r.end(), 0.1f);
+		e.processStereo(l.data(), r.data(), 256);
+	};
+	// NO NOTE YET: where Pool says.
+	block();
+	CHECK(e.poolLog2ForTest() == doctest::Approx(static_cast<double>(s.pool)).scale(0.0));
+	// A5 (880 Hz) played: at middle C the pool is the note itself.
+	const NoteEvent a5 = noteOn(81);
+	e.queueNotes(&a5, 1);
+	block();
+	CHECK(e.poolLog2ForTest() == doctest::Approx(std::log2(880.0)).scale(0.0).epsilon(1e-6)); // Pool a float
+	CHECK(e.asksForTest() == 0u); // Notes is off: heard for the pool, no light
+	// POOL AN OCTAVE UP: an octave above the note.
+	s.pool += 1.0f;
+	e.setTarget(s);
+	block();
+	CHECK(e.poolLog2ForTest() == doctest::Approx(std::log2(1760.0)).scale(0.0).epsilon(1e-6));
+	// TRACK OFF: where Pool says again.
+	s.poolTrack = false;
+	e.setTarget(s);
+	block();
+	CHECK(e.poolLog2ForTest() == doctest::Approx(static_cast<double>(s.pool)).scale(0.0));
+	// THE NOTE ROAD IS LIVE FOR TRACK as for Notes.
+	CHECK(candle::kNoteOps.active != nullptr);
+	CHECK(candle::trackedPoolLog2(static_cast<float>(std::log2(candle::kPoolTrackRefHz)), 0) > candle::kPoolLog2Min); // held in range
 }
 
 TEST_CASE("Crackle: pops at crackleRateOf(age) a second on average, and a scratch every turn, exactly") {

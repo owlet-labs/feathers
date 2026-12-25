@@ -74,7 +74,8 @@ enum class Param : int {
 	Blobs,    ///< 0..1: how often a clump breaks off
 	BlobSize, ///< 0..1: how wide a clump is, kMinBlobOctaves .. kMaxBlobOctaves
 	Splat,    ///< 0..1: how hard a blob splatters where it lands
-	Pool,     ///< log2(Hz): where drips gather and ring; at the bottom, no pool (Freeze, Melt)
+	Pool,     ///< log2(Hz): where drips gather and ring; at the bottom, no pool (Freeze, Melt); with Track, transposed by the note
+	PoolTrack, ///< Off/On: the pool follows the played note, Pool's distance from kPoolTrackRefHz its transposition
 	Smoke,    ///< 0..1: the share of the wax that rises instead (Freeze, Melt)
 	Halo,     ///< 0..1: how far around the head the drips (or the bands) scatter
 	Flicker,  ///< 0..1: how much the flame flickers — the wax's speed and level, and the noise's density, follow it
@@ -469,6 +470,14 @@ inline constexpr double kStopTimeLog2Default = 0.0;             // 1 s
 /// HEAT IN STOP IS THE STOP's CURVE: the brake's speed 1 - (t / T)^p and the spin's 1 - (1 - t / R)^p, p from Heat —
 /// 1 at Heat 0 (an even run-down, a turntable losing its power), 2 at kHeatDefault (it hangs, then plunges), 4 at the
 /// top (it hangs longer and drops at the last).
+/// KEYTRACK: with Track on the pool sits at the played note's pitch, moved by Pool's distance from kPoolTrackRefHz
+/// (middle C), held in Pool's range; Pool's bottom is still no pool.
+inline constexpr double kPoolTrackRefHz = 261.6255653005986;
+[[nodiscard]] inline double noteHzOf(int key) noexcept { return 440.0 * std::exp2((static_cast<double>(key) - 69.0) / 12.0); }
+[[nodiscard]] inline double trackedPoolLog2(float poolLog2, int key) noexcept {
+	const double moved = std::log2(noteHzOf(key)) + static_cast<double>(poolLog2) - std::log2(kPoolTrackRefHz);
+	return std::clamp(moved, kPoolLog2Min + 1.0e-3, kPoolLog2Max);
+}
 [[nodiscard]] inline double stopCurveOf(float heat) noexcept {
 	const double h = std::clamp(static_cast<double>(heat), 0.0, 1.0);
 	const double d = static_cast<double>(kHeatDefault);
@@ -803,6 +812,12 @@ inline constexpr fx::ParamDesc kParamDescs[] = {
 	 .unit = fx::ParamUnit::LogHertz, .names = {}, .modulatable = true, .offsetsMayLeaveRange = false,
 	 .tooltip = "Where the drips gather and ring until they fade. At the bottom there is no pool, and drips fall out of "
 	            "hearing", .gateControl = kWickControl, .gateMask = kFreezeBit | kMeltBit, .shortName = "Pool"},
+	{.key = "candle_pool_track", .name = "Wax Pool Track",
+	 .min = 0.0, .max = 1.0, .def = 0.0, .stepped = true, .unit = fx::ParamUnit::Choice, .names = kOffOnNames,
+	 .modulatable = false, .offsetsMayLeaveRange = false,
+	 .tooltip = "The pool follows the note you play: the drips gather at its pitch. Pool then transposes it — at middle "
+	            "C the pool is the note itself, an octave up an octave above it", .gateControl = kWickControl,
+	 .gateMask = kFreezeBit | kMeltBit, .shortName = "Track"},
 	{.key = "candle_smoke", .name = "Wax Smoke",
 	 .min = 0.0, .max = 1.0, .def = 0.0, .stepped = false, .unit = fx::ParamUnit::Percent, .names = {},
 	 .modulatable = true, .offsetsMayLeaveRange = false,
@@ -1075,6 +1090,7 @@ struct Settings {
 	float blobSize = 0.3f;
 	float splat = 0.5f;
 	float pool = static_cast<float>(kPoolLog2Min);
+	bool poolTrack = false;
 	float smoke = 0.0f;
 	float halo = 0.4f;
 	float flicker = 0.0f;
@@ -1161,7 +1177,8 @@ enum class Reading : size_t {
 	Blobs = Fall + kRings,
 	Drops = Blobs + 2 * kShownBlobs,
 	StopSpeeds = Drops + 2 * kShownDrops,
-	kCount = StopSpeeds + kStopBands,
+	PoolShift = StopSpeeds + kStopBands, ///< octaves the pool sits from Pool's own place (Track and a note), else 0
+	kCount,
 };
 static_assert(static_cast<size_t>(Reading::kCount) <= 224, "the readings store holds 224 values per device");
 

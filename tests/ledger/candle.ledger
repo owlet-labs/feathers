@@ -20,6 +20,7 @@ param candle candle_smear unit=percent min=0 max=1 stepped=0
 param candle candle_blobs unit=percent min=0 max=1 stepped=0
 param candle candle_blob_size unit=percent min=0 max=1 stepped=0
 param candle candle_splat unit=percent min=0 max=1 stepped=0
+param candle candle_pool_track unit=choice choice=Off|On
 param candle candle_pool unit=log_hertz min=4.321928094887362 max=10.965784284662087 stepped=0
 param candle candle_smoke unit=percent min=0 max=1 stepped=0
 param candle candle_halo unit=percent min=0 max=1 stepped=0

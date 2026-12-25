@@ -154,6 +154,7 @@ public:
 		bool live = false;
 		float flame = 0.0f;
 		float turn = 0.0f;
+		float poolShift = 0.0f; ///< octaves the pool sits from Pool's own place (Track and a note)
 		float spin = 0.0f; ///< the candle's own angle, radians in [0, 2 pi): the turn unwrapped, never reset
 		std::array<std::array<float, kWaxColumns>, fx::candle::kRings> wax {}; ///< 0..1 by ring, then column
 		std::array<float, fx::candle::kRings> rings {};

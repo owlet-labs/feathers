@@ -85,7 +85,7 @@ CandleView::CandleView(const backplane::DeviceHost& host, DeviceInstanceId devic
     : host_(host), device_(device), controls_ { &heat, &pool } {
 	// EACH HANDLE IS A ONE-AXIS `ModHandle` along y.
 	mods_[Heat] = ModHandle({ ModHandleAxis { &heat, false, [this](double v) { return heatY(v); } } });
-	mods_[Pool] = ModHandle({ ModHandleAxis { &pool, false, [this](double v) { return poolY(v); } } });
+	mods_[Pool] = ModHandle({ ModHandleAxis { &pool, false, [this](double v) { return poolY(v + model_.poolShift); } } });
 	reducedMotion_ = reducedMotionRequested();
 
 	onMouseDown() = [this](const visage::MouseEvent& e) {
@@ -123,7 +123,7 @@ CandleView::CandleView(const backplane::DeviceHost& host, DeviceInstanceId devic
 				controlOf(dragging_).beginGesture();
 				gestureOpen_ = true;
 			}
-			controlOf(dragging_).setValue(dragging_ == Heat ? heatOf(e.position.y) : poolOf(e.position.y));
+			controlOf(dragging_).setValue(dragging_ == Heat ? heatOf(e.position.y) : poolOf(e.position.y) - model_.poolShift);
 		}
 		redraw();
 	};
@@ -284,7 +284,7 @@ visage::Point CandleView::handleCentre(int which) const {
 	if (which == Heat) {
 		return { centreX(), heatY(controlOf(Heat).value()) };
 	}
-	return { centreX() + poolRadiusX(), poolY(controlOf(Pool).value()) };
+	return { centreX() + poolRadiusX(), poolY(controlOf(Pool).value() + model_.poolShift) };
 }
 
 bool CandleView::handleShown(int which) const {
@@ -317,7 +317,7 @@ std::string CandleView::labelOf(int handle, bool withValue) const {
 
 visage::Point CandleView::markAt(double place) const {
 	const bool on = handleShown(Pool) && cdl::poolOn(static_cast<float>(controlOf(Pool).value()));
-	const float py = on ? poolY(controlOf(Pool).value()) : cylinderBottom();
+	const float py = on ? poolY(controlOf(Pool).value() + model_.poolShift) : cylinderBottom();
 	const double a = static_cast<double>(kTwoPi) * (place + static_cast<double>(model_.turn));
 	return { centreX() + radiusX() * kSplatRing * static_cast<float>(std::cos(a)),
 		     py + radiusY() * kSplatRing * static_cast<float>(std::sin(a)) };
@@ -381,6 +381,7 @@ bool CandleView::refresh() {
 	model_.live = true;
 	model_.flame = std::clamp(reading(cdl::Reading::Flame), -1.0f, 1.0f);
 	model_.turn = std::clamp(reading(cdl::Reading::Turn), 0.0f, 1.0f);
+	model_.poolShift = std::clamp(reading(cdl::Reading::PoolShift), -12.0f, 12.0f);
 	for (size_t r = 0; r < static_cast<size_t>(cdl::kRings); ++r) {
 		model_.rings[r] = std::clamp(reading(cdl::Reading::Rings, r), 0.0f, 1.0f);
 		model_.running[r] = std::clamp(reading(cdl::Reading::Running, r), 0.0f, 1.0f);
@@ -480,7 +481,7 @@ bool CandleView::refresh() {
 		}
 		animating = animating || model_.turn != was.turn;
 	}
-	const bool moved = model_.flame != was.flame || model_.turn != was.turn || model_.rings != was.rings
+	const bool moved = model_.flame != was.flame || model_.turn != was.turn || model_.poolShift != was.poolShift || model_.rings != was.rings
 	                   || model_.running != was.running || model_.stopSpeeds != was.stopSpeeds;
 	bool blobsMoved = false;
 	for (size_t b = 0; b < model_.blobs.size(); ++b) {
@@ -529,7 +530,7 @@ void CandleView::stepMotion(float dt) {
 	const bool stop = stopping();
 	const float ry = radiusY();
 	const bool pool = handleShown(Pool) && controlOf(Pool).value() > cdl::kPoolLog2Min + 1.0e-6;
-	const float landY = pool ? poolY(controlOf(Pool).value()) : cylinderBottom() + 2.0f * ry;
+	const float landY = pool ? poolY(controlOf(Pool).value() + model_.poolShift) : cylinderBottom() + 2.0f * ry;
 	// NEW DRIPS where wax is running: a ring's rate is its running share of its level.
 	if (!stop) {
 		for (int r = 0; r < cdl::kRings; ++r) {
@@ -799,7 +800,7 @@ void CandleView::drawPool(visage::Canvas& canvas) const {
 	const float ry = radiusY();
 	const double value = controlOf(Pool).value();
 	const bool on = cdl::poolOn(static_cast<float>(value));
-	const float py = on ? poolY(value) : cylinderBottom();
+	const float py = on ? poolY(value + model_.poolShift) : cylinderBottom();
 	const float alpha = on ? 0.85f : 0.3f;
 	const uint32_t colour = warmAt(static_cast<float>((cylinderBottom() - py) / std::max(1.0f, cylinderBottom() - cylinderTop())));
 	// THE POOL's RINGS: wire ellipses round the candle, the back halves dashed; dashed all round while it is off.
@@ -891,7 +892,7 @@ void CandleView::drawRipples(visage::Canvas& canvas) const {
 	}
 	// IT LANDS JUST OUTSIDE THE CANDLE's WALL, where the candle meets the pool: a flash, then two rings opening out one
 	// after the other, in its own ring's colour; one round the back is behind the candle, dim.
-	const float py = poolY(controlOf(Pool).value());
+	const float py = poolY(controlOf(Pool).value() + model_.poolShift);
 	for (const Ripple& rp : ripples_) {
 		if (!rp.on) {
 			continue;

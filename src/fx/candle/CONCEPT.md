@@ -48,7 +48,8 @@ middle.
   spray of droplets scattered across the candle and around the head, each a short bright fleck of the blob's own
   sound).
 - **The pool and the smoke**: Pool (the floor where drips gather and ring; a handle on the picture, the base's level;
-  at its bottom there is no pool and drips fall out of hearing), and Smoke (how much of the wax rises instead of falls,
+  at its bottom there is no pool and drips fall out of hearing; with **Track** it follows the note you play, Pool then
+  its transposition — at middle C the note itself), and Smoke (how much of the wax rises instead of falls,
   thinner and quicker to fade).
 - **The flame and the record** (the candle burns beside a turntable): Flicker (how much the flame flickers: a slow,
   seeded, irregular wobble that nudges how fast the wax runs and how loud it is, and that the noise follows), Noise

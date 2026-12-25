@@ -63,6 +63,7 @@ CandleExpanded::CandleExpanded(backplane::DeviceHost& host, WidgetRegistry& regi
 	blobSize_ = knob(cdl::Param::BlobSize, "Blob Size");
 	splat_ = knob(cdl::Param::Splat, "Splat");
 	pool_ = candleBox(control(cdl::Param::Pool), "Pool");
+	poolTrack_ = std::make_unique<SwitchChip>(control(cdl::Param::PoolTrack), "Track");
 	smoke_ = knob(cdl::Param::Smoke, "Smoke");
 	flicker_ = knob(cdl::Param::Flicker, "Flicker");
 	dryLevel_ = knob(cdl::Param::DryLevel, "");
@@ -121,7 +122,7 @@ CandleExpanded::CandleExpanded(backplane::DeviceHost& host, WidgetRegistry& regi
 	         smoke_.get(), flicker_.get(), noise_.get(), env_.get(), noiseKind_.get(), shape_.get(), noiseFilter_.get(),
 	         grit_.get(), cut_.get(), wear_.get(), wow_.get(),
 	         seed_.get(), mix_.get(), waxLevel_.get(), blobLevel_.get(), smokeLevel_.get(), notes_.get(), clock_.get(),
-	         poisson_.get(), rate_.get(), soak_.get(), toneOn_.get(), hpWet_.get(), subThru_.get(), splatLevel_.get(), dryLevel_.get() }) {
+	         poisson_.get(), rate_.get(), soak_.get(), poolTrack_.get(), toneOn_.get(), hpWet_.get(), subThru_.get(), splatLevel_.get(), dryLevel_.get() }) {
 		addChild(f);
 	}
 }
@@ -274,8 +275,14 @@ void CandleExpanded::layOut() {
 	splat_->setBounds(blobsX_ + 2.0f * kCell, y, kCell, kCellHeight);
 	// POOL & SMOKE: where the drips gather, how much rises.
 	poolX_ = blobsX_ + 3.0f * kCell + kGroupGap;
-	pool_->setBounds(poolX_, meltBoxY, kCell - 6.0f, ValueBox::kHeight);
+	// POOL AND ITS TRACK, in one cell: the box, and the chip that sends the pool to the played note under it.
+	{
+		const float top = y + 0.5f * (kCellHeight - ValueBox::kHeight - kStackGap - SwitchChip::kHeight);
+		pool_->setBounds(poolX_, top, kCell - 6.0f, ValueBox::kHeight);
+		poolTrack_->setBounds(poolX_ + 4.0f, top + ValueBox::kHeight + kStackGap, kCell - 8.0f, SwitchChip::kHeight);
+	}
 	pool_->setVisible(isLive(cdl::Param::Pool));
+	poolTrack_->setVisible(isLive(cdl::Param::PoolTrack));
 	smoke_->setBounds(poolX_ + kCell, y, kCell, kCellHeight);
 	smoke_->setVisible(isLive(cdl::Param::Smoke));
 	y += kCellHeight + kRowGap;
@@ -434,6 +441,7 @@ visage::Frame* CandleExpanded::widgetForTest(cdl::Param p) const {
 	case cdl::Param::BlobSize: return blobSize_.get();
 	case cdl::Param::Splat: return splat_.get();
 	case cdl::Param::Pool: return pool_.get();
+	case cdl::Param::PoolTrack: return poolTrack_.get();
 	case cdl::Param::Smoke: return smoke_.get();
 	case cdl::Param::Flicker: return flicker_.get();
 	case cdl::Param::Noise: return noise_.get();

@@ -59,7 +59,7 @@ public:
 	void setTransportClock(const device::TransportClock& clock) noexcept { clock_ = clock; }
 	/// THE NOTES' ROAD (`fx/note_onsets.h`): the block's events, queued only while Notes is on.
 	void queueNotes(const device::NoteEvent* in, size_t count) noexcept {
-		if (target_.feedNotes) {
+		if (target_.feedNotes || target_.poolTrack) {
 			notes_.queue(in, count);
 		}
 	}
@@ -86,6 +86,7 @@ public:
 	/// EVERY LIGHT ASKED FOR (a feed's or the Trig's, before a hop gathers them), and the sample of the last.
 	[[nodiscard]] uint64_t asksForTest() const noexcept { return asks_; }
 	[[nodiscard]] double blobShareForTest() const noexcept { return blobShare_; }
+	[[nodiscard]] double poolLog2ForTest() const noexcept { return poolLog2(); }
 	/// THE LAST BLOB's POWER WHEN IT BROKE OFF AND WHEN IT LANDED, the octaves it fell, and its droplets' least lift.
 	[[nodiscard]] double lastBreakPowerForTest() const noexcept { return lastBreakPower_; }
 	[[nodiscard]] double lastSplatPowerForTest() const noexcept { return lastSplatPower_; }
@@ -408,6 +409,11 @@ private:
 	int clockRate_ = -1;
 	bool resyncPending_ = true;
 	bool lineCrossed_ = false; ///< a grid line since the last hop
+	/// THE POOL WHERE IT IS: Pool's own place, or with Track and a note played, the note's, transposed by Pool.
+	[[nodiscard]] double poolLog2() const noexcept {
+		return target_.poolTrack && notes_.lastKey() >= 0 ? trackedPoolLog2(target_.pool, notes_.lastKey())
+		                                                  : static_cast<double>(target_.pool);
+	}
 	[[nodiscard]] double secondsPerBeat() const noexcept { return clock_.haveTempo() ? clock_.secondsPerBeat : kFallbackSecondsPerBeat; }
 	[[nodiscard]] double clockStepSeconds() const noexcept { return clockStepSecondsOf(target_.rate, secondsPerBeat()); }
 	fx::NoteOnsets notes_ {};

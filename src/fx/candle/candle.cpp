@@ -646,7 +646,7 @@ void Candle::moveLayer(int index, double accel, double dt) noexcept {
 	const double base = 0.5 * a * ((age + dt) * (age + dt) - age * age);
 	const bool still = base <= 0.0 || l.kind == Kind::Droplet || l.kind == Kind::Impact;
 	const bool pool = poolOn(target_.pool) && !blob;
-	const double poolBin = std::exp2(static_cast<double>(target_.pool)) / binHz_;
+	const double poolBin = std::exp2(poolLog2()) / binHz_;
 	double wax = kTwoPi; // per layer kind: the decay's length
 	switch (l.kind) {
 	case Kind::Droplet: wax = kDropletSeconds; break;
@@ -1065,7 +1065,7 @@ void Candle::frame(bool lit) noexcept {
 	// FLICKER: the flame flaring runs the wax up to half again as fast.
 	const double flare = std::max(0.0, 0.5 * (flame_ + std::clamp(static_cast<double>(target_.flicker), 0.0, 1.0)));
 	const double accel = accelOf(target_.heat) * (1.0 + kFlickerHeat * flare);
-	const double landBin = (poolOn(target_.pool) ? std::exp2(static_cast<double>(target_.pool)) : kBaseHz) / binHz_;
+	const double landBin = (poolOn(target_.pool) ? std::exp2(poolLog2()) : kBaseHz) / binHz_;
 	for (int i = 0; i < kLayers; ++i) {
 		Layer& l = layers_[static_cast<size_t>(i)];
 		if (l.kind == Kind::Free || l.kind == Kind::Gather) {
@@ -2441,6 +2441,9 @@ void Candle::publish() noexcept {
 	for (size_t b = 0; b < static_cast<size_t>(kStopBands); ++b) {
 		v[static_cast<size_t>(Reading::StopSpeeds) + b] = static_cast<float>(bands_[b].v);
 	}
+	{
+		v[static_cast<size_t>(Reading::PoolShift)] = static_cast<float>(poolLog2() - static_cast<double>(target_.pool));
+	}
 	sink_.publish(sink_.context, v.data(), v.size());
 }
 
@@ -2550,7 +2553,10 @@ const device::NoteOps kNoteOps {
 	    },
 	.listensOnly = true,
 	// NOTES OFF IS NO NOTE DEVICE: the host passes it over.
-	.active = [](const void* storage) { return static_cast<const OpsCandle*>(storage)->engine.target().feedNotes; },
+	.active = [](const void* storage) {
+		const Settings& t = static_cast<const OpsCandle*>(storage)->engine.target();
+		return t.feedNotes || t.poolTrack; // Track hears the notes too, though they light nothing
+	},
 };
 
 } // namespace feathers::fx::candle

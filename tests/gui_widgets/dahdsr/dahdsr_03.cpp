@@ -31,6 +31,8 @@
 #include "plugin/ui/pond_expanded.h"
 #include "plugin/ui/marble_card.h"
 #include "plugin/ui/marble_expanded.h"
+#include "plugin/ui/candle_card.h"
+#include "plugin/ui/candle_expanded.h"
 #include "plugin/ui/tshaper_card.h"
 #include "dahdsr/dahdsr_common.h"
 
@@ -1742,6 +1744,23 @@ TEST_CASE("every control a DEVICE declares has something on one of its surfaces 
 			offeredBy(&window, mrb::kParamDescs, e.reached);
 			CHECK(e.reached.size() > onCard.size()); // the window adds controls the card does not hold
 			e.reached.insert(static_cast<size_t>(mrb::kTraits.enableControl));
+			table.push_back(std::move(e));
+		}
+		// WAX: its own card and window, asked the same way; nothing is added here by hand except the head's Enabled square.
+		{
+			namespace wax = feathers::fx::candle;
+			ui::WidgetRegistry registry;
+			ui::CandleCard card { f.deviceHost, registry, kNoInstance, nullptr };
+			ui::CandleExpanded window { f.deviceHost, registry, kNoInstance, nullptr };
+			window.setBounds(0.0f, 0.0f, window.minimumSize().x, window.minimumSize().y);
+			Entry e { wax::kTraits.tag, {}, {}, false };
+			std::set<size_t> onCard;
+			offeredBy(&card, wax::kParamDescs, onCard);
+			CHECK(onCard.size() >= 16);
+			e.reached = onCard;
+			offeredBy(&window, wax::kParamDescs, e.reached);
+			CHECK(e.reached.size() > onCard.size()); // the window adds controls the card does not hold
+			e.reached.insert(static_cast<size_t>(wax::kTraits.enableControl));
 			table.push_back(std::move(e));
 		}
 	}

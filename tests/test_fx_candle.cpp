@@ -259,7 +259,9 @@ TEST_CASE("the drip law: every hop, a layer's wax falls by accel x ((age + dt)^2
 	s.wax = static_cast<float>(candle::kWaxLog2Max);
 	s.rate = longestRate(); // BURN's CLOCK at its slowest: the first let-go a long step away, past this case
 	const int hop = e.hopForTest();
-	const size_t frames = static_cast<size_t>(1.5 * kSampleRate);
+	// A WHOLE NUMBER OF HOPS: the loop below hands the engine a hop at a time, and a last block that ran past the buffers'
+	// end would be read and written outside them.
+	const size_t frames = static_cast<size_t>(1.5 * kSampleRate) / static_cast<size_t>(hop) * static_cast<size_t>(hop);
 	const std::vector<float> in = sine(frames, 4000.0, 0.5f);
 	const size_t lightAt = static_cast<size_t>(0.25 * kSampleRate);
 	std::vector<float> l = in;
@@ -1854,7 +1856,8 @@ TEST_CASE("the picture's readings: a falling ring's Fall is the drip law's speed
 	};
 	e.setReadingsSink(sink);
 	const int hop = e.hopForTest();
-	const size_t frames = static_cast<size_t>(1.0 * kSampleRate);
+	// A WHOLE NUMBER OF HOPS, so the last block ends inside the buffers (as the drip law's case).
+	const size_t frames = static_cast<size_t>(1.0 * kSampleRate) / static_cast<size_t>(hop) * static_cast<size_t>(hop);
 	const std::vector<float> in = sine(frames, 4000.0, 0.5f);
 	std::vector<float> l = in;
 	std::vector<float> r = in;

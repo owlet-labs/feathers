@@ -13087,9 +13087,11 @@ struct LaneSampleScript {
 	bool poly = true;
 	/// A SECOND KEY (60 again, a new note id) struck at this block (-1: none).
 	int secondOn = -1;
+	/// THE BASIC KIND (its default sine) rather than the Sample one: the continuing read a Legato move must not cut.
+	bool basic = false;
 };
 
-std::vector<float> laneSampleRun(const SamplerFolder& folder, const std::string& file, const LaneSampleScript& o, std::vector<float>* pre = nullptr) {
+std::vector<float> laneSampleRun(const SamplerFolder& folder, const std::string& file, const LaneSampleScript& o, std::vector<float>* pre = nullptr, long* allocations = nullptr) {
 	HostedPlugin host;
 	const clap_plugin* p = host.plugin();
 	const auto* chain = static_cast<const clap_plugin_feathers_test_chain*>(p->get_extension(p, CLAP_EXT_FEATHERS_TEST_CHAIN));
@@ -13109,7 +13111,7 @@ std::vector<float> laneSampleRun(const SamplerFolder& folder, const std::string&
 			if (o.staged) {
 				REQUIRE(chain->set_control(p, slot, "Oscillator Enabled", 0.0));
 			}
-			else {
+			else if (!o.basic) {
 				REQUIRE(chain->set_control(p, slot, "Oscillator Kind", 4.0)); // Sample
 			}
 			REQUIRE(chain->set_control(p, slot, "Oscillator Sample Play", 1.0)); // One-shot (Loop is Off at its default)
@@ -13170,6 +13172,9 @@ std::vector<float> laneSampleRun(const SamplerFolder& folder, const std::string&
 			feathers::fx::fmsource::clearSample(const_cast<void*>(chain->device_storage(p, slot)));
 		}
 		(void)host.run(kSamplerBlock, events);
+		if (allocations != nullptr) {
+			*allocations += host.allocationsInLastProcess();
+		}
 		events.clear();
 		p->on_main_thread(p); // the message thread's beat: what the audio thread retired is freed here
 		left.insert(left.end(), host.left().begin(), host.left().begin() + kSamplerBlock);
@@ -13426,6 +13431,47 @@ TEST_CASE("an Oscillator of kind Sample, One-shot, in the Synth's lane in Legato
 			}
 			else {
 				CHECK(after < before - 0.02); // back at the ramp's start: the read began again
+			}
+		}
+	}
+}
+
+// **A KEY STRUCK AFTER THE LAST ONE LET GO, BEHIND A BUS UTILITY, SOUNDS AS THE VOICE STAGE'S ROAD DOES, SAMPLE BY SAMPLE**: a fan-out generator is carried at the gain the voice was heard at per sample (the synth hands it over,
+// `setVoiceShareWindow`), so a read that restarts at the key opens at its own new level, and a read that CONTINUES across a Legato move (a Basic sine) follows the voice's own fade and attack, rather than the
+// straight line from the last chunk's end (the old share, falling) that put 0.25 of the new note into the key's first chunk. Alone and behind the utility, the second key's block and its neighbours, within 0.02.
+// And not one allocation in process through note, release, key-up-and-key and release again.
+TEST_CASE("a key struck after the last let go sounds sample by sample as alone behind a Bus Utility, for the Sample and the Basic Oscillator, in Mono and Legato, with no allocation in process") {
+	const SamplerFolder folder;
+	const std::string shortFile = folder.write("lane-fanwin-short.wav", std::vector<float>(4800, 0.25f));
+	for (const bool basic : { false, true }) {
+		for (const int mode : { 1, 2 }) {
+			for (const int second : { 12, 20 }) {
+				CAPTURE(basic);
+				CAPTURE(mode);
+				CAPTURE(second);
+				LaneSampleScript none;
+				none.mode = mode;
+				none.device = false;
+				none.blocks = 40;
+				none.offBlock = 6;
+				none.secondOn = second;
+				LaneSampleScript alone = none;
+				alone.device = true;
+				alone.basic = basic;
+				LaneSampleScript behind = alone;
+				behind.busUtility = true;
+				LaneSampleScript behindNone = none;
+				behindNone.busUtility = true;
+				long allocations = 0;
+				const std::vector<float> a = minus(laneSampleRun(folder, shortFile, alone), laneSampleRun(folder, shortFile, none));
+				const std::vector<float> c = minus(laneSampleRun(folder, shortFile, behind, nullptr, &allocations), laneSampleRun(folder, shortFile, behindNone));
+				double worst = 0.0;
+				for (size_t i = static_cast<size_t>(second - 1) * kSamplerBlock; i < static_cast<size_t>(second + 3) * kSamplerBlock; ++i) {
+					worst = std::max(worst, static_cast<double>(std::fabs(a[i] - c[i])));
+				}
+				MESSAGE("basic " << basic << " mode " << mode << " second key at block " << second << ": worst per-sample gap alone vs behind " << worst << " (bound 0.02), allocations in process " << allocations);
+				CHECK(worst < 0.02);
+				CHECK(allocations == 0);
 			}
 		}
 	}

@@ -74,8 +74,8 @@ middle.
   turn (as wide as Halo lets them). The crackle's scratches sit on the same turn.
 - **The head**: Halo (how far around the head the drips scatter: at 0 they all fall in the middle, raised each takes
   its own place, late and shadowed in the far ear, and swings a little around the head as it falls).
-- **The mixer**: Dry (the sound coming in, sent into the wet, through the Tone, the Cut and the Wow, and heard by
-  the noise — up, with the candle's faders down, Wax is a vinyl simulator: your sound pressed, worn and crackling),
+- **The mixer**: Dry (the sound coming in, sent into the wet, through the Tone, the Cut and the Wow — in Stop onto
+  the tape with the noise, so the whole record stops — and heard by the noise — up, with the candle's faders down, Wax is a vinyl simulator: your sound pressed, worn and crackling),
   then a level for each thing the candle makes — Wax (the melt itself; in Stop, the sound going onto the
   tape), Blobs (their fall), Splat (their droplets and bursts, up to four times as loud as made), Smoke, and Noise —
   each fader's level its square. Wax down and Blobs and Splat up is the blobs alone; the noise follows the wax as it would sound unfaded, and the dry sent.
@@ -103,9 +103,10 @@ at the base is Pool's.
 7. For chords that change on the beat, turn **Burn** to its top (**Clock**) in Freeze and set the **Clock** to a
    bar: each hit (or a press on **Trig**) freezes a moment that holds to the next bar line and lets go over the bar,
    and **Heat** at 0 holds it in place. For a longer drone, a long Burn below the top, or **Soak** with no light.
-8. For a tape stop, switch Wick to **Stop**, turn **Hits** off and route a pattern or a press into **Trig**: while it
-   is held the part runs down and stays stopped, and on release it spins back up over **Restart**. Set how long the
-   run-down takes with **Heat**, and raise **Drip** so the highs and lows stop at different rates.
+8. For a tape stop, switch Wick to **Stop** with **Mix** whole (the dry crossfaded out, so the whole sound stops)
+   and route a pattern or a press into **Trig**: while it is held the part runs down and stays stopped, and on
+   release it spins back up over **Restart**. Set how long the run-down takes with **Stop Time**. For a clean stop
+   keep **Drip** and **Halo** at 0; raise **Drip** so the highs and lows stop at different rates.
 9. For the dubplate sound, raise **Noise** on **Record** and turn its value up to age the plate, raise **Cut** and add
    a little **Wow** and **Wear**, and some **Flicker** so the crackle breathes. In Stop, turn on **Back** for a
    backspin on release.

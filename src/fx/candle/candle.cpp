@@ -1875,18 +1875,18 @@ void Candle::processFrames(float* left, float* right, int frames, bool mono) noe
 		if (stop) {
 			double sl = 0.0;
 			double sr = 0.0;
-			// THE MIXER's WAX IN STOP is what goes onto the tape of the sound; the noise goes on beside it at its own level.
+			// THE MIXER's WAX IN STOP is what goes onto the tape of the sound; the noise and the dry send go on beside it,
+			// each at its own level — so a record (the dry, the noise) stops with the tape too.
 			const double tapeGain = target_.waxOn ? static_cast<double>(tapeLevel_.next()) : 0.0;
-			stopSample(static_cast<float>(xl * tapeGain + nl), static_cast<float>(xr * tapeGain + nr), mono, sl, sr);
+			stopSample(static_cast<float>(xl * tapeGain + nl + sendL), static_cast<float>(xr * tapeGain + nr + sendR), mono,
+			           sl, sr);
 			wetL += sl;
 			wetR += sr;
 		}
 		else {
-			wetL += nl;
-			wetR += nr;
+			wetL += nl + sendL;
+			wetR += nr + sendR;
 		}
-		wetL += sendL;
-		wetR += sendR;
 		// THE TONE ON ALL OF THE WET (`ToneOn::All`): the wax and the noise together, at the noise's scale.
 		if (static_cast<ToneOn>(target_.toneOn) == ToneOn::All) {
 			double tl = wetL / kNoiseGain;

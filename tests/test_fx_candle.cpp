@@ -1326,6 +1326,23 @@ TEST_CASE("the mixer's Dry: the input sent into the wet at its fader's square, t
 		MESSAGE("the wow's best fixed-delay miss " << best << " of a tone at rms " << rms(tone4, from, long4));
 		CHECK(best > 0.1 * rms(tone4, from, long4));
 	}
+	// IN STOP THE DRY GOES ON THE TAPE: the tape's own sound off, the dry sent — a stop stops it, to silence while held.
+	{
+		candle::Settings st = allWet(candle::Wick::Stop);
+		st.waxOn = false;
+		st.dryLevel = 1.0f;
+		st.stopTime = -3.0f; // an eighth of a second
+		Engine se;
+		se.prepare(kSampleRate);
+		const size_t lightAt = static_cast<size_t>(0.2 * kSampleRate);
+		const Run sr = render(se, st, in, in, 64, [&](size_t i) { return i >= lightAt ? 1.0f : 0.0f; });
+		for (size_t i = 0; i < lightAt - 64; i += 101) {
+			CHECK(sr.left[i] == in[i]); // live: the dry itself
+		}
+		for (size_t i = lightAt + static_cast<size_t>(0.2 * kSampleRate); i < frames; ++i) {
+			REQUIRE(sr.left[i] == 0.0f); // stopped, the Trig held: silence
+		}
+	}
 	// HEARD BY THE NOISE: with only the dry sent, the noise follows it — whole while it sounds.
 	candle::Settings rec = s;
 	rec.noise = 1.0f;

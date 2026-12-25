@@ -2519,14 +2519,14 @@ const device::AudioOps kAudioOps {
 	.setFields = [](void* storage, const float* fields, size_t fieldsPresent) {
 		asCandle(storage)->setFields(fields, fieldsPresent);
 	},
-	.processStereo = [](void* storage, float* left, float* right, int frames) {
-		asCandle(storage)->engine.processStereo(left, right, frames);
-	},
-	.processMono = [](void* storage, float* mono, int frames) { asCandle(storage)->engine.processMono(mono, frames); },
 	.setNoteContext = [](void* storage, const device::NoteContext& note) { asCandle(storage)->engine.setTickPhase(note.tickPhase); },
 	.setTransportClock = [](void* storage, const device::TransportClock& clock) {
 		asCandle(storage)->engine.setTransportClock(clock);
 	},
+	.processStereo = [](void* storage, float* left, float* right, int frames) {
+		asCandle(storage)->engine.processStereo(left, right, frames);
+	},
+	.processMono = [](void* storage, float* mono, int frames) { asCandle(storage)->engine.processMono(mono, frames); },
 	.setReadingsSink = [](void* storage, device::ReadingsSink sink) { asCandle(storage)->engine.setReadingsSink(sink); },
 	.holdsTail = [](const void* storage) { return static_cast<const OpsCandle*>(storage)->engine.holdsTail(); },
 };

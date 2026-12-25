@@ -1205,8 +1205,8 @@ inline constexpr device::Descriptor kDescriptor {
 	.params = kParamDescs,
 	.outputs = {},
 	.audio = &kAudioOps,
-	.text = &kTextOps,
 	.notes = &kNoteOps,
+	.text = &kTextOps,
 	.category = device::Category::Pitch,
 };
 

@@ -234,6 +234,9 @@ void giveBackX11Keyboard(uint64_t token) {
 		} else {
 			visage::releaseKeyboardForWindow(reinterpret_cast<void*>(self));
 		}
+	} else {
+		// NO GRAB WAS HELD (another client refused it): the window still selected key events for the claim, so they go off again.
+		visage::releaseKeyboardForWindow(reinterpret_cast<void*>(self));
 	}
 	if (!record.restore) {
 		return;

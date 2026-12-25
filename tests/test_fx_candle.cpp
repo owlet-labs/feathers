@@ -966,6 +966,14 @@ TEST_CASE("Wax's feeds, Marble Run's: Clock lights it every Rate while sound com
 			CHECK(e.lastAskAtForTest() == 100u);
 			CHECK(e.stopPhaseForTest(0) == Engine::StopPhase::Brake);
 		}
+		// THE BUG THIS PINS (2026-12-24): the queue was never told the call ended, so the note fired again on every
+		// block after — the tape held stopped for good. A second block, and a tenth: still the one light.
+		for (int k = 0; k < 10; ++k) {
+			std::fill(l.begin(), l.end(), 0.2f);
+			std::fill(r.begin(), r.end(), 0.2f);
+			e.processStereo(l.data(), r.data(), 256);
+		}
+		CHECK(e.asksForTest() == (on ? 1u : 0u));
 	}
 	CHECK(candle::kDescriptor.notes == &candle::kNoteOps);
 	CHECK(candle::kNoteOps.listensOnly);
@@ -1162,6 +1170,12 @@ TEST_CASE("every control's row is its own: the descriptor's key at each Param, b
 		{ candle::Param::SplatLevel, "candle_level_splat" },
 		{ candle::Param::SmokeLevel, "candle_level_smoke" },
 		{ candle::Param::Noise, "candle_noise" },
+		{ candle::Param::DryOn, "candle_dry_on" },
+		{ candle::Param::WaxOn, "candle_wax_on" },
+		{ candle::Param::BlobsOn, "candle_blobs_on" },
+		{ candle::Param::SplatOn, "candle_splat_on" },
+		{ candle::Param::SmokeOn, "candle_smoke_on" },
+		{ candle::Param::NoiseOn, "candle_noise_on" },
 		{ candle::Param::Play, "candle_play" },
 		{ candle::Param::NoiseAttack, "candle_noise_attack" },
 		{ candle::Param::NoiseDecay, "candle_noise_decay" },
@@ -1193,6 +1207,7 @@ TEST_CASE("every control's row is its own: the descriptor's key at each Param, b
 		{ candle::Param::HpWet, "candle_hp_wet" },
 		{ candle::Param::SubThru, "candle_sub_thru" },
 		{ candle::Param::Mix, "candle_mix" },
+		{ candle::Param::Dub, "candle_dub" },
 		{ candle::Param::Seed, "candle_seed" },
 	};
 	REQUIRE(std::size(rows) == static_cast<size_t>(candle::Param::kCount));
@@ -1274,6 +1289,73 @@ TEST_CASE("the mixer's Dry: the input sent into the wet at its fader's square, t
 	Engine q;
 	(void) run(rec, &q);
 	CHECK(q.presenceForTest() == 0.0); // nothing sent, the candle's faders down: nothing to follow
+}
+
+TEST_CASE("the mixer's switches: a channel off is not made at all, as silent as its fader at 0; Dub keeps the dry whole beside the wax") {
+	const size_t frames = static_cast<size_t>(1.0 * kSampleRate);
+	const std::vector<float> in = sine(frames, 440.0, 0.3f, static_cast<size_t>(0.6 * kSampleRate));
+	const auto run = [&](candle::Settings s, Engine* keep = nullptr) {
+		Engine local;
+		Engine& e = keep != nullptr ? *keep : local;
+		e.prepare(kSampleRate);
+		return render(e, s, in);
+	};
+	const auto silent = [](const Run& r) {
+		return std::all_of(r.left.begin(), r.left.end(), [](float v) { return v == 0.0f; });
+	};
+	candle::Settings melt = allWet(candle::Wick::Melt);
+	REQUIRE_FALSE(silent(run(melt)));
+	// WAX OFF: the melt not heard (blobs, smoke and noise none here), to the bit.
+	candle::Settings w = melt;
+	w.waxOn = false;
+	CHECK(silent(run(w)));
+	// SMOKE OFF: with the wax off and smoke up, what is left is smoke — and off, none.
+	candle::Settings sm = w;
+	sm.smoke = 0.8f;
+	REQUIRE_FALSE(silent(run(sm)));
+	sm.smokeOn = false;
+	CHECK(silent(run(sm)));
+	// SPLAT OFF: blobs land without droplets.
+	candle::Settings sp = melt;
+	sp.blobs = 1.0f;
+	sp.splat = 1.0f;
+	Engine a;
+	(void) run(sp, &a);
+	REQUIRE(a.splatsForTest() > 0);
+	REQUIRE(a.dropletsForTest() > 0);
+	sp.splatOn = false;
+	Engine b;
+	(void) run(sp, &b);
+	CHECK(b.dropletsForTest() == 0);
+	// BLOBS OFF: with the wax off and blobs breaking, their fall not heard (splats off too): silence.
+	candle::Settings bl = sp;
+	bl.waxOn = false;
+	bl.blobsOn = false;
+	CHECK(silent(run(bl)));
+	// NOISE OFF: the record playing at full over the melt, and off it is the melt alone, to the bit.
+	candle::Settings n = melt;
+	n.noise = 1.0f;
+	n.play = true;
+	n.noiseOn = false;
+	CHECK(run(n).left == run(melt).left);
+	// DRY OFF: the dry sent at full, every candle channel off, and the dry off too: silence.
+	candle::Settings d = melt;
+	d.waxOn = false;
+	d.dryLevel = 1.0f;
+	REQUIRE_FALSE(silent(run(d)));
+	d.dryOn = false;
+	CHECK(silent(run(d)));
+	// DUB: Stop with its tape live (the wet the input itself), Mix a half — crossfaded, the input; under Dub, the input
+	// whole and half of it again beside it.
+	candle::Settings st = allWet(candle::Wick::Stop);
+	st.mix = 0.5f;
+	const Run cross = run(st);
+	st.dub = true;
+	const Run dub = run(st);
+	for (size_t i = 0; i < frames; i += 97) {
+		CHECK(cross.left[i] == doctest::Approx(in[i]).scale(1e-7));
+		CHECK(dub.left[i] == doctest::Approx(1.5 * in[i]).scale(1e-7));
+	}
 }
 
 TEST_CASE("Crackle: pops at crackleRateOf(age) a second on average, and a scratch every turn, exactly") {

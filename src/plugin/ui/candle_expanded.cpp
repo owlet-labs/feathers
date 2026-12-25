@@ -65,11 +65,11 @@ CandleExpanded::CandleExpanded(backplane::DeviceHost& host, WidgetRegistry& regi
 	pool_ = candleBox(control(cdl::Param::Pool), "Pool");
 	smoke_ = knob(cdl::Param::Smoke, "Smoke");
 	flicker_ = knob(cdl::Param::Flicker, "Flicker");
-	dryLevel_ = knob(cdl::Param::DryLevel, "Dry");
-	waxLevel_ = knob(cdl::Param::WaxLevel, "Wax");
-	blobLevel_ = knob(cdl::Param::BlobLevel, "Blobs");
-	smokeLevel_ = knob(cdl::Param::SmokeLevel, "Smoke");
-	noise_ = knob(cdl::Param::Noise, "Noise");
+	dryLevel_ = knob(cdl::Param::DryLevel, "");
+	waxLevel_ = knob(cdl::Param::WaxLevel, "");
+	blobLevel_ = knob(cdl::Param::BlobLevel, "");
+	smokeLevel_ = knob(cdl::Param::SmokeLevel, "");
+	noise_ = knob(cdl::Param::Noise, "");
 	play_ = std::make_unique<SwitchChip>(control(cdl::Param::Play), "Play");
 	// THE RECORD's ENVELOPE: how it follows the candle, Attack and Decay two pills, and Play under them in the third
 	// pill's place (a child of the cell, so the three read as one).
@@ -95,12 +95,26 @@ CandleExpanded::CandleExpanded(backplane::DeviceHost& host, WidgetRegistry& regi
 	wear_ = knob(cdl::Param::Wear, "Wear");
 	wow_ = knob(cdl::Param::Wow, "Wow");
 	seed_ = candleBox(control(cdl::Param::Seed), "Seed");
-	mix_ = knob(cdl::Param::Mix, "Mix");
+	mix_ = knob(cdl::Param::Mix, "");
 	// HP WET AND SUB THRU IN ONE CELL (the UI guide's rule): the corner a fader pill with its hertz at its end, the chip
 	// under it.
 	hpWet_ = std::make_unique<FaderPill>(control(cdl::Param::HpWet), "HP"); // short, so the corner is not cut
 	subThru_ = std::make_unique<SwitchChip>(control(cdl::Param::SubThru), "Sub Thru");
-	splatLevel_ = knob(cdl::Param::SplatLevel, "Splat");
+	splatLevel_ = knob(cdl::Param::SplatLevel, "");
+	// THE MIXER's CHANNELS AND MIX: each knob's name a switch (`NameChip`) — a channel on or off, Mix or Dub.
+	{
+		const std::pair<Knob*, std::pair<cdl::Param, const char*>> named[] = {
+			{ dryLevel_.get(), { cdl::Param::DryOn, "Dry" } },       { waxLevel_.get(), { cdl::Param::WaxOn, "Wax" } },
+			{ blobLevel_.get(), { cdl::Param::BlobsOn, "Blobs" } }, { splatLevel_.get(), { cdl::Param::SplatOn, "Splat" } },
+			{ smokeLevel_.get(), { cdl::Param::SmokeOn, "Smoke" } }, { noise_.get(), { cdl::Param::NoiseOn, "Noise" } },
+			{ mix_.get(), { cdl::Param::Dub, "Mix" } },
+		};
+		for (size_t i = 0; i < std::size(named); ++i) {
+			nameChips_[i] = NameChip::attach(*named[i].first, control(named[i].second.first), named[i].second.second);
+			namedKnobs_[i] = named[i].first;
+			namedParams_[i] = named[i].second.first;
+		}
+	}
 	for (visage::Frame* f : std::initializer_list<visage::Frame*> {
 	         view_.get(), wick_.get(), trig_.get(), hits_.get(), catch_.get(), restart_.get(), stopTime_.get(), back_.get(), halo_.get(),
 	         heat_.get(), wax_.get(), drip_.get(), smear_.get(), blobs_.get(), blobSize_.get(), splat_.get(), pool_.get(),
@@ -307,8 +321,22 @@ void CandleExpanded::layOut() {
 	const float hpX = left + width - 2.0f * kCell - kGroupGap;
 	const float hpTop = y + 0.5f * (kCellHeight - kPillHeight - kStackGap - SwitchChip::kHeight);
 	hpWet_->setBounds(hpX + 2.0f, hpTop, kCell - 4.0f, kPillHeight);
+	for (size_t i = 0; i < nameChips_.size(); ++i) {
+		NameChip::place(*namedKnobs_[i], *nameChips_[i]);
+		nameChips_[i]->setVisible(isLive(namedParams_[i])); // Smoke's in Stop: gated with its knob
+	}
+	refreshChannels();
 	subThru_->setBounds(hpX + 4.0f, hpTop + kPillHeight + kStackGap, kCell - 8.0f, SwitchChip::kHeight);
 	refreshHp();
+}
+
+void CandleExpanded::refreshChannels() {
+	// A CHANNEL SWITCHED OFF greys its level (not in the sound); Mix is never off — its chip is Dub.
+	for (size_t i = 0; i < nameChips_.size(); ++i) {
+		if (namedParams_[i] != cdl::Param::Dub) {
+			namedKnobs_[i]->setActive(host_.fieldAt(device_, static_cast<size_t>(namedParams_[i])) >= 0.5f);
+		}
+	}
 }
 
 void CandleExpanded::refreshHp() {
@@ -330,6 +358,7 @@ bool CandleExpanded::updateContent() {
 		return false;
 	}
 	refreshHp(); // Sub Thru greyed while there is no filter or no dry
+	refreshChannels();
 	const bool kinds = noiseKind_->refresh();
 	const bool filters = noiseFilter_->refresh();
 	const bool grits = grit_->refresh();
@@ -424,6 +453,13 @@ visage::Frame* CandleExpanded::widgetForTest(cdl::Param p) const {
 	case cdl::Param::SubThru: return subThru_.get();
 	case cdl::Param::SplatLevel: return splatLevel_.get();
 	case cdl::Param::DryLevel: return dryLevel_.get();
+	case cdl::Param::DryOn: return nameChips_[0].get();
+	case cdl::Param::WaxOn: return nameChips_[1].get();
+	case cdl::Param::BlobsOn: return nameChips_[2].get();
+	case cdl::Param::SplatOn: return nameChips_[3].get();
+	case cdl::Param::SmokeOn: return nameChips_[4].get();
+	case cdl::Param::NoiseOn: return nameChips_[5].get();
+	case cdl::Param::Dub: return nameChips_[6].get();
 	case cdl::Param::Mix: return mix_.get();
 	case cdl::Param::Seed: return seed_.get();
 	default: return nullptr;

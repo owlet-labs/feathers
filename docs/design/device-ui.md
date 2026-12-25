@@ -92,6 +92,13 @@ the last slot is always the one reached for most.
 | Effects | High pass, Sub Thru, Width, Wet gain, **Mix** |
 | Sound sources | High pass, Width, Pan, **Level** |
 
+A knob whose name is a switch (`NameChip`, `plugin/ui/name_chip.h`) puts a switch chip where the knob prints
+its name: the name on it, lit while on. Use it for an on/off that belongs to one knob, to save a cell. A mixer
+channel's on/off is one: off, its level greys and the engine skips that channel's work. Mix's Dub is another: the
+chip reads Mix, and pressed it lights and reads Dub. Under Dub the dry stays whole and Mix sets how much wet goes in
+beside it, as a send (the Delay's Dub). The chip is the knob's child: the knob keeps every drag on its face, and the
+chip takes a press on the name.
+
 High pass and Sub Thru share one cell: a fader pill for the corner, its value printed at the pill's end, and the
 Sub Thru chip under it. Sub Thru is greyed while there is no filter or no dry to give back. Wax's window does this;
 the other devices still use the two-cell knob and chip, and move to the one cell when their windows are next laid

@@ -30,6 +30,7 @@
 #include "plugin/ui/fader_pill.h"
 #include "plugin/ui/knob.h"
 #include "plugin/ui/mode_value_cell.h"
+#include "plugin/ui/name_chip.h"
 #include "plugin/ui/pill_stack.h"
 #include "plugin/ui/switch_chip.h"
 #include "plugin/ui/trig_pad.h"
@@ -104,6 +105,7 @@ private:
 	                                                      std::span<const char* const> names, fx::candle::Param firstValue);
 	void layOut();
 	void refreshHp();
+	void refreshChannels();
 	[[nodiscard]] int stateKey() const;
 
 	backplane::DeviceHost& host_;
@@ -168,6 +170,10 @@ private:
 	std::unique_ptr<Knob> splatLevel_;
 	std::unique_ptr<Knob> dryLevel_;
 	std::unique_ptr<Knob> mix_;
+	// THE NAME CHIPS, the knobs' children: declared after every knob, so they go first.
+	std::array<std::unique_ptr<SwitchChip>, 7> nameChips_ {};
+	std::array<Knob*, 7> namedKnobs_ {};
+	std::array<fx::candle::Param, 7> namedParams_ {};
 };
 
 } // namespace feathers::ui

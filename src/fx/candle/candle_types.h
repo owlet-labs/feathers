@@ -84,6 +84,12 @@ enum class Param : int {
 	SplatLevel, ///< 0..kSplatLevelMax: the mixer's splats — the droplets and the burst where a blob lands, up to +12 dB
 	SmokeLevel, ///< 0..1: the mixer's smoke (Freeze, Melt)
 	Noise,    ///< 0..1: the mixer's noise: how loud the record's noise is; 0 none
+	DryOn,    ///< Off/On: each mixer channel's switch (its knob's name chip); off, its work is skipped
+	WaxOn,
+	BlobsOn,
+	SplatOn,
+	SmokeOn,
+	NoiseOn,
 	Play,     ///< Off/On: the record plays all the time, whatever comes in
 	NoiseAttack, ///< log2(seconds): how fast the noise rises to the sound it follows
 	NoiseDecay,  ///< log2(seconds): how slowly it falls after it (a time constant)
@@ -115,7 +121,8 @@ enum class Param : int {
 	Back,     ///< Off/On: a Stop's release is a backspin, not a spin-up (Stop only)
 	HpWet,    ///< log2(Hz): the wax's highpass, after it and inside the mix (`fx/wet_highpass.h`); bottom off
 	SubThru,  ///< Off/On: give back from the dry what HP Wet took
-	Mix,      ///< dry to wax, 0..1
+	Mix,      ///< dry to wax, 0..1; under Dub, how much wax beside a whole dry
+	Dub,      ///< Mix or Dub (the Mix knob's name chip): the dry stops being a crossfade and is whole beside the wax
 	Seed,     ///< which drips run fast, where around the head each falls, which blobs break
 	kCount,
 };
@@ -124,6 +131,7 @@ enum class Wick : int { Freeze, Melt, Stop, kCount };
 inline constexpr uint32_t kWicks = static_cast<uint32_t>(Wick::kCount);
 inline constexpr const char* kWickNames[] = { "Freeze", "Melt", "Stop" };
 inline constexpr const char* kOffOnNames[] = { "Off", "On" };
+inline constexpr const char* kMixDubNames[] = { "Mix", "Dub" };
 inline constexpr int16_t kWickControl = static_cast<int16_t>(Param::Wick);
 inline constexpr uint32_t kFreezeBit = 1u << static_cast<unsigned>(Wick::Freeze);
 inline constexpr uint32_t kMeltBit = 1u << static_cast<unsigned>(Wick::Melt);
@@ -826,6 +834,36 @@ inline constexpr fx::ParamDesc kParamDescs[] = {
 	 .tooltip = "The mixer: how loud the record's noise is. It follows the wet — whole at the wet's height, however quiet, "
 	            "whatever its fader — and fades with it",
 	 .shortName = "Noise"},
+	{.key = "candle_dry_on", .name = "Wax Dry On",
+	 .min = 0.0, .max = 1.0, .def = 1.0, .stepped = true, .unit = fx::ParamUnit::Choice, .names = kOffOnNames,
+	 .modulatable = false, .offsetsMayLeaveRange = false,
+	 .tooltip = "The mixer's Dry channel on or off: off, the dry send is not made at all — no sound and no work",
+	 .shortName = "Dry"},
+	{.key = "candle_wax_on", .name = "Wax Wax On",
+	 .min = 0.0, .max = 1.0, .def = 1.0, .stepped = true, .unit = fx::ParamUnit::Choice, .names = kOffOnNames,
+	 .modulatable = false, .offsetsMayLeaveRange = false,
+	 .tooltip = "The mixer's Wax channel on or off: off, the wax itself — the melt, or in Stop the tape is not made at all — no sound and no work",
+	 .shortName = "Wax"},
+	{.key = "candle_blobs_on", .name = "Wax Blobs On",
+	 .min = 0.0, .max = 1.0, .def = 1.0, .stepped = true, .unit = fx::ParamUnit::Choice, .names = kOffOnNames,
+	 .modulatable = false, .offsetsMayLeaveRange = false,
+	 .tooltip = "The mixer's Blobs channel on or off: off, the blobs' fall is not made at all — no sound and no work",
+	 .shortName = "Blobs"},
+	{.key = "candle_splat_on", .name = "Wax Splat On",
+	 .min = 0.0, .max = 1.0, .def = 1.0, .stepped = true, .unit = fx::ParamUnit::Choice, .names = kOffOnNames,
+	 .modulatable = false, .offsetsMayLeaveRange = false,
+	 .tooltip = "The mixer's Splat channel on or off: off, the splats — their droplets and bursts is not made at all — no sound and no work",
+	 .shortName = "Splat"},
+	{.key = "candle_smoke_on", .name = "Wax Smoke On",
+	 .min = 0.0, .max = 1.0, .def = 1.0, .stepped = true, .unit = fx::ParamUnit::Choice, .names = kOffOnNames,
+	 .modulatable = false, .offsetsMayLeaveRange = false,
+	 .tooltip = "The mixer's Smoke channel on or off: off, the smoke is not made at all — no sound and no work", .gateControl = kWickControl, .gateMask = kFreezeBit | kMeltBit,
+	 .shortName = "Smoke"},
+	{.key = "candle_noise_on", .name = "Wax Noise On",
+	 .min = 0.0, .max = 1.0, .def = 1.0, .stepped = true, .unit = fx::ParamUnit::Choice, .names = kOffOnNames,
+	 .modulatable = false, .offsetsMayLeaveRange = false,
+	 .tooltip = "The mixer's Noise channel on or off: off, the record's noise is not made at all — no sound and no work",
+	 .shortName = "Noise"},
 	{.key = "candle_play", .name = "Wax Play",
 	 .min = 0.0, .max = 1.0, .def = 0.0, .stepped = true, .unit = fx::ParamUnit::Choice, .names = kOffOnNames,
 	 .modulatable = false, .offsetsMayLeaveRange = false,
@@ -982,7 +1020,12 @@ inline constexpr fx::ParamDesc kParamDescs[] = {
 	{.key = "candle_mix", .name = "Wax Mix",
 	 .min = 0.0, .max = 1.0, .def = 0.35, .stepped = false, .unit = fx::ParamUnit::Percent, .names = {},
 	 .modulatable = true, .offsetsMayLeaveRange = false,
-	 .tooltip = "Dry to wax"},
+	 .tooltip = "Dry to wax. Under Dub, how much wax goes in beside a whole dry"},
+	{.key = "candle_dub", .name = "Wax Dub",
+	 .min = 0.0, .max = 1.0, .def = 0.0, .stepped = true, .unit = fx::ParamUnit::Choice, .names = kMixDubNames,
+	 .modulatable = false, .offsetsMayLeaveRange = false,
+	 .tooltip = "Mix or Dub: Mix crossfades the dry and the wax; Dub keeps the dry whole and adds the wax beside it, as a "
+	            "send — the Mix knob is then how much wax", .shortName = "Dub"},
 	{.key = "candle_seed", .name = "Wax Seed",
 	 .min = 0.0, .max = 9999.0, .def = 1.0, .stepped = true, .unit = fx::ParamUnit::Number, .names = {},
 	 .modulatable = false, .offsetsMayLeaveRange = false,
@@ -1046,6 +1089,13 @@ struct Settings {
 	float hpWet = static_cast<float>(fx::kWetHighpassLog2Min);
 	bool subThru = false;
 	float mix = 0.35f;
+	bool dub = false;
+	bool dryOn = true;
+	bool waxOn = true;
+	bool blobsOn = true;
+	bool splatOn = true;
+	bool smokeOn = true;
+	bool noiseOn = true;
 	int seed = 1;
 
 	friend bool operator==(const Settings&, const Settings&) = default;

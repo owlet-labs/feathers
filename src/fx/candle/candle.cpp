@@ -767,7 +767,7 @@ void Candle::moveLayer(int index, double accel, double dt) noexcept {
 		}
 	};
 	move(e_, f_, u_, false, g);
-	if (l.smoke) {
+	if (l.smoke && target_.smokeOn) { // SMOKE OFF: it is not moved, nor heard — no work
 		move(se_, sf_, su_, true, gSmoke);
 	}
 	l.power = power;
@@ -789,7 +789,8 @@ void Candle::splat(int index) noexcept {
 	// seeded share of Splat x kSplatOctaves each, every one its own place, and an impact of noise at its level.
 	Layer& b = layers_[static_cast<size_t>(index)];
 	++splatCount_;
-	const double splatAmt = std::clamp(static_cast<double>(target_.splat), 0.0, 1.0);
+	// SPLAT OFF (the mixer's switch): a blob lands as at Splat 0, no droplets made — no work.
+	const double splatAmt = target_.splatOn ? std::clamp(static_cast<double>(target_.splat), 0.0, 1.0) : 0.0;
 	if (splatAmt <= 0.0) {
 		if (poolOn(target_.pool)) {
 			b.kind = Kind::Wax;
@@ -1102,14 +1103,18 @@ void Candle::synthesise() noexcept {
 	const auto bins = static_cast<size_t>(bins_);
 	// THE MIXER: each generator's layers at its fader's level (`levelOf`, as a power its square); what it took is
 	// counted, so the noise can follow the wax as it would be with every fader up.
-	const double waxGain = levelOf(target_.waxLevel);
-	const double blobGain = levelOf(target_.blobLevel);
-	const double splatGain = levelOf(target_.splatLevel, kSplatLevelMax);
-	const double smokeGain = levelOf(target_.smokeLevel);
+	// A CHANNEL SWITCHED OFF is not summed at all (no work) and is no part of what the noise follows.
+	const double waxGain = target_.waxOn ? levelOf(target_.waxLevel) : -1.0;
+	const double blobGain = target_.blobsOn ? levelOf(target_.blobLevel) : -1.0;
+	const double splatGain = target_.splatOn ? levelOf(target_.splatLevel, kSplatLevelMax) : -1.0;
+	const double smokeGain = target_.smokeOn ? levelOf(target_.smokeLevel) : -1.0;
 	double before = 0.0;
 	double after = 0.0;
 	const auto add = [&](int index, const std::vector<float>& e, const std::vector<float>& f, const std::vector<float>& u,
 	                     double width, bool noise, double riding, double gain) {
+		if (gain < 0.0) {
+			return; // switched off
+		}
 		const double g2 = gain * gain;
 		for (int k = 1; k < bins_ - 1; ++k) {
 			const size_t i = at(index, k);
@@ -1493,7 +1498,7 @@ void Candle::stopSample(float xl, float xr, bool mono, double& outL, double& out
 				bd.phase = StopPhase::Stopped;
 				bd.v = 0.0;
 				gain = 0.0;
-				if (bd.blob && target_.splat > 0.0f) {
+				if (bd.blob && target_.splat > 0.0f && target_.splatOn) {
 					impact_ = std::min(1.0, bd.rms * 2.0 * kImpactGain * std::clamp(static_cast<double>(target_.splat), 0.0, 1.0));
 					impactSide_ = bd.side;
 					++splatCount_;
@@ -1615,7 +1620,7 @@ void Candle::stopSample(float xl, float xr, bool mono, double& outL, double& out
 			(c == 0 ? outL : outR) += (1.0 - bandMix_) * (static_cast<double>(x[c]) - sum);
 		}
 	}
-	const double impactGain = impactLevel_.next();
+	const double impactGain = target_.splatOn ? static_cast<double>(impactLevel_.next()) : 0.0;
 	if (impact_ > 0.0) {
 		const double n = impactGain * impact_ * (2.0 * nextUnit() - 1.0);
 		outL += impactSide_ > 0.0 ? n * (1.0 - impactSide_) : n;
@@ -1801,7 +1806,7 @@ void Candle::processFrames(float* left, float* right, int frames, bool mono) noe
 			if (centre == 0.0 && ratio == 1.0 && dryDelay_ < 1.0e-3) {
 				dryDelay_ = 0.0; // WOW 0: the input itself
 			}
-			if (dryGain > 0.0) {
+			if (dryGain > 0.0 && target_.dryOn) {
 				const double pos = static_cast<double>(dryAt_) - dryDelay_;
 				const double fl = std::floor(pos);
 				const double fr = pos - fl;
@@ -1839,7 +1844,7 @@ void Candle::processFrames(float* left, float* right, int frames, bool mono) noe
 		}
 		double nl = 0.0;
 		double nr = 0.0;
-		if (target_.noise > 0.0f || presence_ > 0.0) {
+		if (target_.noiseOn && (target_.noise > 0.0f || presence_ > 0.0)) { // NOISE OFF: not made — no work
 			// IN STOP THE NOISE IS ON THE TAPE: made at the platter's full speed and recorded with the sound, so it slows,
 			// falls in pitch, stops, spins back up and backspins with it — every layer of it, its filter and grit too.
 			noiseSample(1.0, nl, nr);
@@ -1851,7 +1856,7 @@ void Candle::processFrames(float* left, float* right, int frames, bool mono) noe
 			double sl = 0.0;
 			double sr = 0.0;
 			// THE MIXER's WAX IN STOP is what goes onto the tape of the sound; the noise goes on beside it at its own level.
-			const double tapeGain = tapeLevel_.next();
+			const double tapeGain = target_.waxOn ? static_cast<double>(tapeLevel_.next()) : 0.0;
 			stopSample(static_cast<float>(xl * tapeGain + nl), static_cast<float>(xr * tapeGain + nr), mono, sl, sr);
 			wetL += sl;
 			wetR += sr;
@@ -1894,16 +1899,19 @@ void Candle::processFrames(float* left, float* right, int frames, bool mono) noe
 				dryR = m > 0.0f ? static_cast<double>(spR.whole) : dryR;
 			}
 		}
-		const float outL = static_cast<float>((1.0 - m) * dryL + m * wetL);
+		// DUB: the dry whole, the wax beside it at Mix — a send, not a crossfade.
+		const double dryShare = target_.dub ? 1.0 : 1.0 - m;
+		const float outL = static_cast<float>(dryShare * dryL + m * wetL);
 		left[f] = outL;
 		bool sound = outL != 0.0f;
 		if (!mono) {
-			const float outR = static_cast<float>((1.0 - m) * dryR + m * wetR);
+			const float outR = static_cast<float>(dryShare * dryR + m * wetR);
 			right[f] = outR;
 			sound = sound || outR != 0.0f;
 		}
 		quietSamples_ = sound ? 0 : quietSamples_ + 1;
 	}
+	notes_.end(frames); // WHAT FIRED IS GONE; what is still to come waits for the next call
 	samplesSeen_ += static_cast<uint64_t>(frames);
 	publish();
 }

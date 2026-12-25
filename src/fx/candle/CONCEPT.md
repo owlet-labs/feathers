@@ -77,8 +77,9 @@ middle.
   then a level for each thing the candle makes — Wax (the melt itself; in Stop, the sound going onto the
   tape), Blobs (their fall), Splat (their droplets and bursts, up to four times as loud as made), Smoke, and Noise —
   each fader's level its square. Wax down and Blobs and Splat up is the blobs alone; the noise follows the wax as it would sound unfaded, and the dry sent.
+  Each channel's name is its switch: off, it is not made at all, no sound and no work.
 - **What only shapes the result**: HP Wet and Sub Thru (the house's highpass on the wax, after it and inside the
-  mix), Mix, Seed (which drips run fast and where around the head each one falls).
+  mix), Mix (its name a chip: Dub keeps the dry whole and adds the wax beside it, as a send), Seed (which drips run fast and where around the head each one falls).
 
 The picture is the candle seen from the side as a wireframe cylinder, drawn from the engine: height is pitch, one
 ring per band, coloured from deep red at the base to pale gold at the top. The candle turns with the record, and each band's level is written onto it at the side nearest you and carried round, fading to a quarter each turn of the candle, so the rings show the recent past wrapping round it; the drips are streaks running down it. The flame at the top is Heat's handle and the pool

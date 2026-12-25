@@ -106,6 +106,13 @@ Row rowOf(const State& state) {
 	put(Param::HpWet, s.hpWet);
 	put(Param::SubThru, s.subThru ? 1.0f : 0.0f);
 	put(Param::Mix, s.mix);
+	put(Param::Dub, s.dub ? 1.0f : 0.0f);
+	put(Param::DryOn, s.dryOn ? 1.0f : 0.0f);
+	put(Param::WaxOn, s.waxOn ? 1.0f : 0.0f);
+	put(Param::BlobsOn, s.blobsOn ? 1.0f : 0.0f);
+	put(Param::SplatOn, s.splatOn ? 1.0f : 0.0f);
+	put(Param::SmokeOn, s.smokeOn ? 1.0f : 0.0f);
+	put(Param::NoiseOn, s.noiseOn ? 1.0f : 0.0f);
 	put(Param::Seed, static_cast<float>(s.seed));
 	return row;
 }
@@ -177,6 +184,13 @@ State stateOf(const Row& row, size_t fieldsPresent) {
 	s.hpWet = read(Param::HpWet);
 	s.subThru = read(Param::SubThru) >= 0.5f;
 	s.mix = read(Param::Mix);
+	s.dub = read(Param::Dub) >= 0.5f;
+	s.dryOn = read(Param::DryOn) >= 0.5f;
+	s.waxOn = read(Param::WaxOn) >= 0.5f;
+	s.blobsOn = read(Param::BlobsOn) >= 0.5f;
+	s.splatOn = read(Param::SplatOn) >= 0.5f;
+	s.smokeOn = read(Param::SmokeOn) >= 0.5f;
+	s.noiseOn = read(Param::NoiseOn) >= 0.5f;
 	s.seed = readInt(Param::Seed);
 	return out;
 }

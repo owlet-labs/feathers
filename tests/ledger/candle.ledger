@@ -30,6 +30,12 @@ param candle candle_level_blobs unit=percent min=0 max=1 stepped=0
 param candle candle_level_splat unit=percent min=0 max=2 stepped=0
 param candle candle_level_smoke unit=percent min=0 max=1 stepped=0
 param candle candle_noise unit=percent min=0 max=1 stepped=0
+param candle candle_dry_on unit=choice choice=Off|On
+param candle candle_wax_on unit=choice choice=Off|On
+param candle candle_blobs_on unit=choice choice=Off|On
+param candle candle_splat_on unit=choice choice=Off|On
+param candle candle_smoke_on unit=choice choice=Off|On
+param candle candle_noise_on unit=choice choice=Off|On
 param candle candle_play unit=choice choice=Off|On
 param candle candle_noise_attack unit=log_seconds min=-9.965784284662087 max=0 stepped=0
 param candle candle_noise_decay unit=log_seconds min=-5.643856189774724 max=3 stepped=0
@@ -61,6 +67,7 @@ param candle candle_back unit=choice choice=Off|On
 param candle candle_hp_wet unit=log_hertz min=4.321928094887362 max=12.965784284662087 stepped=0
 param candle candle_sub_thru unit=choice choice=Off|On
 param candle candle_mix unit=percent min=0 max=1 stepped=0
+param candle candle_dub unit=choice choice=Mix|Dub
 param candle candle_seed unit=number min=0 max=9999 stepped=1
 retired candle candle_noise_width 2026-12-24 the noise's width, in the Shape cell; its place there went to Ambient, the bed's level
 retired candle candle_noise_filter_open 2026-12-24 Open's own value, a gentle top; Open is now no filter, and has no value

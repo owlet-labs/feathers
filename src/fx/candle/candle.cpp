@@ -568,6 +568,7 @@ void Candle::release(int index) noexcept {
 	l.age = 0.0;
 	l.smoke = smokeShare > 0.0;
 	l.power = power;
+	l.startPeak = peak;
 	l.swing = nextUnit() < 0.5 ? -1.0 : 1.0;
 	if (peak < kLayerFloor) {
 		l = Layer {};
@@ -777,7 +778,7 @@ void Candle::moveLayer(int index, double accel, double dt) noexcept {
 	if (blob && fallP > 0.0) {
 		l.fallen += fallOct / fallP;
 	}
-	if (peak < kLayerFloor && l.kind != Kind::Blob) {
+	if (l.kind != Kind::Blob && (peak < kLayerFloor || (l.kind == Kind::Wax && peak < kSpentShare * l.startPeak))) {
 		l = Layer {};
 	}
 	else if (l.kind == Kind::Blob && peak < kLayerFloor) {
@@ -1843,7 +1844,7 @@ void Candle::processFrames(float* left, float* right, int frames, bool mono) noe
 			dryAt_ = (dryAt_ + 1) % kDryLineSamples;
 		}
 		const bool taping = stop && bands_[0].phase != StopPhase::Live;
-		bool rising = false;
+		double source = 0.0; // the followed sound this sample, as a share of the reference
 		if (!taping) {
 			// THE WAX AS IT WOULD BE WITH EVERY FADER UP (this hop's mixer undone), and the sound coming in: with the wax's
 			// faders all down the noise follows the sound alone.
@@ -1854,12 +1855,14 @@ void Candle::processFrames(float* left, float* right, int frames, bool mono) noe
 			                            : fadeGain_ > 1.0e-3 ? std::max(std::fabs(wetL), std::fabs(wetR)) / fadeGain_ : 0.0;
 			const double peak = std::max({ waxPeak, std::fabs(sendL), std::fabs(sendR) });
 			followRef_ = std::max({ peak, followRef_ * refFall_, kNoiseFollowFloor });
-			rising = peak > follow_;
-			follow_ += (peak - follow_) * (rising ? followUp_ : presenceDown_);
+			follow_ += (peak - follow_) * (peak > follow_ ? followUp_ : presenceDown_);
+			source = peak / std::max(followRef_, kNoiseFollowFloor);
 		}
 		const double share = target_.play ? 1.0 : std::min(1.0, follow_ / std::max(followRef_, kNoiseFollowFloor));
 		presence_ += (share - presence_) * presenceUp_;
-		if (!target_.play && !taping && !rising && share < kNoiseOff && presence_ < kNoiseOff) {
+		// OFF WHEN THE SOUND IT FOLLOWS IS, as well as the noise: a slow Attack leaves the follower under every peak, so
+		// "not rising" never came and the noise murmured on for good.
+		if (!target_.play && !taping && source < kNoiseOff && share < kNoiseOff && presence_ < kNoiseOff) {
 			presence_ = follow_ = 0.0; // -60 dB of the noise: the record has stopped
 			followRef_ = kNoiseFollowFloor;
 		}

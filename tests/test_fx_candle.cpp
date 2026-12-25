@@ -400,6 +400,30 @@ TEST_CASE("Stop's curve is Heat's: the tape's speed at half the stop is 1 - (1/2
 	}
 }
 
+TEST_CASE("a layer is spent at -60 dB of its own peak, as Burn says: a frozen moment is gone, exactly, a Burn after it was caught") {
+	candle::Settings s = allWet(candle::Wick::Freeze);
+	s.heat = 0.0f;
+	s.wax = 0.0f; // Burn 1 s
+	const size_t frames = static_cast<size_t>(3.0 * kSampleRate);
+	const std::vector<float> in = sine(frames, 440.0, 0.5f, static_cast<size_t>(0.3 * kSampleRate));
+	Engine e;
+	e.prepare(kSampleRate);
+	const size_t lightAt = static_cast<size_t>(0.1 * kSampleRate);
+	const Run r = render(e, s, in, in, 64, [&](size_t i) { return i >= lightAt && i < lightAt + 256 ? 1.0f : 0.0f; });
+	size_t last = 0;
+	for (size_t i = 0; i < frames; ++i) {
+		if (r.left[i] != 0.0f) {
+			last = i;
+		}
+	}
+	// CAUGHT a little after the light (the gather and a frame); GONE a Burn on, give or take the frames it overlaps — at
+	// the -100 dB floor it would ring on two thirds as long again.
+	const double gone = static_cast<double>(last - lightAt) / kSampleRate;
+	MESSAGE("gone " << gone << " s after the light");
+	CHECK(gone > 0.9);
+	CHECK(gone < 1.35);
+}
+
 TEST_CASE("the tail: a frozen moment with a finite Wax burns away to exact silence, and the engine lets go") {
 	Engine e;
 	e.prepare(kSampleRate);

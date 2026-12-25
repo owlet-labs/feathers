@@ -688,6 +688,9 @@ inline constexpr double kMinHitSeconds = 0.030;
 
 /// A LAYER IS SPENT when its loudest bin is under this, in input amplitude (a full-scale sine reads 1).
 inline constexpr double kLayerFloor = 1.0e-5;
+/// AND A LAYER OF WAX IS SPENT, as Burn says, once its loudest bin is this far under its loudest when released (-60 dB):
+/// it drops out between frames, the windows' overlap its fade, rather than ringing on unheard to the floor.
+inline constexpr double kSpentShare = 1.0e-3;
 inline constexpr float kSnap = 1.0e-9f;
 inline constexpr int kTickSamples = 32;
 inline constexpr double kHpNyquistFraction = 0.45;

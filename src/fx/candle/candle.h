@@ -144,6 +144,7 @@ private:
 		double place = 0.0;    ///< a droplet's place on the turning pool, 0..1 of a turn
 		bool letGo = false;    ///< a held layer a light or a grid line let go (Burn's Clock): it fades over a step
 		double fallen = 0.0;   ///< a blob's octaves fallen since it broke off, the power's mean
+		double startPeak = 0.0; ///< a released layer's loudest bin then: it is spent at kSpentShare of it
 	};
 	/// A CLICK OF THE RECORD's: a decaying sinusoid, z rotating and shrinking by c each sample, its imaginary part heard.
 	struct Click {

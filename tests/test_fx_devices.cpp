@@ -462,11 +462,14 @@ int framesFor(const device::Descriptor& desc, int base) {
 /// all**, and 3715 against a 4000 halfway mark is a 7% margin — thin enough that a tone tweak would
 /// turn a working device red. 4500 leaves 21%.
 int silentBlocksFor(const device::Descriptor& desc, int base) {
-	// **A CANDLE's TAIL IS ITS LAST WAX BURNING AWAY**: Melt's slices fading over Wax to the layer floor, -100 dB. MEASURED at
-	// `variedRowFor`'s settings (Wax 13 s, a pool, Noise and the record's run-out after the wax): the last non-zero block
-	// is **545**, and `holdsTail` is false once it has gone. 1500 puts halfway at 750, a 27% margin.
+	// **A CANDLE's TAIL IS ITS LAST WAX BURNING AWAY**: each layer spent at -60 dB of its own peak (`kSpentShare`), which is
+	// what Burn means — so the tail is Burn long. `variedRowFor` sets Burn to 13.4 s, with a pool gathering the wax.
+	// MEASURED 2026-12-24 at those settings, a second of input then silence: the last non-zero block is **2848** (15 s:
+	// the input, Burn, a slice), and `holdsTail` is false once it has gone. 6500 puts halfway at 3250, a 12% margin.
+	// (The 545 measured on 2026-12-23 was not reproduced: a sweep later that day already found 772, past the old halfway
+	// mark of 750.)
 	if (device::sameTag(desc.traits.tag, fx::candle::kTraits.tag)) {
-		return std::max(base, 1500);
+		return std::max(base, 6500);
 	}
 	if (device::sameTag(desc.traits.tag, fx::delay::kTraits.tag)) {
 		return std::max(base, 9000);

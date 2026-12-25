@@ -2294,8 +2294,7 @@ void Candle::toneSample(ToneState& t, double& outL, double& outR) noexcept {
 				return d > 0.0 ? std::tanh(d * x) / d : x;
 			}
 			case GritZone::Fuzz: {
-				const double c = fuzzCeilingOf(g.at) / kNoiseGain;
-				return std::clamp(x, -c, c);
+				return fuzzOf(x, g.at, fuzzCeilingOf(g.at) / kNoiseGain);
 			}
 			case GritZone::Crush: {
 				const double q = std::exp2(crushBitsOf(g.at) - 1.0) * kNoiseGain;

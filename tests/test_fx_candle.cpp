@@ -1156,6 +1156,19 @@ TEST_CASE("Soak: a frozen layer drinks in the input at soakShareOf, the louder t
 	}
 }
 
+TEST_CASE("Fuzz bends the wave at any level: c sign(x) (|x| / c)^(1 - kFuzzBend at), clipped at the ceiling c") {
+	const double c = 0.1;
+	CHECK(candle::fuzzOf(0.5, 0.5, c) == c);   // past the ceiling: clipped
+	CHECK(candle::fuzzOf(-0.5, 0.5, c) == -c);
+	CHECK(candle::fuzzOf(0.0, 1.0, c) == 0.0);
+	// A QUIET VALUE, a hundredth of the ceiling, lifted — the law, and well above where it was.
+	const double q = 0.001;
+	CHECK(candle::fuzzOf(q, 1.0, c) == doctest::Approx(c * std::pow(q / c, 1.0 - candle::kFuzzBend)).scale(0.0));
+	CHECK(candle::fuzzOf(q, 1.0, c) > 10.0 * q);
+	CHECK(candle::fuzzOf(-q, 1.0, c) == -candle::fuzzOf(q, 1.0, c));
+	CHECK(candle::fuzzOf(q, 0.0, c) == doctest::Approx(q).scale(0.0)); // none at 0
+}
+
 TEST_CASE("Tone On All: the Filter and the Grit shape the whole wet, not the noise alone; at a neutral tone All is Noise to the bit") {
 	// STOP, TAPE LIVE: the wet is the input, so the tone on it is all there is to hear (no noise).
 	const size_t frames = static_cast<size_t>(0.5 * kSampleRate);

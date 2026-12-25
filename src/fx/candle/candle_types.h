@@ -240,6 +240,17 @@ struct NoiseFilter {
 /// GRIT: Warm's drive, Fuzz's ceiling, Crush's bits, Decimate's hold, from the zone and its place.
 [[nodiscard]] inline double warmDriveOf(double at) noexcept { return 20.0 * at; }
 [[nodiscard]] inline double fuzzCeilingOf(double at) noexcept { return 0.3 * (1.0 - 0.9 * at); }
+/// FUZZ's CURVE: c x sign(x) x (|x| / c)^(1 - kFuzzBend x at), clipped at the ceiling c — quiet parts lifted toward it,
+/// so it bends the wave at any level, not only past the ceiling.
+inline constexpr double kFuzzBend = 0.85;
+[[nodiscard]] inline double fuzzOf(double x, double at, double ceiling) noexcept {
+	const double a = std::fabs(x);
+	if (a >= ceiling) {
+		return x < 0.0 ? -ceiling : ceiling;
+	}
+	const double y = ceiling * std::pow(a / ceiling, 1.0 - kFuzzBend * std::clamp(at, 0.0, 1.0));
+	return x < 0.0 ? -y : y;
+}
 [[nodiscard]] inline double crushBitsOf(double at) noexcept { return 16.0 - 13.0 * at; }
 [[nodiscard]] inline int decimateHoldOf(double at) noexcept { return std::max(1, static_cast<int>(std::lround(std::exp2(4.5 * at)))); }
 [[nodiscard]] inline double densityOf(float density) noexcept {

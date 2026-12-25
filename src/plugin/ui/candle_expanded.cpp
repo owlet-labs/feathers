@@ -257,8 +257,13 @@ void CandleExpanded::layOut() {
 	y += kLabelHeight;
 	const float meltBoxY = y + (kCellHeight - ValueBox::kHeight) * 0.5f;
 	heat_->setBounds(left, y, kCell, kCellHeight);
-	heat_->setVisible(isLive(cdl::Param::Heat)); // Freeze and Melt: in Stop, Stop Time sets the stop
+	heat_->setVisible(isLive(cdl::Param::Heat)); // every wick: in Stop, the stop's curve
 	wax_->setBounds(left + kCell, meltBoxY, kCell - 6.0f, ValueBox::kHeight);
+	// IN STOP BURN IS THE HOLD: how long a hit, a note or the Clock keeps the tape stopped.
+	wax_->setLabel(static_cast<int>(std::lround(host_.fieldAt(device_, static_cast<size_t>(cdl::Param::Wick))))
+	                       == static_cast<int>(cdl::Wick::Stop)
+	                   ? "Hold"
+	                   : "Burn");
 	drip_->setBounds(left + 2.0f * kCell, y, kCell, kCellHeight);
 	smear_->setBounds(left + 3.0f * kCell, y, kCell, kCellHeight);
 	smear_->setVisible(isLive(cdl::Param::Smear));

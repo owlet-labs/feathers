@@ -156,10 +156,9 @@ void Candle::prepare(double sampleRate) {
 			    q == 0 ? 1.0f : static_cast<float>(shadowGainOf(k * binHz_, corner));
 		}
 	}
-	// THE TAPE: the longest stop's lag (T / 3) or the longest spin's, and room for the read's interpolation.
-	// THE TAPE: the longest stop's lag (T / 3), a backspin's (2 R, R at most kBackMaxSeconds) and the longest spin's after it
-	// (R / 3), and room for the read's interpolation.
-	stopLen_ = static_cast<int>(std::ceil((kStopLongestSeconds / 3.0 + 2.0 * kBackMaxSeconds + std::exp2(kRestartLog2Max) / 3.0)
+	// THE TAPE: the longest stop's lag (T / (p + 1), T / 2 at the evenest curve), a backspin's (2 R, R at most
+	// kBackMaxSeconds) and the longest spin's after it (R / 2 at most), and room for the read's interpolation.
+	stopLen_ = static_cast<int>(std::ceil((kStopLongestSeconds / 2.0 + 2.0 * kBackMaxSeconds + std::exp2(kRestartLog2Max) / 2.0)
 	                                      * sampleRate_)) + 16;
 	stopBuf_.assign(static_cast<size_t>(kStopBands) * 2 * static_cast<size_t>(stopLen_), 0.0f);
 	itdLen_ = static_cast<int>(std::ceil(kMaxItdSeconds * sampleRate_)) + 4;
@@ -1333,7 +1332,8 @@ void Candle::stopLight(bool fromHit) noexcept {
 			continue;
 		}
 		// BRAKE FROM THE SPEED IT HAS: the brake's own clock set where it reads that speed.
-		b.t = b.stop * std::sqrt(std::max(0.0, 1.0 - b.v));
+		b.curve = stopCurveOf(target_.heat);
+		b.t = b.stop * std::pow(std::max(0.0, 1.0 - b.v), 1.0 / b.curve);
 		b.phase = StopPhase::Brake;
 	}
 	stopHeld_ = true;
@@ -1381,7 +1381,8 @@ void Candle::stopRelease() noexcept {
 			continue;
 		}
 		b.restart = r;
-		b.t = r * (1.0 - std::sqrt(std::max(0.0, 1.0 - b.v)));
+		b.curve = stopCurveOf(target_.heat);
+		b.t = r * (1.0 - std::pow(std::max(0.0, 1.0 - b.v), 1.0 / b.curve));
 		b.phase = StopPhase::Spin;
 	}
 	stopHeld_ = false;
@@ -1510,7 +1511,7 @@ void Candle::stopSample(float xl, float xr, bool mono, double& outL, double& out
 		case StopPhase::Live: live = true; break;
 		case StopPhase::Brake:
 			bd.t += dt;
-			bd.v = brakeSpeed(bd.t, bd.stop);
+			bd.v = brakeSpeed(bd.t, bd.stop, bd.curve);
 			bd.lag = std::min(bd.lag + (1.0 - bd.v * wow), static_cast<double>(stopLen_ - 8));
 			gain = bd.v;
 			if (bd.t >= bd.stop) {
@@ -1527,7 +1528,7 @@ void Candle::stopSample(float xl, float xr, bool mono, double& outL, double& out
 		case StopPhase::Stopped: gain = 0.0; break;
 		case StopPhase::Spin:
 			bd.t += dt;
-			bd.v = spinSpeed(bd.t, bd.restart);
+			bd.v = spinSpeed(bd.t, bd.restart, bd.curve);
 			bd.lag = std::min(bd.lag + (1.0 - bd.v * wow), static_cast<double>(stopLen_ - 8));
 			gain = bd.v;
 			if (bd.t >= bd.restart) {

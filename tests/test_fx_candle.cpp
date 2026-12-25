@@ -203,6 +203,15 @@ TEST_CASE("Candle's laws, restated: the drip, the wax, Melt's level, the head's 
 	CHECK(candle::spinSpeed(0.0, 0.4) == 0.0);
 	CHECK(candle::spinSpeed(0.4, 0.4) == 1.0);
 	CHECK(candle::spinSpeed(0.2, 0.4) == doctest::Approx(0.75));
+	// HEAT's CURVE: even at 0, the square at the default, the fourth power at the top; the lag T / (p + 1) at the end.
+	CHECK(candle::stopCurveOf(0.0f) == 1.0);
+	CHECK(candle::stopCurveOf(candle::kHeatDefault) == doctest::Approx(2.0));
+	CHECK(candle::stopCurveOf(1.0f) == doctest::Approx(4.0));
+	CHECK(candle::brakeSpeed(0.5 * T, T, 1.0) == doctest::Approx(0.5));
+	CHECK(candle::brakeSpeed(0.5 * T, T, 4.0) == doctest::Approx(1.0 - 1.0 / 16.0));
+	CHECK(candle::brakeLag(T, T, 1.0) == doctest::Approx(T / 2.0));
+	CHECK(candle::brakeLag(T, T, 4.0) == doctest::Approx(T / 5.0));
+	CHECK(candle::spinSpeed(0.2, 0.4, 1.0) == doctest::Approx(0.5));
 	// THE BACKSPIN's LAW: from the speed the tape had, through the hand's smoothstep over kBackAttackSeconds, onto the
 	// whip kBackSpeed x (1 - t/R)^2 — continuous at the release, and the whip alone once the hand is in.
 	CHECK(candle::backSpeed(0.0, 0.5, 0.0) == 0.0);
@@ -370,6 +379,25 @@ TEST_CASE("Stop: the tape brakes by 1 - (t/T)^2 to silence, stays stopped while 
 	}
 	CHECK(e.stopPhaseForTest(0) == Engine::StopPhase::Live);
 	CHECK(e.stopLagForTest(0) == 0.0); // live again: the next brake starts from the input itself
+}
+
+TEST_CASE("Stop's curve is Heat's: the tape's speed at half the stop is 1 - (1/2)^stopCurveOf(Heat), cold even and hot late") {
+	for (const float heat : { 0.0f, candle::kHeatDefault, 1.0f }) {
+		CAPTURE(heat);
+		candle::Settings s = allWet(candle::Wick::Stop);
+		s.heat = heat;
+		s.stopTime = 0.0f; // 1 s
+		const double T = candle::stopSecondsOf(s.stopTime);
+		Engine e;
+		e.prepare(kSampleRate);
+		const size_t lightAt = static_cast<size_t>(0.1 * kSampleRate);
+		const size_t halfAt = lightAt + static_cast<size_t>(0.5 * T * kSampleRate);
+		const size_t frames = halfAt;
+		const std::vector<float> in = sine(frames, 300.0, 0.3f);
+		(void) render(e, s, in, in, 64, [&](size_t i) { return i >= lightAt ? 1.0f : 0.0f; });
+		const double p = candle::stopCurveOf(heat);
+		CHECK(e.stopSpeedForTest(0) == doctest::Approx(1.0 - std::pow(0.5, p)).scale(0.0).epsilon(0.01));
+	}
 }
 
 TEST_CASE("the tail: a frozen moment with a finite Wax burns away to exact silence, and the engine lets go") {

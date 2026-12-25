@@ -9174,9 +9174,10 @@ TEST_CASE("Candle's card: inside itself, nothing overlapping, the wick's own box
 			// CATCH AND RESTART ARE SHOWN ONLY WHERE THEIR GATES ARE OPEN (the honesty rule).
 			CHECK_FALSE((card->widgetForTest(cdl::Param::Catch)->isVisible() && !candleLive(f.bridge, id, cdl::Param::Catch)));
 			CHECK_FALSE((card->widgetForTest(cdl::Param::Restart)->isVisible() && !candleLive(f.bridge, id, cdl::Param::Restart)));
-			// THE HANDLES only while their gates are open: Heat's and Pool's are Freeze and Melt, so neither in Stop.
+			// THE HANDLES only while their gates are open: Heat's every wick (in Stop the stop's curve), Pool's Freeze
+			// and Melt.
 			CHECK(view->handleShown(ui::CandleView::Heat) == candleLive(f.bridge, id, cdl::Param::Heat));
-			CHECK(view->handleShown(ui::CandleView::Heat) == (wick != static_cast<int>(cdl::Wick::Stop)));
+			CHECK(view->handleShown(ui::CandleView::Heat));
 			CHECK(view->handleShown(ui::CandleView::Pool) == (wick != static_cast<int>(cdl::Wick::Stop)));
 			CHECK(view->stopping() == (wick == static_cast<int>(cdl::Wick::Stop)));
 			CHECK(card->widgetForTest(cdl::Param::Noise) == nullptr); // the window's
@@ -9419,7 +9420,7 @@ TEST_CASE("Candle's picture: the handles' maps go to the view and back, Heat up 
 	CHECK(f.bridge.fieldAt(id, static_cast<size_t>(cdl::Param::Pool)) == doctest::Approx(wantPool).epsilon(2e-2));
 }
 
-TEST_CASE("Candle's card: dragging the flame moves Heat and says so; in Stop neither handle takes a press") {
+TEST_CASE("Candle's card: dragging the flame moves Heat and says so; in Stop the flame still takes one (the stop's curve), the pool none") {
 	namespace cdl = fx::candle;
 	Fixture f;
 	f.editor.setBounds(0, 0, rack::RackEditor::kWidth, kEditorHeight);
@@ -9447,10 +9448,10 @@ TEST_CASE("Candle's card: dragging the flame moves Heat and says so; in Stop nei
 	f.bridge.setField(id, static_cast<size_t>(cdl::Param::Wick), static_cast<float>(cdl::Wick::Stop));
 	f.bridge.drain();
 	CHECK(view->handleAt(view->handleCentre(ui::CandleView::Pool)) == -1);
-	CHECK(view->handleAt(view->handleCentre(ui::CandleView::Heat)) == -1); // Heat's gate too: Stop Time sets the stop
+	CHECK(view->handleAt(view->handleCentre(ui::CandleView::Heat)) == ui::CandleView::Heat); // in Stop the stop's curve
 	offered.clear();
 	view->offeredControls(offered);
-	CHECK(offered.empty());
+	CHECK(offered.size() == 1); // the flame alone
 }
 
 TEST_CASE("Candle's card: the flame and the pool are modulation targets - an arm lights them and an armed drag up is more") {
@@ -9841,7 +9842,7 @@ TEST_CASE("Candle's window offers every control its card offers, in every Wick (
 		collect(card, cardFace, cardGesture);
 		collect(window.get(), windowFace, windowGesture);
 		CHECK(cardFace.size() >= 10); // not vacuous: the card's boxes, chips, pad, knobs and wick
-		CHECK(cardGesture.count(static_cast<size_t>(cdl::Param::Heat)) == (wick != static_cast<int>(cdl::Wick::Stop) ? 1u : 0u));
+		CHECK(cardGesture.count(static_cast<size_t>(cdl::Param::Heat)) == 1u); // every wick: in Stop the stop's curve
 		const size_t enable = static_cast<size_t>(cdl::Param::Enabled);
 		for (const size_t p : cardFace) {
 			CAPTURE(cdl::kParamDescs[p].name);

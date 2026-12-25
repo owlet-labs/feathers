@@ -166,6 +166,7 @@ private:
 		double t = 0.0;        ///< seconds into the brake or the spin
 		double stop = 1.0;     ///< this band's stop time, seconds
 		double restart = 0.0;  ///< the spin's time, seconds
+		double curve = 2.0;    ///< the brake's and the spin's power, from Heat at the light (`stopCurveOf`)
 		double v = 1.0;        ///< the tape's speed
 		double lag = 0.0;      ///< samples behind the input
 		double fade = 0.0;     ///< 0..1 onto the input (Fade)

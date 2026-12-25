@@ -343,7 +343,9 @@ void CandleView::offeredControls(std::vector<Offered>& out) const {
 const char* CandleView::tooltipAt(visage::Point local) const {
 	const int which = handleAt(local);
 	if (which == Heat) {
-		return "Heat: how fast the wax runs down in pitch — drag the flame up for hotter";
+		return stopping() ? "Heat: the stop's curve — cold an even run-down, hot it hangs on and drops at the last; drag the "
+		                    "flame up for hotter"
+		                  : "Heat: how fast the wax runs down in pitch — drag the flame up for hotter";
 	}
 	if (which == Pool) {
 		return "Pool: where the drips gather and ring until they fade, on the candle's pitch scale. At the base there is no "

@@ -66,7 +66,7 @@ enum class Param : int {
 	Catch,    ///< log2(seconds): how much of the moment a Freeze light takes (Freeze only)
 	Soak,     ///< 0..1: how fast the frozen wax drinks in the sound still coming in, the louder the faster (Freeze only)
 	Restart,  ///< log2(seconds): the spin back up after a Stop; at the bottom, a cut (Stop only)
-	Heat,     ///< 0..1: how fast drips run (Freeze, Melt)
+	Heat,     ///< 0..1: how fast drips run (Freeze, Melt); in Stop the stop's curve (`stopCurveOf`)
 	StopTime, ///< log2(seconds): how long the tape takes to run down to a halt (Stop only)
 	Wax,      ///< log2(seconds): how long the wax lasts; at the top, Clock: one Rate step (`waxClocked`)
 	Drip,     ///< 0..1: how differently each height runs (Freeze, Melt); each band's own stop (Stop)
@@ -466,17 +466,25 @@ inline constexpr double kStopTimeLog2Default = 0.0;             // 1 s
 [[nodiscard]] inline double stopSecondsOf(float stopTimeLog2) noexcept {
 	return std::exp2(std::clamp(static_cast<double>(stopTimeLog2), kStopTimeLog2Min, kStopTimeLog2Max));
 }
-[[nodiscard]] inline double brakeSpeed(double t, double stopSeconds) noexcept {
+/// HEAT IN STOP IS THE STOP's CURVE: the brake's speed 1 - (t / T)^p and the spin's 1 - (1 - t / R)^p, p from Heat —
+/// 1 at Heat 0 (an even run-down, a turntable losing its power), 2 at kHeatDefault (it hangs, then plunges), 4 at the
+/// top (it hangs longer and drops at the last).
+[[nodiscard]] inline double stopCurveOf(float heat) noexcept {
+	const double h = std::clamp(static_cast<double>(heat), 0.0, 1.0);
+	const double d = static_cast<double>(kHeatDefault);
+	return h <= d ? 1.0 + h / d : 2.0 + 2.0 * (h - d) / (1.0 - d);
+}
+[[nodiscard]] inline double brakeSpeed(double t, double stopSeconds, double curve = 2.0) noexcept {
 	const double u = std::clamp(t / std::max(1.0e-9, stopSeconds), 0.0, 1.0);
-	return 1.0 - u * u;
+	return 1.0 - std::pow(u, curve);
 }
-[[nodiscard]] inline double brakeLag(double t, double stopSeconds) noexcept {
+[[nodiscard]] inline double brakeLag(double t, double stopSeconds, double curve = 2.0) noexcept {
 	const double tt = std::clamp(t, 0.0, stopSeconds);
-	return tt * tt * tt / (3.0 * stopSeconds * stopSeconds);
+	return tt * std::pow(tt / std::max(1.0e-9, stopSeconds), curve) / (curve + 1.0);
 }
-[[nodiscard]] inline double spinSpeed(double t, double restartSeconds) noexcept {
+[[nodiscard]] inline double spinSpeed(double t, double restartSeconds, double curve = 2.0) noexcept {
 	const double u = 1.0 - std::clamp(t / std::max(1.0e-9, restartSeconds), 0.0, 1.0);
-	return 1.0 - u * u;
+	return 1.0 - std::pow(u, curve);
 }
 [[nodiscard]] inline bool restartCuts(float restartLog2) noexcept {
 	return static_cast<double>(restartLog2) <= kRestartLog2Min + 1.0e-6;
@@ -749,8 +757,9 @@ inline constexpr fx::ParamDesc kParamDescs[] = {
 	{.key = "candle_heat", .name = "Wax Heat",
 	 .min = 0.0, .max = 1.0, .def = kHeatDefault, .stepped = false, .unit = fx::ParamUnit::Percent, .names = {},
 	 .modulatable = true, .offsetsMayLeaveRange = false,
-	 .tooltip = "How fast the wax runs down in pitch — at 0 it stays where it is",
-	 .gateControl = kWickControl, .gateMask = kFreezeBit | kMeltBit, .shortName = "Heat"},
+	 .tooltip = "How fast the wax runs down in pitch — at 0 it stays where it is. In Stop, the stop's curve: cold an even "
+	            "run-down, a turntable losing its power; hot it hangs on, then drops at the last — and the spin back up "
+	            "the same way round", .shortName = "Heat"},
 	{.key = "candle_stop_time", .name = "Wax Stop Time",
 	 .min = kStopTimeLog2Min, .max = kStopTimeLog2Max, .def = kStopTimeLog2Default, .stepped = false,
 	 .unit = fx::ParamUnit::LogSeconds, .names = {}, .modulatable = true, .offsetsMayLeaveRange = false,
@@ -761,7 +770,8 @@ inline constexpr fx::ParamDesc kParamDescs[] = {
 	 .unit = fx::ParamUnit::LogSeconds, .names = {}, .modulatable = true, .offsetsMayLeaveRange = false,
 	 .tooltip = "How long the wax lasts before it is spent. At the top, Clock: one step of the Clock (the song's grid) — a "
 	            "frozen moment held to the next line and let go over a step, a melt a step long, a stop held to the next "
-	            "line. In Stop, how long a hit holds the tape stopped", .shortName = "Burn"},
+	            "line. In Stop, the Hold: how long a hit, a note or the Clock keeps the tape stopped (a held Trig, as long as "
+	            "it is held)", .shortName = "Burn"},
 	{.key = "candle_drip", .name = "Wax Drip",
 	 .min = 0.0, .max = 1.0, .def = 0.3, .stepped = false, .unit = fx::ParamUnit::Percent, .names = {},
 	 .modulatable = true, .offsetsMayLeaveRange = false,

@@ -4262,6 +4262,9 @@ void Synth::renderChunk(float* mix, int n) {
 		// WHAT THIS VOICE ENDED THE CHUNK AT in the sum, for a fan-out device's note shares (`RackEngine::enableFanOut`).
 		if (lane_.anyFanOut()) {
 			lane_.setVoiceShare(static_cast<size_t>(v.slot), v.level * (windowed ? gainRun[static_cast<size_t>(n - 1)] : gain));
+			if (ring == nullptr) {
+				lane_.setVoiceShareWindow(static_cast<size_t>(v.slot), applied.data(), n); // the gain it was heard at, per sample (a delayed voice keeps the share's line: its applied gain is the delayed one)
+			}
 		}
 
 		// Checked after the chunk rather than inside it: a voice that reached silence part way through
@@ -4427,6 +4430,9 @@ void Synth::renderChunkStereo(float* left, float* right, int n, bool earsLive) {
 
 		if (lane_.anyFanOut()) {
 			lane_.setVoiceShare(static_cast<size_t>(v.slot), v.level * (windowed ? gainRun[static_cast<size_t>(n - 1)] : gain));
+			if (ring == nullptr) {
+				lane_.setVoiceShareWindow(static_cast<size_t>(v.slot), applied.data(), n); // the gain it was heard at, per sample (a delayed voice keeps the share's line: its applied gain is the delayed one)
+			}
 		}
 
 		// Checked after the chunk rather than inside it, exactly as the mono loop checks — and one of

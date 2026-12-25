@@ -5315,6 +5315,8 @@ void RackEngine::sizeFan() {
 	const size_t v = fanOutEnabled_ ? voices_ : 0;
 	fanCap_ = v == 0 ? 0 : std::min(kFanCap, static_cast<size_t>(device::scratchFrames(std::max(maxFrames_, 1))));
 	fanShare_.assign(v, 0.0f);
+	fanGain_.assign(v * fanCap_, 0.0f);
+	fanGainLen_.assign(v, 0u);
 	fanPrev_.assign(v, 0.0f);
 	fanTarget_.assign(v, 0.0f);
 	fanActive_.assign(v, 0u);
@@ -5411,6 +5413,9 @@ void RackEngine::runFanDevice(Slot& slot, size_t i, const device::Descriptor& d,
 			std::fill_n(yr, n, 0.0f);
 			runVoiceInstance(slot, i, d, v, yl, yr, frames, fanNote_[v]);
 			const float inv = 1.0f / static_cast<float>(frames);
+			// THE GAIN THE VOICE WAS HEARD AT, PER SAMPLE, when the host gave it for this chunk: the sound follows it exactly, as the voice stage's does (a restarted read opens at its own new level, a continuing one
+			// follows the voice's own fade); otherwise the straight line from the last chunk's end to this one's.
+			const float* gainAt = fanGainLen_[v] == static_cast<uint32_t>(frames) ? fanGain_.data() + v * fanCap_ : nullptr;
 			const float w0 = fanPrev_[v];
 			const float w1 = fanTarget_[v];
 			const float e0 = fanRawPrev_[v];
@@ -5424,7 +5429,8 @@ void RackEngine::runFanDevice(Slot& slot, size_t i, const device::Descriptor& d,
 				const float t = static_cast<float>(j + 1) * inv;
 				const float c = c0 + (c1 - c0) * t;
 				const float a = c > 1e-9f ? (w0 + (w1 - w0) * t) / c : aEnd;
-				const float r = c > 1e-9f ? (e0 + (e1 - e0) * t) / c : rEnd;
+				const float eNow = gainAt != nullptr ? gainAt[j] : e0 + (e1 - e0) * t;
+				const float r = c > 1e-9f ? eNow / c : rEnd;
 				yl[j] = a * fanKeepL_[static_cast<size_t>(j)] + r * yl[j];
 				yr[j] = a * fanKeepR_[static_cast<size_t>(j)] + r * yr[j];
 			}
@@ -5491,6 +5497,7 @@ void RackEngine::commitFan() noexcept {
 	}
 	if (!fanPersist_) {
 		std::fill(fanShare_.begin(), fanShare_.end(), 0.0f); // the host sets them again each chunk; a container's holder does, whole, each chunk
+		std::fill(fanGainLen_.begin(), fanGainLen_.end(), 0u);
 	}
 	fanPlanned_ = false;
 }

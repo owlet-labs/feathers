@@ -111,7 +111,7 @@ private:
 	struct Dot {
 		float across = 0.0f; // -1 left .. +1 right: the balance and the width's scatter it was born with
 		float nudge = 0.0f;  // and a little more, in pixels
-		float up = 0.0f;     // -1..1 of the band's room, up or down
+		float up = 0.0f;     // off the band, in band spacings (positive is down)
 		float heat = 0.0f;
 		uint32_t serial = 0;
 		uint16_t age = 0;

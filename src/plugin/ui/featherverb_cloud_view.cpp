@@ -67,6 +67,20 @@ float jitter(uint32_t band, uint32_t point, uint32_t salt) {
 	return static_cast<float>(h & 0xffffu) / 32767.5f - 1.0f;
 }
 
+/// A point's height off its band, in band spacings: a bell 0.8 of a spacing wide (one sigma), so neighbouring bands run
+/// into each other and a step between them does not read as an edge; nothing past two sigma.
+float heightOff(uint32_t band, uint32_t point) {
+	constexpr float kSigma = 0.8f;
+	for (uint32_t salt = 16; salt < 48; salt += 2) { // Box and Muller's, drawn again while it falls outside
+		const float a = std::max(1.0e-4f, 0.5f + 0.5f * jitter(band, point, salt));
+		const float z = std::sqrt(-2.0f * std::log(a)) * std::cos(3.14159265f * jitter(band, point, salt + 1));
+		if (std::fabs(z) <= 2.0f) {
+			return kSigma * z;
+		}
+	}
+	return 0.0f;
+}
+
 } // namespace
 
 FeatherverbCloud::FeatherverbCloud(backplane::DeviceHost& host, DeviceInstanceId device, device::Modulatable& highPass,
@@ -224,7 +238,7 @@ bool FeatherverbCloud::tick(const Bands& heard) {
 			Dot dot;
 			dot.across = band.balance + u * std::min(1.0f, 2.0f * band.width);
 			dot.nudge = 10.0f * u;
-			dot.up = jitter(b, n, 3);
+			dot.up = heightOff(b, n);
 			dot.heat = std::clamp(level * (0.75f + 0.25f * jitter(b, n, 4)), 0.0f, 1.0f);
 			dot.life = static_cast<uint16_t>(kShortestLife
 			                                 + static_cast<int>((0.5f + 0.5f * jitter(b, n, 5))
@@ -241,7 +255,7 @@ FeatherverbCloud::DotView FeatherverbCloud::viewOf(const Dot& dot) const {
 	const float w = width();
 	const float spacing = std::fabs(yOfHz(fv::cloudBandHz(1)) - yOfHz(fv::cloudBandHz(0)));
 	const float x = std::clamp(w * 0.5f + dot.across * (w * 0.5f - 8.0f) + dot.nudge, 4.0f, w - 4.0f);
-	const float y = std::clamp(yOfHz(fv::cloudBandHz(dot.band)) + 0.6f * dot.up * spacing, 4.0f, height() - 4.0f);
+	const float y = std::clamp(yOfHz(fv::cloudBandHz(dot.band)) + dot.up * spacing, 4.0f, height() - 4.0f);
 	// In over the first fifth of its life, out over the last half.
 	const float t = (static_cast<float>(dot.age) + 1.0f) / static_cast<float>(dot.life);
 	const float alpha = std::clamp(std::min(t / 0.2f, (1.0f - t) / 0.5f), 0.0f, 1.0f);
@@ -382,10 +396,9 @@ void FeatherverbCloud::draw(visage::Canvas& canvas) {
 			const int points = 4 + static_cast<int>(level * static_cast<float>(kPointsPerBand - 4));
 			for (uint32_t i = 0; i < static_cast<uint32_t>(points); ++i) {
 				const float u = 0.5f * (jitter(b, i, 1) + jitter(b, i, 2));
-				const float v = jitter(b, i, 3);
 				const float own = std::clamp(level * (0.75f + 0.25f * jitter(b, i, 4)), 0.0f, 1.0f);
 				const float x = std::clamp(centre + u * (spread + 10.0f), 4.0f, w - 4.0f);
-				const float y = std::clamp(y0 + 0.6f * v * spacing, 4.0f, h - 4.0f);
+				const float y = std::clamp(y0 + heightOff(b, i) * spacing, 4.0f, h - 4.0f);
 				point(x, y, own, faint, !idle_);
 			}
 		}

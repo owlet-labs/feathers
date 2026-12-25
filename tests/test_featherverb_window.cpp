@@ -269,6 +269,44 @@ TEST_CASE("featherverb window: cloud points fade in and out, die out in silence,
 	CHECK_FALSE(run(0.0f, 1));
 }
 
+TEST_CASE("featherverb window: a band's points spread in height as a bell, into both neighbours' strips") {
+	Window u;
+	ui::FeatherverbCloud& cloud = u.win->cloudForTest();
+	constexpr size_t kBand = 10;
+	ui::FeatherverbCloud::Bands bands {};
+	bands[kBand] = { 0.1f, 0.0f, 0.0f };
+	const float own = cloud.yOfHz(fv::cloudBandHz(kBand));
+	const float spacing = cloud.yOfHz(fv::cloudBandHz(kBand - 1)) - own; // the band below is lower on the face
+	REQUIRE(spacing > 5.0f);
+	std::vector<float> off; // in spacings
+	uint32_t seen = 0;
+	for (int k = 0; k < 2000; ++k) {
+		(void)cloud.tick(bands);
+		for (const auto& d : cloud.dotsForTest()) {
+			if (d.serial >= seen) {
+				off.push_back((d.y - own) / spacing);
+				seen = d.serial + 1;
+			}
+		}
+	}
+	REQUIRE(off.size() > 500);
+	float sum = 0.0f;
+	size_t within = 0, above = 0, below = 0;
+	for (const float f : off) {
+		sum += f;
+		CHECK(std::fabs(f) <= 1.6f + 1.0e-4f); // two sigma
+		within += std::fabs(f) <= 0.8f ? 1 : 0;
+		above += f < -0.5f ? 1 : 0; // past the half way to a neighbour: in its strip
+		below += f > 0.5f ? 1 : 0;
+	}
+	const float n = static_cast<float>(off.size());
+	CHECK(std::fabs(sum / n) < 0.08f);
+	CHECK(above > off.size() / 8);
+	CHECK(below > off.size() / 8);
+	// A BELL, not a flat strip: of those inside two sigma, 72% lie inside one (flat would put half there).
+	CHECK(static_cast<float>(within) / n == doctest::Approx(0.715f).epsilon(0.08));
+}
+
 TEST_CASE("featherverb window: under reduced motion the cloud bears no points") {
 #ifdef _WIN32
 	(void)_putenv_s("FEATHERS_REDUCED_MOTION", "1");

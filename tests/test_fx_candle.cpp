@@ -1156,6 +1156,7 @@ TEST_CASE("every control's row is its own: the descriptor's key at each Param, b
 		{ candle::Param::Smoke, "candle_smoke" },
 		{ candle::Param::Halo, "candle_halo" },
 		{ candle::Param::Flicker, "candle_flicker" },
+		{ candle::Param::DryLevel, "candle_level_dry" },
 		{ candle::Param::WaxLevel, "candle_level_wax" },
 		{ candle::Param::BlobLevel, "candle_level_blobs" },
 		{ candle::Param::SplatLevel, "candle_level_splat" },
@@ -1200,6 +1201,79 @@ TEST_CASE("every control's row is its own: the descriptor's key at each Param, b
 		CAPTURE(key);
 		CHECK(std::string_view(candle::kDescriptor.params[static_cast<size_t>(param)].key) == key);
 	}
+}
+
+TEST_CASE("the mixer's Dry: the input sent into the wet at its fader's square, through the Wow, the Tone and the Cut, and heard by the noise") {
+	const size_t frames = static_cast<size_t>(1.0 * kSampleRate);
+	const std::vector<float> in = sine(frames, 440.0, 0.3f);
+	const auto run = [&](candle::Settings s, Engine* keep = nullptr) {
+		Engine local;
+		Engine& e = keep != nullptr ? *keep : local;
+		e.prepare(kSampleRate);
+		return render(e, s, in);
+	};
+	// A RECORD: every candle fader down, the dry up, Mix whole — no wow, no tone, no cut: the input itself, to the bit.
+	candle::Settings s = allWet(candle::Wick::Melt);
+	s.waxLevel = s.blobLevel = s.splatLevel = s.smokeLevel = 0.0f;
+	s.dryLevel = 1.0f;
+	CHECK(run(s).left == in);
+	// AT ITS SQUARE.
+	candle::Settings half = s;
+	half.dryLevel = 0.5f;
+	const Run h = run(half);
+	for (size_t i = 0; i < frames; i += 101) {
+		CHECK(h.left[i] == doctest::Approx(0.25 * in[i]).scale(1e-9));
+	}
+	// DRY 0 (the default): nothing sent — the candle's faders down, silence, to the bit.
+	candle::Settings none = s;
+	none.dryLevel = 0.0f;
+	for (const float v : run(none).left) {
+		REQUIRE(v == 0.0f);
+	}
+	// THROUGH THE CUT AND THE TONE: each changes the dry it was sent.
+	candle::Settings cut = s;
+	cut.cut = 1.0f;
+	CHECK(run(cut).left != in);
+	candle::Settings tone = s;
+	tone.toneOn = static_cast<int>(candle::ToneOn::All);
+	tone.gritKind = static_cast<int>(candle::GritZone::Warm);
+	tone.gritValues[static_cast<size_t>(candle::GritZone::Warm)] = 1.0f;
+	CHECK(run(tone).left != in);
+	// THROUGH THE WOW: the dry drifts in time about kDryWowDelaySeconds behind, its level kept — no one fixed delay is
+	// it (the best such fit, over the last second of four, misses by a tenth of the tone and more).
+	{
+		const size_t long4 = static_cast<size_t>(4.0 * kSampleRate);
+		const std::vector<float> tone4 = sine(long4, 440.0, 0.3f);
+		candle::Settings wow = s;
+		wow.wow = 1.0f;
+		Engine we;
+		we.prepare(kSampleRate);
+		const Run w = render(we, wow, tone4);
+		const size_t from = long4 - static_cast<size_t>(kSampleRate);
+		CHECK(rms(w.left, from, long4) == doctest::Approx(rms(tone4, from, long4)).scale(0.0).epsilon(0.02));
+		double best = 1.0e9;
+		for (size_t d = 200; d < 700; ++d) {
+			double e2 = 0.0;
+			for (size_t i = from; i < long4; ++i) {
+				const double diff = static_cast<double>(w.left[i]) - tone4[i - d];
+				e2 += diff * diff;
+			}
+			best = std::min(best, std::sqrt(e2 / static_cast<double>(long4 - from)));
+		}
+		MESSAGE("the wow's best fixed-delay miss " << best << " of a tone at rms " << rms(tone4, from, long4));
+		CHECK(best > 0.1 * rms(tone4, from, long4));
+	}
+	// HEARD BY THE NOISE: with only the dry sent, the noise follows it — whole while it sounds.
+	candle::Settings rec = s;
+	rec.noise = 1.0f;
+	rec.noiseKind = static_cast<int>(candle::NoiseKind::Hiss);
+	Engine e;
+	(void) run(rec, &e);
+	CHECK(e.presenceForTest() == doctest::Approx(1.0).scale(0.0).epsilon(0.01));
+	rec.dryLevel = 0.0f;
+	Engine q;
+	(void) run(rec, &q);
+	CHECK(q.presenceForTest() == 0.0); // nothing sent, the candle's faders down: nothing to follow
 }
 
 TEST_CASE("Crackle: pops at crackleRateOf(age) a second on average, and a scratch every turn, exactly") {

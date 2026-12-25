@@ -54,7 +54,7 @@ middle.
   tone, dark to bright), Rumble (the motor and the platter, low and breathing with the turn; its value how much hum),
   Sputter (the wick spitting: short bright crackles in bursts with the flicker; its value how wet the wick is), or
   Record (all four together, its value the record's age). The noise follows the wet: the wax as it would sound with
-  every fader up (in Stop, the sound going onto the tape; with every candle fader down, the sound coming in), against
+  every fader up (in Stop, the sound going onto the tape), and the dry the mixer sends, against
   the wet's own recent peak — so a quiet wet excites it as fully as a loud one — rising by **Attack** and falling by
   **Decay** (in one cell with Play), whole at the wet's height and fading out as its tail does; in Stop it slows and stops with the platter. **Play** keeps it whole
   over silence.
@@ -72,10 +72,11 @@ middle.
   turn (as wide as Halo lets them). The crackle's scratches sit on the same turn.
 - **The head**: Halo (how far around the head the drips scatter: at 0 they all fall in the middle, raised each takes
   its own place, late and shadowed in the far ear, and swings a little around the head as it falls).
-- **The mixer**: a level for each thing the candle makes — Wax (the melt itself; in Stop, the sound going onto the
+- **The mixer**: Dry (the sound coming in, sent into the wet, through the Tone, the Cut and the Wow, and heard by
+  the noise — up, with the candle's faders down, Wax is a vinyl simulator: your sound pressed, worn and crackling),
+  then a level for each thing the candle makes — Wax (the melt itself; in Stop, the sound going onto the
   tape), Blobs (their fall), Splat (their droplets and bursts, up to four times as loud as made), Smoke, and Noise —
-  each fader's level its square. Wax down and Blobs and Splat up is the blobs alone; every candle fader down leaves the noise, which still follows the wax as it would sound
-  unfaded (or with all of it down, the sound coming in), through the dubplate.
+  each fader's level its square. Wax down and Blobs and Splat up is the blobs alone; the noise follows the wax as it would sound unfaded, and the dry sent.
 - **What only shapes the result**: HP Wet and Sub Thru (the house's highpass on the wax, after it and inside the
   mix), Mix, Seed (which drips run fast and where around the head each one falls).
 

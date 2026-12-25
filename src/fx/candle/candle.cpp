@@ -163,6 +163,7 @@ void Candle::prepare(double sampleRate) {
 	                                      * sampleRate_)) + 16;
 	stopBuf_.assign(static_cast<size_t>(kStopBands) * 2 * static_cast<size_t>(stopLen_), 0.0f);
 	itdLen_ = static_cast<int>(std::ceil(kMaxItdSeconds * sampleRate_)) + 4;
+	dryLine_.assign(2 * static_cast<size_t>(kDryLineSamples), 0.0f);
 	itdL_.assign(static_cast<size_t>(kStopBands) * static_cast<size_t>(itdLen_), 0.0f);
 	itdR_.assign(static_cast<size_t>(kStopBands) * static_cast<size_t>(itdLen_), 0.0f);
 	for (size_t c = 0; c < kStopSplitHz.size(); ++c) {
@@ -227,6 +228,7 @@ void Candle::prepare(double sampleRate) {
 	quietLimit_ = static_cast<uint64_t>(std::lround(kQuietSeconds * sampleRate_));
 	mix_.prepare(sampleRate_);
 	tapeLevel_.prepare(sampleRate_);
+	dryLevel_.prepare(sampleRate_);
 	impactLevel_.prepare(sampleRate_);
 	reset();
 }
@@ -327,6 +329,10 @@ void Candle::reset() noexcept {
 	hp_.reset();
 	mix_.reset();
 	tapeLevel_.reset();
+	dryLevel_.reset();
+	std::fill(dryLine_.begin(), dryLine_.end(), 0.0f);
+	dryAt_ = 0;
+	dryDelay_ = 0.0;
 	impactLevel_.reset();
 	fadeGain_ = 1.0;
 }
@@ -928,6 +934,7 @@ void Candle::latch() noexcept {
 	flickerTick();
 	mix_.set(std::clamp(target_.mix, 0.0f, 1.0f));
 	tapeLevel_.set(static_cast<float>(levelOf(target_.waxLevel)));
+	dryLevel_.set(static_cast<float>(levelOf(target_.dryLevel)));
 	impactLevel_.set(static_cast<float>(levelOf(target_.splatLevel, kSplatLevelMax)));
 	const bool hpOn = static_cast<double>(target_.hpWet) > fx::kWetHighpassLog2Min + 1.0e-6;
 	hp_.set(fx::highpassAt(hpOn, std::exp2(static_cast<double>(target_.hpWet)), sampleRate_, kHpNyquistFraction));
@@ -1777,13 +1784,49 @@ void Candle::processFrames(float* left, float* right, int frames, bool mono) noe
 		turn_ = std::fmod(turn_ + speed / (kTurnSeconds * sampleRate_), 1.0);
 		// THE NOISE FOLLOWS THE WET, before the noise is in it (so it never holds itself up): the wax, or in Stop the
 		// sound going onto the tape. While the tape is not live it plays back what it took, so the follower holds.
+		// THE DRY SEND (the mixer's Dry): the input into the wet, through the Wow's drift, so the Tone, the Cut and the
+		// noise's detector hear it.
+		double sendL = 0.0;
+		double sendR = 0.0;
+		{
+			const double dryGain = dryLevel_.next();
+			const auto at = static_cast<size_t>(dryAt_);
+			dryLine_[at] = xl;
+			dryLine_[static_cast<size_t>(kDryLineSamples) + at] = xr;
+			const double wow = std::clamp(static_cast<double>(target_.wow), 0.0, 1.0);
+			const double centre = wow > 0.0 ? kDryWowDelaySeconds * sampleRate_ : 0.0;
+			const double ratio = wowCents_ != 0.0 ? std::exp2(wowCents_ / 1200.0) : 1.0;
+			dryDelay_ += (1.0 - ratio) + (centre - dryDelay_) / (kDryWowEaseSeconds * sampleRate_);
+			dryDelay_ = std::clamp(dryDelay_, 0.0, static_cast<double>(kDryLineSamples - 4));
+			if (centre == 0.0 && ratio == 1.0 && dryDelay_ < 1.0e-3) {
+				dryDelay_ = 0.0; // WOW 0: the input itself
+			}
+			if (dryGain > 0.0) {
+				const double pos = static_cast<double>(dryAt_) - dryDelay_;
+				const double fl = std::floor(pos);
+				const double fr = pos - fl;
+				const auto i0 = static_cast<size_t>((static_cast<int>(fl) % kDryLineSamples + kDryLineSamples) % kDryLineSamples);
+				const size_t i1 = (i0 + 1) % static_cast<size_t>(kDryLineSamples);
+				const auto readCh = [&](size_t c) {
+					const float* line = dryLine_.data() + c * static_cast<size_t>(kDryLineSamples);
+					return fr == 0.0 ? static_cast<double>(line[i0]) : (1.0 - fr) * line[i0] + fr * line[i1];
+				};
+				sendL = dryGain * readCh(0);
+				sendR = mono ? sendL : dryGain * readCh(1);
+			}
+			dryAt_ = (dryAt_ + 1) % kDryLineSamples;
+		}
 		const bool taping = stop && bands_[0].phase != StopPhase::Live;
 		bool rising = false;
 		if (!taping) {
 			// THE WAX AS IT WOULD BE WITH EVERY FADER UP (this hop's mixer undone), and the sound coming in: with the wax's
 			// faders all down the noise follows the sound alone.
 			const double inPeak = std::max(std::fabs(static_cast<double>(xl)), std::fabs(static_cast<double>(xr)));
-			const double peak = stop || fadeGain_ <= 1.0e-3 ? inPeak : std::max(std::fabs(wetL), std::fabs(wetR)) / fadeGain_;
+			// THE WAX AS IT WOULD BE WITH EVERY FADER UP (in Stop the sound going onto the tape), and the dry send at its
+			// fader: with the wax's faders all down and no dry sent, nothing to follow.
+			const double waxPeak = stop ? inPeak * (tapeLevel_.value() > 0.0f ? 1.0 : 0.0)
+			                            : fadeGain_ > 1.0e-3 ? std::max(std::fabs(wetL), std::fabs(wetR)) / fadeGain_ : 0.0;
+			const double peak = std::max({ waxPeak, std::fabs(sendL), std::fabs(sendR) });
 			followRef_ = std::max({ peak, followRef_ * refFall_, kNoiseFollowFloor });
 			rising = peak > follow_;
 			follow_ += (peak - follow_) * (rising ? followUp_ : presenceDown_);
@@ -1817,6 +1860,8 @@ void Candle::processFrames(float* left, float* right, int frames, bool mono) noe
 			wetL += nl;
 			wetR += nr;
 		}
+		wetL += sendL;
+		wetR += sendR;
 		// THE TONE ON ALL OF THE WET (`ToneOn::All`): the wax and the noise together, at the noise's scale.
 		if (static_cast<ToneOn>(target_.toneOn) == ToneOn::All) {
 			double tl = wetL / kNoiseGain;

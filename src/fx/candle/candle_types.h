@@ -78,6 +78,7 @@ enum class Param : int {
 	Smoke,    ///< 0..1: the share of the wax that rises instead (Freeze, Melt)
 	Halo,     ///< 0..1: how far around the head the drips (or the bands) scatter
 	Flicker,  ///< 0..1: how much the flame flickers — the wax's speed and level, and the noise's density, follow it
+	DryLevel,   ///< 0..1: the mixer's dry — the sound coming in sent into the wet, through the tone, the cut and the wow, and heard by the noise
 	WaxLevel,   ///< 0..1: the mixer's wax — the melt itself (Freeze, Melt), the tape (Stop); its level a fader's square
 	BlobLevel,  ///< 0..1: the mixer's blobs — their fall
 	SplatLevel, ///< 0..kSplatLevelMax: the mixer's splats — the droplets and the burst where a blob lands, up to +12 dB
@@ -143,6 +144,12 @@ inline constexpr const char* kNoiseKindNames[] = { "Crackle", "Digicrack", "Hiss
 
 /// THE NOISE's LEVEL AT NOISE 1, over the layers' own (`kDustLevel`, `kHissLevel`, ...): about +18 dB.
 inline constexpr double kNoiseGain = 8.0;
+/// THE DRY SEND's WOW: the send read from a line whose delay moves as the platter's speed does (its rate 1 - the wow's
+/// ratio a sample), held about a centre of kDryWowDelaySeconds while Wow is up (none at Wow 0: the input itself, to
+/// the bit), the centre eased over kDryWowEaseSeconds.
+inline constexpr double kDryWowDelaySeconds = 0.008;
+inline constexpr double kDryWowEaseSeconds = 0.5;
+inline constexpr int kDryLineSamples = 4096;
 /// THE MIXER's LAW: a fader's level is its square, so 1 is unity and the bottom none. Splat's goes on to
 /// kSplatLevelMax, four times as loud (+12 dB): a splat is a short thing, and wants the room.
 inline constexpr double kSplatLevelMax = 2.0;
@@ -154,8 +161,8 @@ inline constexpr double kSplatLevelMax = 2.0;
 /// the tape), a follower that rises by Attack and falls by Decay (time constants), as a share of the wet's own recent
 /// peak — a reference that jumps to every new peak and falls by kNoiseRefSeconds, never below kNoiseFollowFloor. So a
 /// quiet wet excites the noise as fully as a loud one, the noise is whole while the wet is at its height and follows it
-/// down from there; Play holds it whole. With every candle fader down there is no wet to follow, and it follows the
-/// sound coming in.
+/// down from there; Play holds it whole. It hears the dry the mixer sends too; with every candle fader down and no dry
+/// sent, there is nothing to follow.
 inline constexpr double kNoiseRefSeconds = 8.0;
 inline constexpr double kNoiseFollowFloor = 0.03; // -30 dBFS
 inline constexpr double kNoiseAttackLog2Min = -9.965784284662087; // log2(0.001)
@@ -788,6 +795,12 @@ inline constexpr fx::ParamDesc kParamDescs[] = {
 	 .modulatable = true, .offsetsMayLeaveRange = false,
 	 .tooltip = "How much the flame flickers: the wax runs and swells unevenly, and the record's noise breathes with it",
 	 .shortName = "Flicker"},
+	{.key = "candle_level_dry", .name = "Wax Dry Level",
+	 .min = 0.0, .max = 1.0, .def = 0.0, .stepped = false, .unit = fx::ParamUnit::Percent, .names = {},
+	 .modulatable = true, .offsetsMayLeaveRange = false,
+	 .tooltip = "The mixer: the sound coming in, sent into the wet — through the Tone (On All), the Cut and the Wow — and "
+	            "heard by the noise, which follows it. Up, with the candle's faders down, Wax is a record: your sound "
+	            "pressed, worn and crackling", .shortName = "Dry"},
 	{.key = "candle_level_wax", .name = "Wax Wax Level",
 	 .min = 0.0, .max = 1.0, .def = 1.0, .stepped = false, .unit = fx::ParamUnit::Percent, .names = {},
 	 .modulatable = true, .offsetsMayLeaveRange = false,
@@ -1007,6 +1020,7 @@ struct Settings {
 	float smoke = 0.0f;
 	float halo = 0.4f;
 	float flicker = 0.0f;
+	float dryLevel = 0.0f;
 	float waxLevel = 1.0f;
 	float blobLevel = 1.0f;
 	float splatLevel = 1.0f;

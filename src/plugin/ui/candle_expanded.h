@@ -166,6 +166,7 @@ private:
 	std::unique_ptr<FaderPill> hpWet_;    ///< HP Wet and Sub Thru, one cell
 	std::unique_ptr<SwitchChip> subThru_;
 	std::unique_ptr<Knob> splatLevel_;
+	std::unique_ptr<Knob> dryLevel_;
 	std::unique_ptr<Knob> mix_;
 };
 

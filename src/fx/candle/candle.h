@@ -427,6 +427,10 @@ private:
 	bool subThru_ = false;
 	dyn::LinearRamp mix_;
 	dyn::LinearRamp tapeLevel_; ///< the mixer's wax on Stop's tape
+	dyn::LinearRamp dryLevel_;  ///< the mixer's dry send
+	std::vector<float> dryLine_; ///< the dry send's wow line, two channels of kDryLineSamples
+	int dryAt_ = 0;
+	double dryDelay_ = 0.0;     ///< samples behind, as the wow moves it
 	dyn::LinearRamp impactLevel_; ///< the mixer's blobs on Stop's splats
 	double fadeGain_ = 1.0; ///< this hop's wax after the mixer over before it, as an amplitude (1: no fader down)
 };

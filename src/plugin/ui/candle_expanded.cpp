@@ -65,6 +65,7 @@ CandleExpanded::CandleExpanded(backplane::DeviceHost& host, WidgetRegistry& regi
 	pool_ = candleBox(control(cdl::Param::Pool), "Pool");
 	smoke_ = knob(cdl::Param::Smoke, "Smoke");
 	flicker_ = knob(cdl::Param::Flicker, "Flicker");
+	dryLevel_ = knob(cdl::Param::DryLevel, "Dry");
 	waxLevel_ = knob(cdl::Param::WaxLevel, "Wax");
 	blobLevel_ = knob(cdl::Param::BlobLevel, "Blobs");
 	smokeLevel_ = knob(cdl::Param::SmokeLevel, "Smoke");
@@ -106,7 +107,7 @@ CandleExpanded::CandleExpanded(backplane::DeviceHost& host, WidgetRegistry& regi
 	         smoke_.get(), flicker_.get(), noise_.get(), env_.get(), noiseKind_.get(), shape_.get(), noiseFilter_.get(),
 	         grit_.get(), cut_.get(), wear_.get(), wow_.get(),
 	         seed_.get(), mix_.get(), waxLevel_.get(), blobLevel_.get(), smokeLevel_.get(), notes_.get(), clock_.get(),
-	         poisson_.get(), rate_.get(), soak_.get(), toneOn_.get(), hpWet_.get(), subThru_.get(), splatLevel_.get() }) {
+	         poisson_.get(), rate_.get(), soak_.get(), toneOn_.get(), hpWet_.get(), subThru_.get(), splatLevel_.get(), dryLevel_.get() }) {
 		addChild(f);
 	}
 }
@@ -165,7 +166,7 @@ int CandleExpanded::stateKey() const {
 void CandleExpanded::modulationBound(ModState* mod, EditHistory* history) {
 	for (Knob* k : { halo_.get(), heat_.get(), drip_.get(), smear_.get(), blobs_.get(), blobSize_.get(), splat_.get(),
 	                 smoke_.get(), flicker_.get(), noise_.get(), cut_.get(), wear_.get(), wow_.get(), mix_.get(),
-	                 waxLevel_.get(), blobLevel_.get(), splatLevel_.get(), smokeLevel_.get(), soak_.get() }) {
+	                 dryLevel_.get(), waxLevel_.get(), blobLevel_.get(), splatLevel_.get(), smokeLevel_.get(), soak_.get() }) {
 		k->setModulation(mod, history);
 	}
 	for (size_t i = 0; i < static_cast<size_t>(cdl::Param::kCount); ++i) {
@@ -294,12 +295,13 @@ void CandleExpanded::layOut() {
 	mixerY_ = y;
 	y += kLabelHeight;
 	mixerX_ = left + kCell + kGroupGap;
-	waxLevel_->setBounds(mixerX_, y, kCell, kCellHeight);
-	blobLevel_->setBounds(mixerX_ + kCell, y, kCell, kCellHeight);
-	splatLevel_->setBounds(mixerX_ + 2.0f * kCell, y, kCell, kCellHeight);
-	smokeLevel_->setBounds(mixerX_ + 3.0f * kCell, y, kCell, kCellHeight);
+	dryLevel_->setBounds(mixerX_, y, kCell, kCellHeight);
+	waxLevel_->setBounds(mixerX_ + kCell, y, kCell, kCellHeight);
+	blobLevel_->setBounds(mixerX_ + 2.0f * kCell, y, kCell, kCellHeight);
+	splatLevel_->setBounds(mixerX_ + 3.0f * kCell, y, kCell, kCellHeight);
+	smokeLevel_->setBounds(mixerX_ + 4.0f * kCell, y, kCell, kCellHeight);
 	smokeLevel_->setVisible(isLive(cdl::Param::SmokeLevel));
-	noise_->setBounds(mixerX_ + 4.0f * kCell, y, kCell, kCellHeight);
+	noise_->setBounds(mixerX_ + 5.0f * kCell, y, kCell, kCellHeight);
 	seed_->setBounds(left, y + (kCellHeight - ValueBox::kHeight) * 0.5f, kCell - 6.0f, ValueBox::kHeight);
 	mix_->setBounds(left + width - kCell, y, kCell, kCellHeight);
 	const float hpX = left + width - 2.0f * kCell - kGroupGap;
@@ -357,7 +359,7 @@ void CandleExpanded::draw(visage::Canvas& canvas) {
 	canvas.text("FLAME & RECORD", label, visage::Font::kLeft, kPad, recordY_, 5.0f * kCell, kLabelHeight);
 	canvas.text("TONE", label, visage::Font::kLeft, toneX_, recordY_, 3.0f * kCell, kLabelHeight);
 	canvas.text("DUBPLATE", label, visage::Font::kLeft, dubX_, recordY_, 3.0f * kCell, kLabelHeight);
-	canvas.text("MIXER", label, visage::Font::kLeft, mixerX_, mixerY_, 5.0f * kCell, kLabelHeight);
+	canvas.text("MIXER", label, visage::Font::kLeft, mixerX_, mixerY_, 6.0f * kCell, kLabelHeight);
 	canvas.setColor(withAlpha(kLine, plot::kCoarseAlpha));
 	canvas.segment(kPad, stripY_, width() - kPad, stripY_, plot::kLineWidth, true);
 }
@@ -421,6 +423,7 @@ visage::Frame* CandleExpanded::widgetForTest(cdl::Param p) const {
 	case cdl::Param::HpWet: return hpWet_.get();
 	case cdl::Param::SubThru: return subThru_.get();
 	case cdl::Param::SplatLevel: return splatLevel_.get();
+	case cdl::Param::DryLevel: return dryLevel_.get();
 	case cdl::Param::Mix: return mix_.get();
 	case cdl::Param::Seed: return seed_.get();
 	default: return nullptr;

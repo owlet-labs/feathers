@@ -97,7 +97,7 @@ CandleExpanded::CandleExpanded(backplane::DeviceHost& host, WidgetRegistry& regi
 	mix_ = knob(cdl::Param::Mix, "Mix");
 	// HP WET AND SUB THRU IN ONE CELL (the UI guide's rule): the corner a fader pill with its hertz at its end, the chip
 	// under it.
-	hpWet_ = std::make_unique<FaderPill>(control(cdl::Param::HpWet), "HP Wet");
+	hpWet_ = std::make_unique<FaderPill>(control(cdl::Param::HpWet), "HP"); // short, so the corner is not cut
 	subThru_ = std::make_unique<SwitchChip>(control(cdl::Param::SubThru), "Sub Thru");
 	splatLevel_ = knob(cdl::Param::SplatLevel, "Splat");
 	for (visage::Frame* f : std::initializer_list<visage::Frame*> {

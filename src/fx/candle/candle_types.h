@@ -958,7 +958,8 @@ inline constexpr fx::ParamDesc kParamDescs[] = {
 	{.key = "candle_hp_wet", .name = "Wax HP Wet",
 	 .min = fx::kWetHighpassLog2Min, .max = fx::kWetHighpassLog2Max, .def = fx::kWetHighpassLog2Min, .stepped = false,
 	 .unit = fx::ParamUnit::LogHertz, .names = {}, .modulatable = true, .offsetsMayLeaveRange = false,
-	 .tooltip = "Highpass the wax, after it and inside the mix — keeps the drips out of the low end. At the bottom, off",
+	 .tooltip = "HP Wet: a highpass on the wet only — the wax, after it and inside the mix, the dry untouched — keeps the "
+	            "drips out of the low end. At the bottom, off",
 	 .shortName = "HP Wet"},
 	{.key = "candle_sub_thru", .name = "Wax Sub Thru",
 	 .min = 0.0, .max = 1.0, .def = 0.0, .stepped = true, .unit = fx::ParamUnit::Choice, .names = kOffOnNames,

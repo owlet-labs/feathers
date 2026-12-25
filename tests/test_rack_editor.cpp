@@ -9856,3 +9856,47 @@ TEST_CASE("Candle's window offers every control its card offers, in every Wick (
 		}
 	}
 }
+
+TEST_CASE("A device grouped into a Chain draws as it does in the lane: no veil; a Chain switched off still veils it") {
+	// THE BUG (2026-12-25): grouping an active device into a Chain dimmed its card. The Chain grouping makes has a live row with
+	// no fields stored yet, and `ChainRecord::holderChainEnabled` read the enable slot raw (0) rather than as the declared default
+	// (On), so `containersEnabled()` said "off" and every card inside drew under the disabled veil. Shared: any device; Wax here.
+	rack::registerChainExpandedView();
+	Fixture f;
+	f.editor.setBounds(0, 0, rack::RackEditor::kWidth, kEditorHeight);
+	const DeviceInstanceId a = f.add(fx::candle::kTraits.tag);
+	REQUIRE(a != kNoInstance);
+	f.editor.syncCards();
+	f.editor.resized();
+	auto* lane = dynamic_cast<ui::CandleCard*>(f.editor.cardOfDeviceForTest(a));
+	REQUIRE(lane != nullptr);
+	lane->syncDisabledVeil();
+	REQUIRE_FALSE(lane->disabledVeilForTest().isVisible());
+
+	pressCard(*f.editor.cardOfDeviceForTest(a), 0);
+	REQUIRE(f.editor.slotVerbForTest(a, ui::FragmentVerb::GroupChain));
+	f.bridge.drain();
+	const DeviceInstanceId chain = f.bridge.deviceAtPosition(0);
+	REQUIRE(device::sameTag(f.bridge.descriptorOf(chain)->traits.tag, composite::kTraits.tag));
+	rack::ChainExpanded view { f.bridge, chain, nullptr };
+	view.setBounds(0, 0, rack::RackEditor::kWidth, rack::RackEditor::kHeight);
+	REQUIRE(view.liveForTest());
+	rack::RackEditor* editor = view.editorForTest();
+	view.bridgeForTest()->drain();
+	editor->syncCards();
+	editor->resized();
+	const DeviceInstanceId inner = view.bridgeForTest()->deviceAtPosition(0);
+	auto* card = dynamic_cast<ui::CandleCard*>(editor->cardOfDeviceForTest(inner));
+	REQUIRE(card != nullptr);
+	card->updateContent();
+	card->syncDisabledVeil();
+	CHECK(card->deviceHost()->containersEnabled());
+	CHECK_FALSE(card->disabledVeilForTest().isVisible());
+	// THE VEIL IS STILL THE CHAIN's SWITCH: off, the card inside dims.
+	const auto enable = static_cast<size_t>(f.bridge.descriptorOf(chain)->traits.enableControl);
+	f.bridge.setField(chain, enable, 0.0f);
+	f.bridge.drain();
+	card->syncDisabledVeil();
+	CHECK_FALSE(card->deviceHost()->containersEnabled());
+	CHECK(card->disabledVeilForTest().isVisible());
+}

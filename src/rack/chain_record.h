@@ -275,7 +275,12 @@ public:
 		if (desc != nullptr && desc->traits.enableControl >= 0) {
 			const auto at = static_cast<size_t>(desc->traits.enableControl);
 			const DeviceState& row = rowOf(holder);
-			if (at < row.field.size() && row.field[at] < 0.5f) {
+			// A FIELD THE ROW DOES NOT STORE YET IS ITS DECLARED DEFAULT, as `RackBridge::fieldAt` reads it: a Chain just made by
+			// grouping has a live row with no fields present, and its zeroed slot read raw said "off", veiling every card inside.
+			const float on = at < row.fieldsPresent && at < row.field.size()
+			                     ? row.field[at]
+			                     : (at < desc->params.size() ? static_cast<float>(desc->params[at].def) : 1.0f);
+			if (on < 0.5f) {
 				return false;
 			}
 		}

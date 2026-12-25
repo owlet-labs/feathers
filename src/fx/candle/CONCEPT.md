@@ -31,11 +31,13 @@ middle.
   house trigger, a rise from a route or a press on the pad, whatever the feeds are), and Catch (how much of the moment a
   light takes, from one instant to a short phrase averaged into one layer; Freeze only), Soak (how fast the frozen wax
   drinks in the sound still coming in, the louder the faster, so a held moment slowly becomes the passage around it and
-  keeps it when the sound stops; Freeze only — and at Burn's top, the Hold, a held moment lasts until the next light,
-  which lets it go over a second and a half as the new catch takes its place), and Restart (how the tape comes back
+  keeps it when the sound stops; Freeze only), and Restart (how the tape comes back
   after a Stop: a spin-up of that time, or a cut at 0; Stop only).
 - **The melt** (how the wax falls): Heat (how fast drips run; a handle on the picture, the flame), Burn (how long the
-  wax lasts before it is spent; at its top, never: in Freeze it is a true hold; in Stop, how long a hit holds the tape stopped), Drip (how differently each part of
+  wax lasts before it is spent; at its top, **Clock**: one step of the song's grid — the master strip's Clock, beside
+  Seed, which also sets how often the Clock feed lights it — so in Freeze a moment is held to the next grid line and let
+  go over a step (a light lets it go too), a melt lasts a step, and in Stop a hit holds the tape stopped to the next
+  line; in Stop, how long a hit holds the tape stopped), Drip (how differently each part of
   the candle runs: at 0 the whole spectrum falls as one, like a slowing tape; raised, every height drips at its own
   speed and the slides cross), and Smear (how much each drip blurs as it falls, from glassy to breathy).
 - **The blobs**: Blobs (how often a clump breaks off: at 0 never, raised more often — and it follows the sound
@@ -98,8 +100,9 @@ at the base is Pool's.
 6. On drums, switch Wick to **Freeze** with **Hits** on: every hit leaves a frozen chord of itself that melts down
    into the next one. Raise **Catch** to freeze a longer moment, so a layer holds a phrase's colour instead of a
    click's.
-7. For a held drone, turn **Burn** to its top in Freeze: each hit (or a press on **Trig**) relights a frozen
-   moment that never burns away, and **Heat** at 0 holds it in place.
+7. For chords that change on the beat, turn **Burn** to its top (**Clock**) in Freeze and set the **Clock** to a
+   bar: each hit (or a press on **Trig**) freezes a moment that holds to the next bar line and lets go over the bar,
+   and **Heat** at 0 holds it in place. For a longer drone, a long Burn below the top, or **Soak** with no light.
 8. For a tape stop, switch Wick to **Stop**, turn **Hits** off and route a pattern or a press into **Trig**: while it
    is held the part runs down and stays stopped, and on release it spins back up over **Restart**. Set how long the
    run-down takes with **Heat**, and raise **Drip** so the highs and lows stop at different rates.

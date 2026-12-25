@@ -68,7 +68,7 @@ enum class Param : int {
 	Restart,  ///< log2(seconds): the spin back up after a Stop; at the bottom, a cut (Stop only)
 	Heat,     ///< 0..1: how fast drips run (Freeze, Melt)
 	StopTime, ///< log2(seconds): how long the tape takes to run down to a halt (Stop only)
-	Wax,      ///< log2(seconds): how long the wax lasts; at the top, a hold (Freeze), the longest (Melt), till the next light (Stop)
+	Wax,      ///< log2(seconds): how long the wax lasts; at the top, Clock: one Rate step (`waxClocked`)
 	Drip,     ///< 0..1: how differently each height runs (Freeze, Melt); each band's own stop (Stop)
 	Smear,    ///< 0..1: each drip's phase blurred, glassy to breathy (Freeze, Melt)
 	Blobs,    ///< 0..1: how often a clump breaks off
@@ -296,7 +296,6 @@ inline constexpr double kWaxLog2Default = 2.0;                 // log2(4)
 inline constexpr double kPoolLog2Min = 4.321928094887362;      // log2(20): no pool
 inline constexpr double kPoolLog2Max = 10.965784284662087;     // log2(2000)
 /// MELT'S WAX AT THE TOP: Melt keeps taking the input in, so a hold would pile up without end; the top is this long.
-inline constexpr double kMeltTopSeconds = 60.0;
 inline constexpr float kHeatDefault = 0.35f;
 
 /// THE DRIP LAW: after age t a drip has fallen accel x speed x t^2 / 2 octaves — it clings, then runs. Heat sets the
@@ -329,19 +328,24 @@ struct DripField {
 	return std::exp2(std::clamp(static_cast<double>(drip), 0.0, 1.0) * kDripOctaves * field);
 }
 
-/// WAX: a layer's amplitude falls 60 dB over Wax; at the top a Freeze layer holds and Melt's is kMeltTopSeconds.
-[[nodiscard]] inline bool waxHolds(float waxLog2) noexcept {
+/// WAX: a layer's amplitude falls 60 dB over Burn. AT THE TOP, CLOCK: Burn is the clock's Rate step (the song's grid,
+/// the master strip's Clock): in Freeze a moment is held until the next grid line at least half a step after it was
+/// caught (or the next light), then let go over a step (-60 dB); in Melt a slice lasts a step; in Stop a hit holds the
+/// tape stopped until the next line.
+[[nodiscard]] inline bool waxClocked(float waxLog2) noexcept {
 	return static_cast<double>(waxLog2) >= kWaxLog2Max - 1.0e-6;
 }
-[[nodiscard]] inline double waxSecondsOf(Wick wick, float waxLog2) noexcept {
-	if (waxHolds(waxLog2) && wick == Wick::Melt) {
-		return kMeltTopSeconds;
+[[nodiscard]] inline double waxSecondsOf(Wick wick, float waxLog2, double stepSeconds) noexcept {
+	if (waxClocked(waxLog2) && wick == Wick::Melt) {
+		return stepSeconds;
 	}
 	return std::exp2(std::clamp(static_cast<double>(waxLog2), kWaxLog2Min, kWaxLog2Max));
 }
-/// A HELD MOMENT IS HELD UNTIL THE NEXT LIGHT: at Wax's top in Freeze a light lets every held layer go, over
-/// kHoldLetGoSeconds (-60 dB), as the new catch takes its place.
-inline constexpr double kHoldLetGoSeconds = 1.5;
+/// THE CLOCK's STEP, seconds: Rate's division at the song's tempo (kFallbackSecondsPerBeat without one).
+[[nodiscard]] inline double clockStepSecondsOf(int rate, double secondsPerBeat) noexcept {
+	const int r = std::clamp(rate, 0, static_cast<int>(device::kDivisionCount) - 1);
+	return device::kDivisionBeats[static_cast<size_t>(r)] * (secondsPerBeat > 0.0 ? secondsPerBeat : kFallbackSecondsPerBeat);
+}
 /// SOAK: each hop the newest frozen layer takes a share a of the input's spectrum, its power (1 - a) P + a |X|^2, a =
 /// 1 - exp(-dt / soakSecondsOf(soak, loud)), `loud` the input's slow level over kSoakFull (held at 1); silent, none.
 /// At full Soak and a loud input the time constant is kSoakFastestSeconds, an eighth of the way down, eight times it.
@@ -717,8 +721,8 @@ inline constexpr fx::ParamDesc kParamDescs[] = {
 	 .min = 0.0, .max = static_cast<double>(device::kDivisionCount) - 1.0, .def = static_cast<double>(kDefaultRate),
 	 .stepped = true, .unit = fx::ParamUnit::Choice, .names = device::kDivisionNames,
 	 .modulatable = false, .offsetsMayLeaveRange = false,
-	 .tooltip = "How often the clock lights the candle, on the song's grid",
-	 .gateControl = kFeedClockControl, .gateMask = kFeedOn, .shortName = "Rate"},
+	 .tooltip = "The Clock: a step of the song's grid — how often the Clock lights the candle, and at Burn's top how long "
+	            "the wax lasts", .shortName = "Clock"},
 	{.key = "candle_poisson", .name = "Wax Poisson",
 	 .min = 0.0, .max = 1.0, .def = 0.0, .stepped = true, .unit = fx::ParamUnit::Choice, .names = kOffOnNames,
 	 .modulatable = false, .offsetsMayLeaveRange = false,
@@ -755,8 +759,9 @@ inline constexpr fx::ParamDesc kParamDescs[] = {
 	{.key = "candle_wax", .name = "Wax Burn",
 	 .min = kWaxLog2Min, .max = kWaxLog2Max, .def = kWaxLog2Default, .stepped = false,
 	 .unit = fx::ParamUnit::LogSeconds, .names = {}, .modulatable = true, .offsetsMayLeaveRange = false,
-	 .tooltip = "How long the wax lasts before it is spent. At the top a frozen moment never burns away. In Stop, how long "
-	            "a hit holds the tape stopped — at the top, until the next hit", .shortName = "Burn"},
+	 .tooltip = "How long the wax lasts before it is spent. At the top, Clock: one step of the Clock (the song's grid) — a "
+	            "frozen moment held to the next line and let go over a step, a melt a step long, a stop held to the next "
+	            "line. In Stop, how long a hit holds the tape stopped", .shortName = "Burn"},
 	{.key = "candle_drip", .name = "Wax Drip",
 	 .min = 0.0, .max = 1.0, .def = 0.3, .stepped = false, .unit = fx::ParamUnit::Percent, .names = {},
 	 .modulatable = true, .offsetsMayLeaveRange = false,

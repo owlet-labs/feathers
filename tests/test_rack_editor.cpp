@@ -9208,11 +9208,11 @@ TEST_CASE("Candle's card: inside itself, nothing overlapping, the wick's own box
 			CHECK(widest > 0.0f);
 			CHECK(widest <= box->width() - 4.0f);
 		}
-		// THE ENDS' WORDS: Wax at its top is a hold, Restart at its bottom a cut (the engine's text ops).
+		// THE ENDS' WORDS: Burn at its top is the Clock, Restart at its bottom a cut (the engine's text ops).
 		f.bridge.setField(id, static_cast<size_t>(cdl::Param::Wax), static_cast<float>(cdl::kWaxLog2Max));
 		f.bridge.setField(id, static_cast<size_t>(cdl::Param::Restart), static_cast<float>(cdl::kRestartLog2Min));
 		f.bridge.drain();
-		CHECK(dynamic_cast<ui::ValueBox*>(card->widgetForTest(cdl::Param::Wax))->readout() == "Hold");
+		CHECK(dynamic_cast<ui::ValueBox*>(card->widgetForTest(cdl::Param::Wax))->readout() == "Clock");
 		CHECK(dynamic_cast<ui::ValueBox*>(card->widgetForTest(cdl::Param::Restart))->readout() == "Cut");
 	}
 	// A CHANGE OF WICK UNDER AN OPEN CARD swaps the box at the next update.
@@ -9231,6 +9231,39 @@ TEST_CASE("Candle's card: inside itself, nothing overlapping, the wick's own box
 	CHECK(card->updateContent());
 	CHECK_FALSE(card->widgetForTest(cdl::Param::Splat)->isVisible());
 	CHECK(card->widgetForTest(cdl::Param::Restart)->isVisible());
+}
+
+TEST_CASE("Candle's window: the Clock box greys unless the Clock lights the candle or Burn is at its top; each mixer channel's name chip greys its knob") {
+	namespace cdl = fx::candle;
+	Fixture f;
+	const DeviceInstanceId id = f.add(cdl::kTraits.tag);
+	REQUIRE(id != kNoInstance);
+	ui::WidgetRegistry registry;
+	ui::CandleExpanded window(f.bridge, registry, id);
+	window.setBounds(0, 0, window.minimumSize().x, window.minimumSize().y);
+	window.resized();
+	const auto clockBox = [&] { return dynamic_cast<ui::ValueBox*>(window.widgetForTest(cdl::Param::Rate)); };
+	REQUIRE(clockBox() != nullptr);
+	(void)window.updateContent();
+	CHECK_FALSE(clockBox()->enabled());
+	f.bridge.setField(id, static_cast<size_t>(cdl::Param::FeedClock), 1.0f);
+	f.bridge.drain();
+	(void)window.updateContent();
+	CHECK(clockBox()->enabled());
+	f.bridge.setField(id, static_cast<size_t>(cdl::Param::FeedClock), 0.0f);
+	f.bridge.setField(id, static_cast<size_t>(cdl::Param::Wax), static_cast<float>(cdl::kWaxLog2Max));
+	f.bridge.drain();
+	(void)window.updateContent();
+	CHECK(clockBox()->enabled());
+	// A CHANNEL OFF: its level knob greyed, its chip still there to turn it back on.
+	auto* noise = dynamic_cast<ui::Knob*>(window.widgetForTest(cdl::Param::Noise));
+	REQUIRE(noise != nullptr);
+	CHECK(noise->active());
+	f.bridge.setField(id, static_cast<size_t>(cdl::Param::NoiseOn), 0.0f);
+	f.bridge.drain();
+	(void)window.updateContent();
+	CHECK_FALSE(noise->active());
+	CHECK(window.widgetForTest(cdl::Param::NoiseOn)->isVisible());
 }
 
 TEST_CASE("Candle's window: every control, inside it, nothing overlapping, each where its gate says, by Wick and Kind") {

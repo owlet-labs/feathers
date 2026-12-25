@@ -106,6 +106,7 @@ private:
 	void layOut();
 	void refreshHp();
 	void refreshChannels();
+	void refreshClock();
 	[[nodiscard]] int stateKey() const;
 
 	backplane::DeviceHost& host_;

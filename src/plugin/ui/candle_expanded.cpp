@@ -48,7 +48,7 @@ CandleExpanded::CandleExpanded(backplane::DeviceHost& host, WidgetRegistry& regi
 	notes_ = std::make_unique<SwitchChip>(control(cdl::Param::FeedNotes), "Notes");
 	clock_ = std::make_unique<SwitchChip>(control(cdl::Param::FeedClock), "Clock");
 	poisson_ = std::make_unique<SwitchChip>(control(cdl::Param::Poisson), "Poisson");
-	rate_ = std::make_unique<ValueBox>(control(cdl::Param::Rate), "Rate");
+	rate_ = std::make_unique<ValueBox>(control(cdl::Param::Rate), "Clock");
 	catch_ = candleBox(control(cdl::Param::Catch), "Catch");
 	soak_ = knob(cdl::Param::Soak, "Soak");
 	restart_ = candleBox(control(cdl::Param::Restart), "Restart");
@@ -219,7 +219,7 @@ void CandleExpanded::layOut() {
 
 	// WICK: what becomes wax and the wick's own controls (Catch in Freeze; Restart, Stop Time and Back in Stop, Restart in
 	// Catch's cell, Back under Stop Time). LIGHT: what lights it — the Trig, Marble Run's feeds (Hits and Notes in one
-	// cell, Clock and its Poisson in the next) and the clock's Rate. HEAD: where around you.
+	// cell, Clock and its Poisson in the next); the Clock's step is the master strip's. HEAD: where around you.
 	wickY_ = y;
 	y += kLabelHeight;
 	const float boxY = y + (kCellHeight - ValueBox::kHeight) * 0.5f;
@@ -247,9 +247,7 @@ void CandleExpanded::layOut() {
 	clock_->setBounds(lightX_ + 2.0f * kCell + 4.0f, pairTop, kCell - 8.0f, SwitchChip::kHeight);
 	poisson_->setBounds(lightX_ + 2.0f * kCell + 4.0f, pairLow, kCell - 8.0f, SwitchChip::kHeight);
 	poisson_->setVisible(isLive(cdl::Param::Poisson));
-	rate_->setBounds(lightX_ + 3.0f * kCell, boxY, kCell - 6.0f, ValueBox::kHeight);
-	rate_->setVisible(isLive(cdl::Param::Rate));
-	headX_ = lightX_ + 4.0f * kCell + kGroupGap;
+	headX_ = lightX_ + 3.0f * kCell + kGroupGap;
 	halo_->setBounds(headX_, y, kCell, kCellHeight);
 	y += kCellHeight + kRowGap;
 
@@ -316,7 +314,13 @@ void CandleExpanded::layOut() {
 	smokeLevel_->setBounds(mixerX_ + 4.0f * kCell, y, kCell, kCellHeight);
 	smokeLevel_->setVisible(isLive(cdl::Param::SmokeLevel));
 	noise_->setBounds(mixerX_ + 5.0f * kCell, y, kCell, kCellHeight);
-	seed_->setBounds(left, y + (kCellHeight - ValueBox::kHeight) * 0.5f, kCell - 6.0f, ValueBox::kHeight);
+	// SEED AND THE CLOCK, two boxes in one cell: the Clock is the song's grid step, for the lights and for Burn's top,
+	// so it sits with the device's own settings, not in LIGHT.
+	{
+		const float top = y + 0.5f * (kCellHeight - 2.0f * ValueBox::kHeight - kStackGap);
+		seed_->setBounds(left, top, kCell - 6.0f, ValueBox::kHeight);
+		rate_->setBounds(left, top + ValueBox::kHeight + kStackGap, kCell - 6.0f, ValueBox::kHeight);
+	}
 	mix_->setBounds(left + width - kCell, y, kCell, kCellHeight);
 	const float hpX = left + width - 2.0f * kCell - kGroupGap;
 	const float hpTop = y + 0.5f * (kCellHeight - kPillHeight - kStackGap - SwitchChip::kHeight);
@@ -326,8 +330,16 @@ void CandleExpanded::layOut() {
 		nameChips_[i]->setVisible(isLive(namedParams_[i])); // Smoke's in Stop: gated with its knob
 	}
 	refreshChannels();
+	refreshClock();
 	subThru_->setBounds(hpX + 4.0f, hpTop + kPillHeight + kStackGap, kCell - 8.0f, SwitchChip::kHeight);
 	refreshHp();
+}
+
+void CandleExpanded::refreshClock() {
+	// THE CLOCK IS HEARD while the Clock lights it or Burn is at its top (the Clock): else greyed.
+	const bool clocking = host_.fieldAt(device_, static_cast<size_t>(cdl::Param::FeedClock)) >= 0.5f
+	                      || cdl::waxClocked(host_.fieldAt(device_, static_cast<size_t>(cdl::Param::Wax)));
+	rate_->setEnabled(clocking);
 }
 
 void CandleExpanded::refreshChannels() {
@@ -359,6 +371,7 @@ bool CandleExpanded::updateContent() {
 	}
 	refreshHp(); // Sub Thru greyed while there is no filter or no dry
 	refreshChannels();
+	refreshClock();
 	const bool kinds = noiseKind_->refresh();
 	const bool filters = noiseFilter_->refresh();
 	const bool grits = grit_->refresh();
@@ -380,7 +393,7 @@ void CandleExpanded::draw(visage::Canvas& canvas) {
 	canvas.setColor(kMuted);
 	const visage::Font label = font(kKnobLabelSize);
 	canvas.text("WICK", label, visage::Font::kLeft, kPad, wickY_, 5.0f * kCell, kLabelHeight);
-	canvas.text("LIGHT", label, visage::Font::kLeft, lightX_, wickY_, 4.0f * kCell, kLabelHeight);
+	canvas.text("LIGHT", label, visage::Font::kLeft, lightX_, wickY_, 3.0f * kCell, kLabelHeight);
 	canvas.text("HEAD", label, visage::Font::kLeft, headX_, wickY_, kCell, kLabelHeight);
 	canvas.text("MELT", label, visage::Font::kLeft, kPad, meltY_, 4.0f * kCell, kLabelHeight);
 	canvas.text("BLOBS", label, visage::Font::kLeft, blobsX_, meltY_, 3.0f * kCell, kLabelHeight);

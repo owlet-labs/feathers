@@ -141,7 +141,7 @@ private:
 		double running = 0.0;  ///< of that, the power that moved
 		bool smoke = false;    ///< it carries smoke
 		double place = 0.0;    ///< a droplet's place on the turning pool, 0..1 of a turn
-		bool letGo = false;    ///< a held layer a later light let go: it fades over kHoldLetGoSeconds
+		bool letGo = false;    ///< a held layer a light or a grid line let go (Burn's Clock): it fades over a step
 		double fallen = 0.0;   ///< a blob's octaves fallen since it broke off, the power's mean
 	};
 	/// A CLICK OF THE RECORD's: a decaying sinusoid, z rotating and shrinking by c each sample, its imaginary part heard.
@@ -406,6 +406,9 @@ private:
 	int64_t lastStep_ = 0;
 	int clockRate_ = -1;
 	bool resyncPending_ = true;
+	bool lineCrossed_ = false; ///< a grid line since the last hop
+	[[nodiscard]] double secondsPerBeat() const noexcept { return clock_.haveTempo() ? clock_.secondsPerBeat : kFallbackSecondsPerBeat; }
+	[[nodiscard]] double clockStepSeconds() const noexcept { return clockStepSecondsOf(target_.rate, secondsPerBeat()); }
 	fx::NoteOnsets notes_ {};
 	dsp::RandomEvents poisson_ {}; ///< the clock's lights under Poisson, its own stream from the seed
 	bool lightPending_ = false;

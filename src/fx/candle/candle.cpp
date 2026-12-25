@@ -293,6 +293,7 @@ void Candle::reset() noexcept {
 	blobShare_ = blobLevelWas_ = 0.0;
 	beats_ = 0.0;
 	lastStep_ = 0;
+	lineCrossed_ = false;
 	clockRate_ = -1;
 	resyncPending_ = true;
 	notes_ = {};
@@ -654,12 +655,13 @@ void Candle::moveLayer(int index, double accel, double dt) noexcept {
 	default: {
 		const Wick w = static_cast<Wick>(std::clamp(target_.wick, 0, static_cast<int>(kWicks) - 1));
 		const Wick heard = w == Wick::Stop ? Wick::Freeze : w;
-		wax = waxHolds(target_.wax) && heard == Wick::Freeze ? 0.0 : waxSecondsOf(heard, target_.wax);
+		const double step = clockStepSeconds();
+		wax = waxClocked(target_.wax) && heard == Wick::Freeze ? 0.0 : waxSecondsOf(heard, target_.wax, step);
 		if (l.kind == Kind::Blob) {
 			wax = 0.0; // A CLUMP KEEPS ITS LEVEL as it falls: it gives it all to its splat
 		}
 		if (l.letGo) {
-			wax = wax > 0.0 ? std::min(wax, kHoldLetGoSeconds) : kHoldLetGoSeconds;
+			wax = wax > 0.0 ? std::min(wax, step) : step; // LET GO: over a clock step
 		}
 		break;
 	}
@@ -953,7 +955,7 @@ void Candle::startMelt() noexcept {
 		return;
 	}
 	const double dt = static_cast<double>(hop_) / sampleRate_;
-	const double wax = waxSecondsOf(Wick::Melt, target_.wax);
+	const double wax = waxSecondsOf(Wick::Melt, target_.wax, clockStepSeconds());
 	const double slice = meltSliceSeconds(wax);
 	Layer& l = layers_[static_cast<size_t>(idx)];
 	l = Layer {};
@@ -977,8 +979,8 @@ void Candle::frame(bool lit) noexcept {
 		if (gathering_ >= 0) {
 			release(gathering_);
 		}
-		// AT THE HOLD, THE NEXT LIGHT LETS THE HELD GO: what it catches takes the held moment's place.
-		if (waxHolds(target_.wax)) {
+		// AT BURN's CLOCK, A LIGHT LETS THE HELD GO too: what it catches takes the held moment's place.
+		if (waxClocked(target_.wax)) {
 			for (Layer& l : layers_) {
 				if (l.kind == Kind::Wax) {
 					l.letGo = true;
@@ -1003,6 +1005,16 @@ void Candle::frame(bool lit) noexcept {
 			gathering_ = idx;
 		}
 	}
+	// AT BURN's CLOCK, A GRID LINE LETS GO what was caught half a step ago and more.
+	if (wick == Wick::Freeze && lineCrossed_ && waxClocked(target_.wax)) {
+		const double half = 0.5 * clockStepSeconds();
+		for (Layer& l : layers_) {
+			if (l.kind == Kind::Wax && l.age >= half) {
+				l.letGo = true;
+			}
+		}
+	}
+	lineCrossed_ = false;
 	if (wick == Wick::Melt && gathering_ < 0) {
 		startMelt();
 	}
@@ -1327,8 +1339,15 @@ void Candle::stopLight(bool fromHit) noexcept {
 	stopHeld_ = true;
 	++lights_;
 	if (fromHit) {
-		stopHold_ = waxHolds(target_.wax) ? -1
-		                                   : static_cast<int64_t>(std::lround(std::exp2(static_cast<double>(target_.wax)) * sampleRate_));
+		// AT BURN's CLOCK, HELD TO THE NEXT GRID LINE (a whole step when the light is on one).
+		if (waxClocked(target_.wax)) {
+			const double div = device::kDivisionBeats[static_cast<size_t>(std::max(0, clockRate_))];
+			const double next = (std::floor(beats_ / div + 1.0e-9) + 1.0) * div;
+			stopHold_ = std::max<int64_t>(1, static_cast<int64_t>(std::lround((next - beats_) * secondsPerBeat() * sampleRate_)));
+		}
+		else {
+			stopHold_ = static_cast<int64_t>(std::lround(std::exp2(static_cast<double>(target_.wax)) * sampleRate_));
+		}
 	}
 	else {
 		stopHold_ = 0;
@@ -1704,6 +1723,7 @@ void Candle::processFrames(float* left, float* right, int frames, bool mono) noe
 		const bool sounding = std::max(onsetFast_, std::fabs(mid)) > kClockFloor;
 		if (step != lastStep_) {
 			lastStep_ = step;
+			lineCrossed_ = true;
 			hit = hit || (target_.feedClock && !target_.poisson && sounding);
 		}
 		if (target_.feedClock && target_.poisson && poisson_.next(poissonSettings) != 0.0f && sounding) {
@@ -2474,7 +2494,7 @@ bool formatText(size_t control, double value, const device::TextView&, char* out
 		return true;
 	};
 	switch (static_cast<Param>(control)) {
-	case Param::Wax: return value >= kWaxLog2Max - 1.0e-6 ? say("Hold") : false;
+	case Param::Wax: return value >= kWaxLog2Max - 1.0e-6 ? say("Clock") : false;
 	case Param::Restart: return value <= kRestartLog2Min + 1.0e-6 ? say("Cut") : false;
 	case Param::Pool: return value <= kPoolLog2Min + 1.0e-6 ? say("Off") : false;
 	default: return false;

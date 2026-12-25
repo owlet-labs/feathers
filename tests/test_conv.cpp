@@ -607,6 +607,7 @@ TEST_CASE("an impulse path that names a FIFO with a writer streaming into it rea
 	struct sigaction pipeWas {};
 	::sigaction(SIGPIPE, &ignorePipe, &pipeWas);
 	std::atomic<bool> stop { false };
+	std::atomic<bool> writerDone { false };
 	std::thread writer([&] {
 		// A READER THAT HAS GONE (the loader refuses without reading, and closes) MAKES A WRITE RAISE SIGPIPE, which would end the whole TEST process
 		// when this thread's write is the first to notice: block it on this thread, so the write returns EPIPE, which is this writer's normal end.
@@ -616,6 +617,7 @@ TEST_CASE("an impulse path that names a FIFO with a writer streaming into it rea
 		pthread_sigmask(SIG_BLOCK, &pipeSignal, nullptr);
 		const int fd = ::open(path.c_str(), O_WRONLY | O_CLOEXEC); // blocks until a reader opens
 		if (fd < 0) {
+			writerDone = true;
 			return;
 		}
 #if defined(__APPLE__)
@@ -628,20 +630,24 @@ TEST_CASE("an impulse path that names a FIFO with a writer streaming into it rea
 			}
 		}
 		::close(fd);
+		writerDone = true;
 	});
 	IrReadReport report;
 	auto done = std::async(std::launch::async, [&] { return loadIrFile(path, 48000.0, {}, &report); });
 	const bool returned = done.wait_for(std::chrono::seconds(5)) == std::future_status::ready;
 	stop = true;
-	// open a reader that drains, so the writer thread can end whatever the loader did
+	// HOLD A DRAINING READER OPEN UNTIL THE WRITER HAS ENDED. The writer may not have reached its `open` yet (the loader
+	// refuses a FIFO without waiting for one), and a reader opened and closed before then would leave it blocked for ever.
 	const int rd = ::open(path.c_str(), O_RDONLY | O_NONBLOCK | O_CLOEXEC);
-	if (rd >= 0) {
+	while (rd >= 0 && !writerDone.load()) {
 		char sink[4096];
-		for (int i = 0; i < 100 && ::read(rd, sink, sizeof sink) != 0; ++i) {
+		if (::read(rd, sink, sizeof sink) <= 0) {
+			std::this_thread::sleep_for(std::chrono::milliseconds(1));
 		}
+	}
+	if (rd >= 0) {
 		::close(rd);
 	}
-	releaseFifo(path);
 	writer.join();
 	::sigaction(SIGPIPE, &pipeWas, nullptr);
 	const LoadedIr ir = done.get();

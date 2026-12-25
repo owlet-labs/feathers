@@ -382,6 +382,11 @@ const device::AudioOps kAudioOps {
 		        if (ops.gateHeld && !note.gate) {
 			        ops.voice.release();
 		        }
+		        // A KEY STRUCK AFTER THE LAST ONE LET GO is a new note for a Sample, on a voice the host kept (Legato reuses it, a One-shot holds it): the read begins again at the play point. A key struck over a
+		        // HELD one never sees the gate fall, so a legato move goes on as it did. (The Sampler's `setNoteContext` does the same; so does the FM Rack's gate edge.)
+		        else if (note.gate && !ops.gateHeld && ops.state.kind == static_cast<int>(Kind::Sample) && ops.voice.started()) {
+			        ops.begin();
+		        }
 	        }
 	        ops.gateHeld = note.gate;
         },

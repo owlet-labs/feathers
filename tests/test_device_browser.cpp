@@ -211,6 +211,8 @@ TEST_CASE("every registered device files under the category it was assigned") {
 		{ "Pond", device::Category::TimeSpace },
 		// MARBLE RUN (2026-12-23): a bouncing-ball stutter, each landing a replay of the slice its marble carries — Time & Space.
 		{ "Marble Run", device::Category::TimeSpace },
+		// CANDLE (2026-12-24): the spectrum melts down in pitch, and a tape stop — the wax and the tape both fall in pitch.
+		{ "Wax", device::Category::Pitch },
 		{ "SKLITTER", device::Category::RhythmGlitch }, { "Automod", device::Category::ModulationFx },
 		{ "Waypoint", device::Category::FilterEq }, { "Bus Utility", device::Category::Utility },
 		{ "Harm", device::Category::Oscillators },       { "Chain", device::Category::Containers },

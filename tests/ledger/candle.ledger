@@ -1,0 +1,75 @@
+# Schema ledger for candle (backlog JF, split per device by NY.1). Checked by tests/test_state_ledger.cpp, whose banner says what each
+# difference means: a new line is pasted, a harmless change is refreshed (FEATHERS_LEDGER_WRITE=1), a MEANING change is a new key or a schema bump.
+device candle - schema=1
+param candle candle_enabled unit=choice choice=Off|On
+param candle candle_wick unit=choice choice=Freeze|Melt|Stop
+param candle candle_hits unit=choice choice=Off|On
+param candle candle_clock unit=choice choice=Off|On
+param candle candle_notes unit=choice choice=Off|On
+param candle candle_rate unit=choice choice=1/64|1/64.|1/64T|1/32|1/32.|1/32T|1/16|1/16.|1/16T|1/8|1/8.|1/8T|1/4|1/4.|1/4T|1/2|1/2.|1/2T|1 bar|1 bar.|1 barT|2 bar|2 bar.|2 barT|4 bar|4 bar.|4 barT
+param candle candle_poisson unit=choice choice=Off|On
+param candle candle_trig unit=percent min=0 max=1 stepped=0
+param candle candle_catch unit=log_seconds min=-6.643856189774724 max=0 stepped=0
+param candle candle_soak unit=percent min=0 max=1 stepped=0
+param candle candle_restart unit=log_seconds min=-5.643856189774724 max=2 stepped=0
+param candle candle_heat unit=percent min=0 max=1 stepped=0
+param candle candle_stop_time unit=log_seconds min=-3.643856189774724 max=2 stepped=0
+param candle candle_wax unit=log_seconds min=-3.321928094887362 max=4.906890595608519 stepped=0
+param candle candle_drip unit=percent min=0 max=1 stepped=0
+param candle candle_smear unit=percent min=0 max=1 stepped=0
+param candle candle_blobs unit=percent min=0 max=1 stepped=0
+param candle candle_blob_size unit=percent min=0 max=1 stepped=0
+param candle candle_splat unit=percent min=0 max=1 stepped=0
+param candle candle_pool_track unit=choice choice=Off|On
+param candle candle_pool unit=log_hertz min=4.321928094887362 max=10.965784284662087 stepped=0
+param candle candle_smoke unit=percent min=0 max=1 stepped=0
+param candle candle_halo unit=percent min=0 max=1 stepped=0
+param candle candle_flicker unit=percent min=0 max=1 stepped=0
+param candle candle_level_dry unit=percent min=0 max=1 stepped=0
+param candle candle_level_wax unit=percent min=0 max=1 stepped=0
+param candle candle_level_blobs unit=percent min=0 max=1 stepped=0
+param candle candle_level_splat unit=percent min=0 max=2 stepped=0
+param candle candle_level_smoke unit=percent min=0 max=1 stepped=0
+param candle candle_noise unit=percent min=0 max=1 stepped=0
+param candle candle_dry_on unit=choice choice=Off|On
+param candle candle_wax_on unit=choice choice=Off|On
+param candle candle_blobs_on unit=choice choice=Off|On
+param candle candle_splat_on unit=choice choice=Off|On
+param candle candle_smoke_on unit=choice choice=Off|On
+param candle candle_noise_on unit=choice choice=Off|On
+param candle candle_play unit=choice choice=Off|On
+param candle candle_noise_attack unit=log_seconds min=-9.965784284662087 max=0 stepped=0
+param candle candle_noise_decay unit=log_seconds min=-5.643856189774724 max=3 stepped=0
+param candle candle_noise_kind unit=choice choice=Crackle|Digicrack|Hiss|Rumble|Sputter|Record
+param candle candle_noise_crackle unit=percent min=0 max=1 stepped=0
+param candle candle_noise_digicrack unit=percent min=0 max=1 stepped=0
+param candle candle_noise_hiss unit=percent min=0 max=1 stepped=0
+param candle candle_noise_rumble unit=percent min=0 max=1 stepped=0
+param candle candle_noise_sputter unit=percent min=0 max=1 stepped=0
+param candle candle_noise_record unit=percent min=0 max=1 stepped=0
+param candle candle_noise_filter unit=choice choice=Open|Low|Band|High|Phone
+param candle candle_noise_filter_low unit=number min=-8388608 max=8388608 stepped=0
+param candle candle_noise_filter_band unit=number min=-8388608 max=8388608 stepped=0
+param candle candle_noise_filter_high unit=number min=-8388608 max=8388608 stepped=0
+param candle candle_noise_filter_phone unit=number min=-8388608 max=8388608 stepped=0
+param candle candle_noise_grit unit=choice choice=Warm|Fuzz|Crush|Decimate
+param candle candle_grit_warm unit=number min=-8388608 max=8388608 stepped=0
+param candle candle_grit_fuzz unit=number min=-8388608 max=8388608 stepped=0
+param candle candle_grit_crush unit=number min=-8388608 max=8388608 stepped=0
+param candle candle_grit_decimate unit=number min=-8388608 max=8388608 stepped=0
+param candle candle_tone_on unit=choice choice=Noise|All
+param candle candle_noise_density unit=percent min=0 max=1 stepped=0
+param candle candle_noise_size unit=percent min=0 max=1 stepped=0
+param candle candle_noise_ambient unit=percent min=0 max=1 stepped=0
+param candle candle_cut unit=percent min=0 max=1 stepped=0
+param candle candle_wear unit=percent min=0 max=1 stepped=0
+param candle candle_wow unit=percent min=0 max=1 stepped=0
+param candle candle_back unit=choice choice=Off|On
+param candle candle_hp_wet unit=log_hertz min=4.321928094887362 max=12.965784284662087 stepped=0
+param candle candle_sub_thru unit=choice choice=Off|On
+param candle candle_mix unit=percent min=0 max=1 stepped=0
+param candle candle_dub unit=choice choice=Mix|Dub
+param candle candle_seed unit=number min=0 max=9999 stepped=1
+retired candle candle_noise_width 2026-12-24 the noise's width, in the Shape cell; its place there went to Ambient, the bed's level
+retired candle candle_noise_filter_open 2026-12-24 Open's own value, a gentle top; Open is now no filter, and has no value
+retired candle candle_noise_shape 2026-12-24 which of Density, Size and Width the Shape cell edited; the three are one stack of pills now, each always shown

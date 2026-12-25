@@ -1446,6 +1446,14 @@ target_include_directories(test_fx_marble PRIVATE ${CMAKE_SOURCE_DIR}/libs/docte
 target_compile_options(test_fx_marble PRIVATE ${FEATHERS_FP_EXACT})
 add_test(NAME fx-marble COMMAND test_fx_marble)
 
+# CANDLE — the drip law on every layer's wax, a frozen moment's level and pitch, Melt's steady level, the pool, the
+# smoke, Halo's ears, blobs and their splats, the Stop wick's brake and spin against the closed form, the tail's end.
+add_executable(test_fx_candle test_fx_candle.cpp)
+target_link_libraries(test_fx_candle PRIVATE feathers-fx feathers-warnings)
+target_include_directories(test_fx_candle PRIVATE ${CMAKE_SOURCE_DIR}/libs/doctest ${CMAKE_CURRENT_SOURCE_DIR})
+target_compile_options(test_fx_candle PRIVATE ${FEATHERS_FP_EXACT})
+add_test(NAME fx-candle COMMAND test_fx_candle)
+
 # NOISE (backlog MZ) — the tilt's slope per octave against the target, the impulses' rate by count (the shared
 # random-event core and the device), the seed's determinism, the filter's corner, the bit-exact pass-through.
 add_executable(test_fx_noise test_fx_noise.cpp)

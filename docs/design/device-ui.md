@@ -73,6 +73,14 @@ carries from device to device so it is learned once.
 A control shows its choices before one is applied, so no control that cycles through values on click.
 Reuse a widget before drawing a new one.
 
+**A setting with kinds is a kind and a value per kind, never one knob whose travel crosses kinds.** When a control picks
+among kinds (a filter's type, a material, a kind of dirt) and each kind has its own amount, declare the kind as a
+Choice with `modeCell` and give every kind its own value control gated on it (`ModeValueCell` seats them as one knob).
+Each value is unbounded, a drag window heard as a sweep that goes there and back, so turning it never runs off an
+end and never rolls into the next kind; switching kinds keeps each kind's own setting. Marble Run's Clack Material and
+Candle's noise Filter and Grit are the pattern. A zoned knob (`zones`), where one value's travel is cut into kinds, is
+only for a coordinate whose zones are meant to be walked through in one gesture.
+
 ## Honesty
 - A control is enabled only if it changes sound through a real parameter. Check the engine.
 - Greyed means something on the same face would wake it. A control only an engine switch could wake is not
@@ -86,6 +94,18 @@ the last slot is always the one reached for most.
 |---|---|
 | Effects | High pass, Sub Thru, Width, Wet gain, **Mix** |
 | Sound sources | High pass, Width, Pan, **Level** |
+
+A knob whose name is a switch (`NameChip`, `plugin/ui/name_chip.h`) puts a switch chip where the knob prints
+its name: the name on it, lit while on. Use it for an on/off that belongs to one knob, to save a cell. A mixer
+channel's on/off is one: off, its level greys and the engine skips that channel's work. Mix's Dub is another: the
+chip reads Mix, and pressed it lights and reads Dub. Under Dub the dry stays whole and Mix sets how much wet goes in
+beside it, as a send (the Delay's Dub). The chip is the knob's child: the knob keeps every drag on its face, and the
+chip takes a press on the name.
+
+High pass and Sub Thru share one cell: a fader pill for the corner, its value printed at the pill's end, and the
+Sub Thru chip under it. Sub Thru is greyed while there is no filter or no dry to give back. Wax's window does this;
+the other devices still use the two-cell knob and chip, and move to the one cell when their windows are next laid
+out.
 
 ## Terrain traits
 A trait bends the terrain's value and overrides it completely at either end of its travel. Show traits as

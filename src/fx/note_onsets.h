@@ -83,11 +83,15 @@ public:
 	[[nodiscard]] int dueAt(int pos) noexcept {
 		int n = 0;
 		while (head_ < queued_ && static_cast<int64_t>(queue_[head_].timeSamples) - base_ <= pos) {
+			lastKey_ = queue_[head_].key;
 			++head_;
 			++n;
 		}
 		return n;
 	}
+	/// THE KEY OF THE LAST NOTE-ON `dueAt` COUNTED, -1 before any — for a device that follows the played note (Wax's
+	/// Pool, tracked).
+	[[nodiscard]] int lastKey() const noexcept { return lastKey_; }
 
 	/// AT THE CALL's END: what is left waits for the next one.
 	void end(int frames) noexcept {
@@ -113,6 +117,7 @@ private:
 	int phase_ = -1;
 	int base_ = 0;
 	bool known_ = false;
+	int lastKey_ = -1;
 	uint64_t staleDropped_ = 0;
 };
 

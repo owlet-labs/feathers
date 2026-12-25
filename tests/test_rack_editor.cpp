@@ -88,6 +88,9 @@
 #include "plugin/ui/marble_card.h"
 #include "plugin/ui/marble_expanded.h"
 #include "fx/marble/marble_types.h"
+#include "plugin/ui/candle_card.h"
+#include "plugin/ui/candle_expanded.h"
+#include "fx/candle/candle_types.h"
 #include "rack/rack_bridge.h"
 #include "rack/rack_engine.h"
 
@@ -9057,4 +9060,799 @@ TEST_CASE("Marble Run under Twist draws every obstacle at its share, and each ki
 	// AND THE PICTURE BACK TO ONE: Bumpers alone, at the whole Amount
 	CHECK(view->spansOf(0).size() == 1);
 	CHECK(view->bumperHeight() == doctest::Approx(std::max(3.0, mbl::bumperOf(0.0f, kAmount).reach * 0.8 * view->rampGap())));
+}
+
+//--------------------------------------------------------------------------------------------------//
+// CANDLE — the card and window geometry the UI guide asks for, in every Wick, the candle's handles from their values //
+// to the picture and back, and the picture's model read from the engine's readings.                                 //
+//--------------------------------------------------------------------------------------------------//
+
+namespace {
+
+/// A HOST THAT ANSWERS THE READINGS A CASE GIVES IT, and forwards the rest to a rack bridge: the picture reads what the
+/// engine would publish, without an engine running.
+struct CandleReadingHost final : backplane::DeviceHost {
+	rack::RackBridge& rest;
+	std::vector<float> readings = std::vector<float>(static_cast<size_t>(fx::candle::Reading::kCount), 0.0f);
+	explicit CandleReadingHost(rack::RackBridge& r) : rest(r) {}
+	void set(fx::candle::Reading r, size_t offset, float v) { readings[static_cast<size_t>(r) + offset] = v; }
+	const backplane::Axes& axes() const noexcept override { return rest.axes(); }
+	backplane::DeviceView devices() const noexcept override { return rest.devices(); }
+	float fieldAt(DeviceInstanceId d, size_t c) const override { return rest.fieldAt(d, c); }
+	void setField(DeviceInstanceId d, size_t c, float v) override { rest.setField(d, c, v); }
+	size_t fieldsPresentAt(DeviceInstanceId d) const override { return rest.fieldsPresentAt(d); }
+	double sampleRate() const noexcept override { return rest.sampleRate(); }
+	size_t readingCountAt(DeviceInstanceId) const noexcept override { return readings.size(); }
+	float readingAt(DeviceInstanceId, size_t i) const noexcept override { return i < readings.size() ? readings[i] : 0.0f; }
+	float routeAmount(backplane::Source s, backplane::Destination d) const override { return rest.routeAmount(s, d); }
+	void setRouteAmount(backplane::Source s, backplane::Destination d, float a) override { rest.setRouteAmount(s, d, a); }
+	bool routedElsewhere(backplane::Destination d, backplane::Source except) const override {
+		return rest.routedElsewhere(d, except);
+	}
+	void beginRouteGesture() override { rest.beginRouteGesture(); }
+	void endRouteGesture() override { rest.endRouteGesture(); }
+	void forEachRouteFrom(backplane::Source s, void* ctx, void (*f)(void*, backplane::Destination)) const override {
+		rest.forEachRouteFrom(s, ctx, f);
+	}
+	std::string destinationName(backplane::Destination d) const override { return rest.destinationName(d); }
+};
+
+/// WHETHER A CANDLE CONTROL's GATE IS OPEN at this Wick (or Noise Kind), restated from its declaration's mask.
+bool candleLive(rack::RackBridge& bridge, DeviceInstanceId id, fx::candle::Param p) {
+	const device::ParamDesc& d = fx::candle::kParamDescs[static_cast<size_t>(p)];
+	if (d.gateControl < 0) {
+		return true;
+	}
+	const int v = static_cast<int>(std::lround(bridge.fieldAt(id, static_cast<size_t>(d.gateControl))));
+	return ((d.gateMask >> v) & 1u) != 0;
+}
+
+ui::CandleCard* candleCardOf(Fixture& f, DeviceInstanceId id) {
+	return dynamic_cast<ui::CandleCard*>(f.editor.cardOfDeviceForTest(id));
+}
+
+} // namespace
+
+TEST_CASE("Candle's card: inside itself, nothing overlapping, the wick's own box by Wick, folded or open") {
+	namespace cdl = fx::candle;
+	for (const int wick : { 0, 1, 2 }) { // Freeze, Melt, Stop
+		for (const bool fold : { false, true }) {
+			CAPTURE(wick);
+			CAPTURE(fold);
+			Fixture f;
+			const DeviceInstanceId id = f.add(cdl::kTraits.tag);
+			REQUIRE(id != kNoInstance);
+			f.bridge.setField(id, static_cast<size_t>(cdl::Param::Wick), static_cast<float>(wick));
+			f.bridge.drain();
+			f.editor.syncCards();
+			f.editor.setBounds(0, 0, rack::RackEditor::kWidth, kEditorHeight);
+			f.editor.resized();
+			ui::CandleCard* card = candleCardOf(f, id);
+			REQUIRE(card != nullptr);
+			if (fold) {
+				card->setFolded(true);
+			}
+			card->updateContent();
+			card->resized();
+			CHECK(geometryFindings(*card, card->width(), card->height()) == 0);
+			if (fold) {
+				continue;
+			}
+			// THE HERO IS THE BIGGEST THING ON THE CARD.
+			const ui::CandleView* view = card->viewForTest();
+			REQUIRE(view != nullptr);
+			for (const visage::Frame* child : card->children()) {
+				if (child != view && child->isVisible()) {
+					CHECK(child->width() * child->height() < view->width() * view->height());
+				}
+			}
+			CHECK(view->height() >= 120.0f);
+			// THE WICK's THREE NAMES FIT THEIR SEGMENTS (the UI guide's "every label fits its box").
+			auto* seg = dynamic_cast<ui::SegmentedControl*>(card->widgetForTest(cdl::Param::Wick));
+			REQUIRE(seg != nullptr);
+			CHECK(seg->labelsFit());
+			// THE KNOB ROW IS THE HOUSE KNOB, and every card control is shown.
+			for (const cdl::Param p : { cdl::Param::Drip, cdl::Param::Blobs, cdl::Param::Halo, cdl::Param::Mix }) {
+				CAPTURE(static_cast<int>(p));
+				CHECK(dynamic_cast<ui::Knob*>(card->widgetForTest(p)) != nullptr);
+				CHECK(card->widgetForTest(p)->isVisible());
+			}
+			for (const cdl::Param p : { cdl::Param::Wick, cdl::Param::Trig, cdl::Param::FeedHits }) {
+				CAPTURE(static_cast<int>(p));
+				CHECK(card->widgetForTest(p)->isVisible());
+			}
+			CHECK(dynamic_cast<ui::TrigPad*>(card->widgetForTest(cdl::Param::Trig)) != nullptr);
+			// THE TOP ROW's BOX: Burn in Freeze and Melt, Stop Time in Stop (its gate), in the same place.
+			const bool stop = wick == static_cast<int>(cdl::Wick::Stop);
+			CHECK(card->widgetForTest(cdl::Param::Wax)->isVisible() == !stop);
+			CHECK(card->widgetForTest(cdl::Param::StopTime)->isVisible() == stop);
+			CHECK(card->widgetForTest(cdl::Param::StopTime)->isVisible() == candleLive(f.bridge, id, cdl::Param::StopTime));
+			// THE WICK's OWN BOX: Catch in Freeze, Splat in Melt, Restart in Stop — one at a time, in the same place.
+			CHECK(card->widgetForTest(cdl::Param::Catch)->isVisible() == (wick == static_cast<int>(cdl::Wick::Freeze)));
+			CHECK(card->widgetForTest(cdl::Param::Splat)->isVisible() == (wick == static_cast<int>(cdl::Wick::Melt)));
+			CHECK(card->widgetForTest(cdl::Param::Restart)->isVisible() == (wick == static_cast<int>(cdl::Wick::Stop)));
+			// CATCH AND RESTART ARE SHOWN ONLY WHERE THEIR GATES ARE OPEN (the honesty rule).
+			CHECK_FALSE((card->widgetForTest(cdl::Param::Catch)->isVisible() && !candleLive(f.bridge, id, cdl::Param::Catch)));
+			CHECK_FALSE((card->widgetForTest(cdl::Param::Restart)->isVisible() && !candleLive(f.bridge, id, cdl::Param::Restart)));
+			// THE HANDLES only while their gates are open: Heat's every wick (in Stop the stop's curve), Pool's Freeze
+			// and Melt.
+			CHECK(view->handleShown(ui::CandleView::Heat) == candleLive(f.bridge, id, cdl::Param::Heat));
+			CHECK(view->handleShown(ui::CandleView::Heat));
+			CHECK(view->handleShown(ui::CandleView::Pool) == (wick != static_cast<int>(cdl::Wick::Stop)));
+			CHECK(view->stopping() == (wick == static_cast<int>(cdl::Wick::Stop)));
+			CHECK(card->widgetForTest(cdl::Param::Noise) == nullptr); // the window's
+		}
+	}
+	// EVERY BOX's READOUT FITS IT, over its whole range (the UI guide's "at its longest value"): each card box swept.
+	{
+		Fixture f;
+		const DeviceInstanceId id = f.add(cdl::kTraits.tag);
+		REQUIRE(id != kNoInstance);
+		f.editor.syncCards();
+		f.editor.setBounds(0, 0, rack::RackEditor::kWidth, kEditorHeight);
+		f.editor.resized();
+		ui::CandleCard* card = candleCardOf(f, id);
+		REQUIRE(card != nullptr);
+		for (const cdl::Param p : { cdl::Param::Wax, cdl::Param::StopTime, cdl::Param::Catch, cdl::Param::Splat, cdl::Param::Restart }) {
+			CAPTURE(static_cast<int>(p));
+			auto* box = dynamic_cast<ui::ValueBox*>(card->widgetForTest(p));
+			REQUIRE(box != nullptr);
+			const device::ParamDesc& d = cdl::kParamDescs[static_cast<size_t>(p)];
+			float widest = 0.0f;
+			for (int i = 0; i <= 64; ++i) {
+				f.bridge.setField(id, static_cast<size_t>(p), static_cast<float>(d.min + (d.max - d.min) * i / 64.0));
+				f.bridge.drain();
+				const std::string text = box->readout();
+				const std::u32string wide(text.begin(), text.end());
+				widest = std::max(widest, ui::font(ui::kKnobReadoutSize).stringWidth(wide));
+			}
+			CHECK(widest > 0.0f);
+			CHECK(widest <= box->width() - 4.0f);
+		}
+		// THE ENDS' WORDS: Burn at its top is the Clock, Restart at its bottom a cut (the engine's text ops).
+		f.bridge.setField(id, static_cast<size_t>(cdl::Param::Wax), static_cast<float>(cdl::kWaxLog2Max));
+		f.bridge.setField(id, static_cast<size_t>(cdl::Param::Restart), static_cast<float>(cdl::kRestartLog2Min));
+		f.bridge.drain();
+		CHECK(dynamic_cast<ui::ValueBox*>(card->widgetForTest(cdl::Param::Wax))->readout() == "Clock");
+		CHECK(dynamic_cast<ui::ValueBox*>(card->widgetForTest(cdl::Param::Restart))->readout() == "Cut");
+	}
+	// A CHANGE OF WICK UNDER AN OPEN CARD swaps the box at the next update.
+	Fixture f;
+	const DeviceInstanceId id = f.add(cdl::kTraits.tag);
+	REQUIRE(id != kNoInstance);
+	f.editor.syncCards();
+	f.editor.setBounds(0, 0, rack::RackEditor::kWidth, kEditorHeight);
+	f.editor.resized();
+	ui::CandleCard* card = candleCardOf(f, id);
+	REQUIRE(card != nullptr);
+	card->updateContent();
+	CHECK(card->widgetForTest(cdl::Param::Splat)->isVisible()); // Melt, the default
+	f.bridge.setField(id, static_cast<size_t>(cdl::Param::Wick), static_cast<float>(cdl::Wick::Stop));
+	f.bridge.drain();
+	CHECK(card->updateContent());
+	CHECK_FALSE(card->widgetForTest(cdl::Param::Splat)->isVisible());
+	CHECK(card->widgetForTest(cdl::Param::Restart)->isVisible());
+}
+
+TEST_CASE("Candle's window: the Clock box greys unless the Clock lights the candle or Burn is at its top; each mixer channel's name chip greys its knob") {
+	namespace cdl = fx::candle;
+	Fixture f;
+	const DeviceInstanceId id = f.add(cdl::kTraits.tag);
+	REQUIRE(id != kNoInstance);
+	ui::WidgetRegistry registry;
+	ui::CandleExpanded window(f.bridge, registry, id);
+	window.setBounds(0, 0, window.minimumSize().x, window.minimumSize().y);
+	window.resized();
+	const auto clockBox = [&] { return dynamic_cast<ui::ValueBox*>(window.widgetForTest(cdl::Param::Rate)); };
+	REQUIRE(clockBox() != nullptr);
+	(void)window.updateContent();
+	CHECK_FALSE(clockBox()->enabled());
+	f.bridge.setField(id, static_cast<size_t>(cdl::Param::FeedClock), 1.0f);
+	f.bridge.drain();
+	(void)window.updateContent();
+	CHECK(clockBox()->enabled());
+	f.bridge.setField(id, static_cast<size_t>(cdl::Param::FeedClock), 0.0f);
+	f.bridge.setField(id, static_cast<size_t>(cdl::Param::Wax), static_cast<float>(cdl::kWaxLog2Max));
+	f.bridge.drain();
+	(void)window.updateContent();
+	CHECK(clockBox()->enabled());
+	// A CHANNEL OFF: its level knob greyed, its chip still there to turn it back on.
+	auto* noise = dynamic_cast<ui::Knob*>(window.widgetForTest(cdl::Param::Noise));
+	REQUIRE(noise != nullptr);
+	CHECK(noise->active());
+	f.bridge.setField(id, static_cast<size_t>(cdl::Param::NoiseOn), 0.0f);
+	f.bridge.drain();
+	(void)window.updateContent();
+	CHECK_FALSE(noise->active());
+	CHECK(window.widgetForTest(cdl::Param::NoiseOn)->isVisible());
+}
+
+TEST_CASE("Candle's window: every control, inside it, nothing overlapping, each where its gate says, by Wick and Kind") {
+	namespace cdl = fx::candle;
+	for (const int wick : { 0, 1, 2 }) {
+		for (int kind = 0; kind < static_cast<int>(cdl::kNoiseKinds); ++kind) {
+			// EVERY KIND OF EACH KIND CELL, walked together: the noise's kind, its filter and its grit.
+			const int filter = kind % static_cast<int>(cdl::kNoiseFilterZones);
+			const int grit = kind % static_cast<int>(cdl::kGritZones);
+			CAPTURE(wick);
+			CAPTURE(kind);
+			Fixture f;
+			const DeviceInstanceId id = f.add(cdl::kTraits.tag);
+			REQUIRE(id != kNoInstance);
+			f.bridge.setField(id, static_cast<size_t>(cdl::Param::Wick), static_cast<float>(wick));
+			f.bridge.setField(id, static_cast<size_t>(cdl::Param::NoiseKind), static_cast<float>(kind));
+			f.bridge.setField(id, static_cast<size_t>(cdl::Param::NoiseFilterKind), static_cast<float>(filter));
+			f.bridge.setField(id, static_cast<size_t>(cdl::Param::GritKind), static_cast<float>(grit));
+			f.bridge.drain();
+			ui::WidgetRegistry registry;
+			ui::CandleExpanded window(f.bridge, registry, id);
+			const visage::Point size = window.minimumSize();
+			window.setBounds(0, 0, size.x, size.y);
+			window.resized();
+			(void)window.updateContent();
+			CHECK(geometryFindings(window, size.x, size.y) == 0);
+			for (size_t p = 0; p < static_cast<size_t>(cdl::Param::kCount); ++p) {
+				const auto param = static_cast<cdl::Param>(p);
+				if (param == cdl::Param::Enabled) {
+					continue; // the window header's chip, not the body (the guide)
+				}
+				CAPTURE(p);
+				visage::Frame* w = window.widgetForTest(param);
+				REQUIRE(w != nullptr);
+				const device::ParamDesc& d = cdl::kParamDescs[p];
+				if (d.gateControl >= 0 && cdl::kParamDescs[static_cast<size_t>(d.gateControl)].modeCell) {
+					CHECK(w->isVisible()); // the kind's cell, which shows the kind's own box
+					CHECK(w == window.widgetForTest(static_cast<cdl::Param>(d.gateControl)));
+					continue;
+				}
+				CHECK(w->isVisible() == candleLive(f.bridge, id, param));
+			}
+			// EACH KIND's OWN VALUE is the box its cell shows.
+			const auto active = [&](cdl::Param p) {
+				auto* cell = dynamic_cast<ui::ModeValueCell*>(window.widgetForTest(p));
+				REQUIRE(cell != nullptr);
+				return cell->activeParam();
+			};
+			CHECK(active(cdl::Param::NoiseKind) == static_cast<long>(cdl::Param::NoiseCrackle) + kind);
+			// THE FILTER's OPEN HAS NO VALUE: no follower live, the cell muted; every other kind its own box.
+			if (filter == 0) {
+				CHECK(active(cdl::Param::NoiseFilterKind) < 0);
+			}
+			else {
+				CHECK(active(cdl::Param::NoiseFilterKind) == static_cast<long>(cdl::Param::NoiseFilterLow) + filter - 1);
+			}
+			CHECK(active(cdl::Param::GritKind) == static_cast<long>(cdl::Param::GritWarm) + grit);
+			// THE SHAPE's THREE PILLS, each its own control, all in one stack.
+			auto* stack = dynamic_cast<ui::PillStack*>(window.widgetForTest(cdl::Param::NoiseDensity));
+			REQUIRE(stack != nullptr);
+			CHECK(stack->count() == 3u);
+			CHECK(window.widgetForTest(cdl::Param::NoiseSize) == stack);
+			CHECK(window.widgetForTest(cdl::Param::NoiseAmbient) == stack);
+			CHECK(stack->pill(0).caption() == "Density");
+			auto* seg = dynamic_cast<ui::SegmentedControl*>(window.widgetForTest(cdl::Param::Wick));
+			REQUIRE(seg != nullptr);
+			CHECK(seg->labelsFit());
+			// MIX IS THE LAST SLOT of the master strip.
+			const visage::Frame* mix = window.widgetForTest(cdl::Param::Mix);
+			for (const visage::Frame* child : window.children()) {
+				if (child == mix || !child->isVisible()) {
+					continue;
+				}
+				CHECK(child->y() < mix->y() + mix->height());
+				const bool sameRow = child->y() < mix->y() + mix->height() && child->y() + child->height() > mix->y();
+				if (sameRow) {
+					CHECK(child->x() + child->width() <= mix->x() + 0.01f);
+				}
+			}
+		}
+	}
+}
+
+TEST_CASE("Candle's picture: the handles' maps go to the view and back, Heat up is hotter, Pool up is higher, drags land") {
+	namespace cdl = fx::candle;
+	Fixture f;
+	const DeviceInstanceId id = f.add(cdl::kTraits.tag);
+	REQUIRE(id != kNoInstance);
+	ui::WidgetRegistry registry;
+	ui::CandleExpanded window(f.bridge, registry, id);
+	window.setBounds(0, 0, window.minimumSize().x, window.minimumSize().y);
+	window.resized();
+	ui::CandleView* view = window.viewForTest();
+	REQUIRE(view != nullptr);
+	const float top = view->cylinderTop();
+	const float bottom = view->cylinderBottom();
+	REQUIRE(bottom > top + 50.0f);
+	// THE FREQUENCY AXIS, log from kRingLowHz at the base to kRingHighHz at the top, restated.
+	const auto restated = [&](double hz) {
+		return bottom - static_cast<float>(std::log(hz / 20.0) / std::log(1000.0)) * (bottom - top);
+	};
+	for (const double hz : { 20.0, 100.0, 1000.0, 4321.0, 20000.0 }) {
+		CAPTURE(hz);
+		CHECK(view->yOfHz(hz) == doctest::Approx(restated(hz)));
+		CHECK(view->hzOf(view->yOfHz(hz)) == doctest::Approx(hz).epsilon(1e-4));
+	}
+	// EACH RING AT ITS BAND's MIDDLE on that axis, low to high going up, coloured rose at the base to pale gold at the top.
+	for (int r = 0; r < cdl::kRings; ++r) {
+		CAPTURE(r);
+		const double hz = 20.0 * std::pow(1000.0, (r + 0.5) / 16.0);
+		CHECK(view->ringY(r) == doctest::Approx(restated(hz)));
+		CHECK(view->ringAtY(view->ringY(r)) == r);
+		int band = 0;
+		for (const double split : { 200.0, 600.0, 2000.0, 6000.0 }) {
+			band += hz >= split ? 1 : 0;
+		}
+		CHECK(ui::CandleView::stopBandOf(r) == band);
+		if (r > 0) {
+			CHECK(view->ringY(r) < view->ringY(r - 1));
+			// WARMER TO PALER going up: green rises through the ramp (rose 5A, orange 8B, peach A9, gold C0).
+			CHECK(((ui::CandleView::ringColour(r) >> 8) & 0xFFu) >= ((ui::CandleView::ringColour(r - 1) >> 8) & 0xFFu));
+		}
+	}
+	CHECK(ui::CandleView::ringColour(0) == tokens::kNebWarmRidge);
+	CHECK(ui::CandleView::ringColour(cdl::kRings - 1) == tokens::kNebWarmB);
+	// HEAT's MAP both ways; up is hotter; its whole travel above the top ring and inside the plot.
+	for (const double t : { 0.0, 0.3, 0.71, 1.0 }) {
+		CHECK(view->heatOf(view->heatY(t)) == doctest::Approx(t).epsilon(1e-4));
+	}
+	CHECK(view->heatY(1.0) < view->heatY(0.0));
+	CHECK(view->heatY(0.0) < view->ringY(cdl::kRings - 1));
+	CHECK(view->heatY(1.0) - ui::CandleView::kHandleRadius >= view->plotBounds().y());
+	// POOL's MAP: on the frequency axis itself, its bottom (no pool) the candle's base; up is higher.
+	for (const double t : { 0.0, 0.3, 0.71, 1.0 }) {
+		const double p = cdl::kPoolLog2Min + t * (cdl::kPoolLog2Max - cdl::kPoolLog2Min);
+		CHECK(view->poolOf(view->poolY(p)) == doctest::Approx(p).epsilon(1e-4));
+		CHECK(view->poolY(p) == doctest::Approx(restated(std::exp2(p))));
+	}
+	CHECK(view->poolY(cdl::kPoolLog2Min) == doctest::Approx(bottom));
+	CHECK(view->poolY(cdl::kPoolLog2Max) < view->poolY(cdl::kPoolLog2Min));
+	const visage::Point poolAt = view->handleCentre(ui::CandleView::Pool);
+	CHECK(poolAt.x + ui::CandleView::kHandleRadius <= view->plotBounds().right());
+	CHECK(poolAt.x - view->centreX() == doctest::Approx(view->poolRadiusX()));
+	// A DRAG OF EACH HANDLE sets its control to where it is dropped
+	const visage::Point hFrom = view->handleCentre(ui::CandleView::Heat);
+	dragOnRoot(window, view->positionInWindow() + hFrom, view->positionInWindow() + visage::Point { hFrom.x, view->heatY(0.8) });
+	f.bridge.drain();
+	CHECK(f.bridge.fieldAt(id, static_cast<size_t>(cdl::Param::Heat)) == doctest::Approx(0.8).epsilon(2e-2));
+	const double wantPool = std::log2(500.0);
+	const visage::Point pFrom = view->handleCentre(ui::CandleView::Pool);
+	dragOnRoot(window, view->positionInWindow() + pFrom, view->positionInWindow() + visage::Point { pFrom.x, view->poolY(wantPool) });
+	f.bridge.drain();
+	CHECK(f.bridge.fieldAt(id, static_cast<size_t>(cdl::Param::Pool)) == doctest::Approx(wantPool).epsilon(2e-2));
+}
+
+TEST_CASE("Candle's card: dragging the flame moves Heat and says so; in Stop the flame still takes one (the stop's curve), the pool none") {
+	namespace cdl = fx::candle;
+	Fixture f;
+	f.editor.setBounds(0, 0, rack::RackEditor::kWidth, kEditorHeight);
+	const DeviceInstanceId id = f.add(cdl::kTraits.tag);
+	REQUIRE(id != kNoInstance);
+	f.editor.syncCards();
+	f.editor.resized();
+	ui::CandleCard* card = candleCardOf(f, id);
+	REQUIRE(card != nullptr);
+	ui::CandleView* view = card->viewForTest();
+	REQUIRE(view != nullptr);
+	const visage::Point from = view->positionInWindow() + view->handleCentre(ui::CandleView::Heat);
+	const visage::Point to = view->positionInWindow() + visage::Point { view->handleCentre(ui::CandleView::Heat).x, view->heatY(1.0) };
+	REQUIRE(f.editor.frameAtPoint(from) == view);
+	auto& tray = static_cast<ui::NotifyTray&>(f.editor.notifier());
+	tray.say("");
+	dragOnRoot(f.editor, from, to);
+	f.bridge.drain();
+	CHECK(f.bridge.fieldAt(id, static_cast<size_t>(cdl::Param::Heat)) == doctest::Approx(1.0).epsilon(2e-2));
+	CHECK(tray.text().rfind("Wax Heat", 0) == 0);
+
+	std::vector<ui::TooltipSource::Offered> offered;
+	view->offeredControls(offered);
+	CHECK(offered.size() == 2);
+	f.bridge.setField(id, static_cast<size_t>(cdl::Param::Wick), static_cast<float>(cdl::Wick::Stop));
+	f.bridge.drain();
+	CHECK(view->handleAt(view->handleCentre(ui::CandleView::Pool)) == -1);
+	CHECK(view->handleAt(view->handleCentre(ui::CandleView::Heat)) == ui::CandleView::Heat); // in Stop the stop's curve
+	offered.clear();
+	view->offeredControls(offered);
+	CHECK(offered.size() == 1); // the flame alone
+}
+
+TEST_CASE("Candle's card: the flame and the pool are modulation targets - an arm lights them and an armed drag up is more") {
+	namespace cdl = fx::candle;
+	using H = ui::CandleView::Handle;
+	for (const int h : { static_cast<int>(H::Heat), static_cast<int>(H::Pool) }) {
+		CAPTURE(h);
+		Fixture f;
+		f.editor.setBounds(0, 0, rack::RackEditor::kWidth, kEditorHeight);
+		const DeviceInstanceId id = f.add(cdl::kTraits.tag);
+		REQUIRE(id != kNoInstance);
+		// POOL RAISED A LITTLE, so a drag up and its stroke have room on the axis.
+		f.bridge.setField(id, static_cast<size_t>(cdl::Param::Pool), static_cast<float>(std::log2(200.0)));
+		f.bridge.drain();
+		f.editor.syncCards();
+		f.editor.resized();
+		ui::CandleCard* card = candleCardOf(f, id);
+		REQUIRE(card != nullptr);
+		ui::CandleView* view = card->viewForTest();
+		REQUIRE(view != nullptr);
+		CHECK(f.mod.watches(view));
+		const ui::ModHandlePlan quiet = view->modPlanOf(h);
+		REQUIRE(quiet.axes.size() == 1);
+		CHECK(quiet.axes[0].offered);
+		CHECK_FALSE(quiet.halo);
+		const backplane::Source macro = backplane::Source::core(0);
+		const auto dest = [&](cdl::Param p) { return backplane::Destination::control(id, static_cast<size_t>(p)); };
+		f.mod.focus(macro);
+		(void)f.mod.arm(true);
+		REQUIRE(f.mod.armed());
+		CHECK(view->modPlanOf(H::Heat).halo);
+		CHECK(view->modPlanOf(H::Pool).halo);
+		const auto at = [](visage::Point p) {
+			visage::MouseEvent e;
+			e.position = p;
+			return e;
+		};
+		// AN ARMED DRAG UP 20 on the handle routes its control by MORE: Heat up is hotter, Pool up is higher.
+		const cdl::Param mine = h == H::Heat ? cdl::Param::Heat : cdl::Param::Pool;
+		const cdl::Param other = h == H::Heat ? cdl::Param::Pool : cdl::Param::Heat;
+		const visage::Point c = view->handleCentre(h);
+		const float v0 = f.bridge.fieldAt(id, static_cast<size_t>(mine));
+		view->onMouseDown().callback(at(c));
+		view->onMouseDrag().callback(at({ c.x, c.y - 20.0f }));
+		view->onMouseUp().callback(at({ c.x, c.y - 20.0f }));
+		f.bridge.drain();
+		CHECK(f.bridge.routeAmount(macro, dest(mine)) == doctest::Approx(ui::Knob::kRouteSeedAmount + 20.0f / ui::Knob::kRouteDragRange));
+		CHECK(f.bridge.routeAmount(macro, dest(other)) == 0.0f);
+		CHECK(f.bridge.fieldAt(id, static_cast<size_t>(mine)) == v0);
+		CHECK(view->modPlanOf(h).axes[0].hasStroke);
+		(void)f.mod.arm(false);
+		CHECK_FALSE(view->modPlanOf(h).halo);
+	}
+}
+
+TEST_CASE("Candle's window: the picture is on the modulation state's watchers and its handles light when a source is armed") {
+	namespace cdl = fx::candle;
+	Fixture f;
+	const DeviceInstanceId id = f.add(cdl::kTraits.tag);
+	REQUIRE(id != kNoInstance);
+	ui::WidgetRegistry registry;
+	ui::CandleExpanded window(f.bridge, registry, id);
+	window.setBounds(0, 0, window.minimumSize().x, window.minimumSize().y);
+	window.resized();
+	window.setModulation(&f.mod, &f.history);
+	ui::CandleView* view = window.viewForTest();
+	REQUIRE(view != nullptr);
+	CHECK(f.mod.watches(view));
+	CHECK_FALSE(view->modPlanOf(ui::CandleView::Heat).halo);
+	f.mod.focus(backplane::Source::core(0));
+	(void)f.mod.arm(true);
+	CHECK(view->modPlanOf(ui::CandleView::Heat).halo);
+	CHECK(view->modPlanOf(ui::CandleView::Pool).halo);
+}
+
+TEST_CASE("Candle's picture reads the engine's readings: rings, blobs, stop speeds, and a splat's marks riding the turn") {
+	namespace cdl = fx::candle;
+	using R = cdl::Reading;
+	Fixture f;
+	const DeviceInstanceId id = f.add(cdl::kTraits.tag);
+	REQUIRE(id != kNoInstance);
+	CandleReadingHost host(f.bridge);
+	ui::DeviceControl heat(host, id, cdl::kDescriptor, static_cast<size_t>(cdl::Param::Heat), nullptr, nullptr);
+	ui::DeviceControl pool(host, id, cdl::kDescriptor, static_cast<size_t>(cdl::Param::Pool), nullptr, nullptr);
+	ui::CandleView view(host, id, heat, pool);
+	view.setBounds(0, 0, 400, 260);
+	for (int r = 0; r < cdl::kRings; ++r) {
+		host.set(R::Rings, static_cast<size_t>(r), 0.05f * static_cast<float>(r));
+		host.set(R::Running, static_cast<size_t>(r), r % 2 == 0 ? 0.5f : 0.0f);
+	}
+	host.set(R::Turn, 0, 0.25f);
+	host.set(R::Flame, 0, -0.5f);
+	host.set(R::Blobs, 0, 0.6f);
+	host.set(R::Blobs, 1, -0.4f);
+	for (size_t b = 1; b < static_cast<size_t>(cdl::kShownBlobs); ++b) {
+		host.set(R::Blobs, 2 * b, -1.0f);
+	}
+	for (size_t d = 0; d < static_cast<size_t>(cdl::kShownDrops); ++d) {
+		host.set(R::Drops, 2 * d + 1, -1.0f);
+	}
+	for (size_t b = 0; b < static_cast<size_t>(cdl::kStopBands); ++b) {
+		host.set(R::StopSpeeds, b, 0.2f * static_cast<float>(b));
+	}
+	host.set(R::SplatSeq, 0, 7.0f);
+	CHECK(view.refresh());
+	const ui::CandleView::Model& m = view.modelForTest();
+	CHECK(m.live);
+	for (int r = 0; r < cdl::kRings; ++r) {
+		CHECK(m.rings[static_cast<size_t>(r)] == doctest::Approx(0.05f * static_cast<float>(r)));
+		CHECK(m.running[static_cast<size_t>(r)] == (r % 2 == 0 ? 0.5f : 0.0f));
+	}
+	CHECK(m.turn == 0.25f);
+	CHECK(m.flame == -0.5f);
+	CHECK(m.blobs[0].height == 0.6f);
+	CHECK(m.blobs[0].side == -0.4f);
+	CHECK(m.blobs[1].height < 0.0f);
+	CHECK(m.stopSpeeds[3] == doctest::Approx(0.6f));
+	// THE FIRST REFRESH SETS THE COUNT'S BASE: no splat yet, no mark.
+	for (const auto& mark : m.marks) {
+		CHECK(mark.age >= ui::CandleView::kMarkLife);
+	}
+	// A SPLAT: two droplets on the pool at their places; each leaves a mark there, drawn at place + turn.
+	host.set(R::Drops, 0, 0.1f);
+	host.set(R::Drops, 1, 0.8f);
+	host.set(R::Drops, 2, 0.6f);
+	host.set(R::Drops, 3, 0.4f);
+	host.set(R::SplatSeq, 0, 8.0f);
+	CHECK(view.refresh());
+	int alive = 0;
+	for (const auto& mark : m.marks) {
+		if (mark.age < ui::CandleView::kMarkLife) {
+			++alive;
+			CHECK(mark.age == 0);
+			CHECK((mark.place == doctest::Approx(0.1f) || mark.place == doctest::Approx(0.6f)));
+		}
+	}
+	CHECK(alive == 2);
+	const auto expectAt = [&](double place, double turn) {
+		const double a = 2.0 * std::numbers::pi * (place + turn);
+		// THE POOL IS OFF (its bottom), so it sits at the candle's base.
+		// JUST OUTSIDE THE CANDLE's WALL, where it meets the pool.
+		return visage::Point { view.centreX() + view.radiusX() * 1.06f * static_cast<float>(std::cos(a)),
+			                   view.cylinderBottom() + view.radiusY() * 1.06f * static_cast<float>(std::sin(a)) };
+	};
+	CHECK(view.markAt(0.1).x == doctest::Approx(expectAt(0.1, 0.25).x));
+	CHECK(view.markAt(0.1).y == doctest::Approx(expectAt(0.1, 0.25).y));
+	// THE TURN MOVES ON: the same mark is drawn further round.
+	host.set(R::Turn, 0, 0.5f);
+	CHECK(view.refresh());
+	CHECK(view.markAt(0.1).x == doctest::Approx(expectAt(0.1, 0.5).x));
+	CHECK(view.markAt(0.1).y == doctest::Approx(expectAt(0.1, 0.5).y));
+	CHECK(std::fabs(view.markAt(0.1).x - expectAt(0.1, 0.25).x) > 1.0f); // not vacuous
+	// THE SAME COUNT LEAVES NO NEW MARK, and the marks fade out after their life.
+	for (int i = 0; i < ui::CandleView::kMarkLife; ++i) {
+		(void)view.refresh();
+	}
+	for (const auto& mark : m.marks) {
+		CHECK(mark.age >= ui::CandleView::kMarkLife);
+	}
+	// THE TRIG PAD's COUNT is the engine's lights.
+	host.set(R::LightSeq, 0, 42.0f);
+	uint32_t fires = 0;
+	CHECK(ui::candleLightFires(host, id, fires));
+	CHECK(fires == 42u);
+}
+
+TEST_CASE("Candle's picture turns on without a reset and writes the wax at its front, fading to a quarter a turn of the candle") {
+	namespace cdl = fx::candle;
+	using R = cdl::Reading;
+	using V = ui::CandleView;
+	Fixture f;
+	const DeviceInstanceId id = f.add(cdl::kTraits.tag);
+	REQUIRE(id != kNoInstance);
+	CandleReadingHost host(f.bridge);
+	ui::DeviceControl heat(host, id, cdl::kDescriptor, static_cast<size_t>(cdl::Param::Heat), nullptr, nullptr);
+	ui::DeviceControl pool(host, id, cdl::kDescriptor, static_cast<size_t>(cdl::Param::Pool), nullptr, nullptr);
+	ui::CandleView view(host, id, heat, pool);
+	view.setBounds(0, 0, 400, 260);
+	for (size_t d = 0; d < static_cast<size_t>(cdl::kShownDrops); ++d) {
+		host.set(R::Drops, 2 * d + 1, -1.0f);
+	}
+	const V::Model& m = view.modelForTest();
+	constexpr double kTwoPi = 2.0 * std::numbers::pi;
+	// RING 3 LOUD FOR ONE REFRESH, at turn 0: the front column takes it.
+	host.set(R::Rings, 3, 0.8f);
+	host.set(R::Turn, 0, 0.0f);
+	(void)view.refresh();
+	const int c0 = view.frontColumn();
+	CHECK(c0 == 12); // pi/2 of the surface, a quarter of the columns round
+	CHECK(m.wax[3][static_cast<size_t>(c0)] == doctest::Approx(0.8).scale(0.0));
+	CHECK(m.wax[2][static_cast<size_t>(c0)] == 0.0f);
+	host.set(R::Rings, 3, 0.0f);
+	// THE TURN STEPS ON A HUNDREDTH AT A TIME, through the record's wrap four times (a whole turn of the candle): every
+	// step the spin goes on by the same angle, never back.
+	const double stepAngle = kTwoPi * static_cast<double>(V::kRotationTurns) * 0.01;
+	const int steps = static_cast<int>(std::lround(1.0 / (0.01 * static_cast<double>(V::kRotationTurns))));
+	REQUIRE(steps == 400);
+	double spinWas = m.spin;
+	for (int k = 1; k <= steps / 2; ++k) {
+		host.set(R::Turn, 0, static_cast<float>(std::fmod(0.01 * k, 1.0)));
+		(void)view.refresh();
+		double d = static_cast<double>(m.spin) - spinWas;
+		d -= kTwoPi * std::round(d / kTwoPi);
+		CHECK(d == doctest::Approx(stepAngle).scale(0.0).epsilon(1e-3));
+		spinWas = m.spin;
+	}
+	// HALF A TURN OF THE CANDLE ON: the wax written at the front is at the back, kept by sqrt(kWaxKeep), and the column
+	// at the front now is half round from it, written with the rings' level now (none).
+	CHECK(m.spin == doctest::Approx(0.5 * kTwoPi).scale(0.0).epsilon(1e-3));
+	CHECK(m.wax[3][static_cast<size_t>(c0)] == doctest::Approx(0.8 * std::sqrt(static_cast<double>(V::kWaxKeep))).scale(0.0).epsilon(1e-3));
+	CHECK(view.frontColumn() == (c0 + V::kWaxColumns / 2) % V::kWaxColumns);
+	CHECK(m.wax[3][static_cast<size_t>(view.frontColumn())] == 0.0f);
+	// A WHOLE TURN, less the column it would be written over at: kept by kWaxKeep to a column's worth.
+	for (int k = steps / 2 + 1; k <= steps - 8; ++k) {
+		host.set(R::Turn, 0, static_cast<float>(std::fmod(0.01 * k, 1.0)));
+		(void)view.refresh();
+	}
+	const double turned = static_cast<double>(m.spin) + (m.spin < 1.0f ? kTwoPi : 0.0);
+	CHECK(m.wax[3][static_cast<size_t>(c0)] == doctest::Approx(0.8 * std::pow(static_cast<double>(V::kWaxKeep), turned / kTwoPi)).scale(0.0).epsilon(1e-3));
+	CHECK(m.wax[3][static_cast<size_t>(c0)] < 0.21f);
+	// BACK AT THE FRONT IT IS WRITTEN OVER with the level now, quieter than what is left there.
+	host.set(R::Rings, 3, 0.1f);
+	for (int k = steps - 7; k <= steps; ++k) {
+		host.set(R::Turn, 0, static_cast<float>(std::fmod(0.01 * k, 1.0)));
+		(void)view.refresh();
+	}
+	CHECK(view.frontColumn() == c0);
+	CHECK(m.wax[3][static_cast<size_t>(c0)] == doctest::Approx(0.1).scale(0.0));
+	// A STANDING RECORD neither turns the candle nor fades its wax.
+	const float held = m.wax[3][static_cast<size_t>((c0 + 6) % V::kWaxColumns)];
+	const float spinHeld = m.spin;
+	(void)view.refresh();
+	CHECK(m.spin == spinHeld);
+	CHECK(m.wax[3][static_cast<size_t>((c0 + 6) % V::kWaxColumns)] == held);
+}
+
+TEST_CASE("Candle's picture moves: a drip falls at the engine's fall for the ring it passes, lands on the pool with a ripple, and smoke rises") {
+	namespace cdl = fx::candle;
+	using R = cdl::Reading;
+	Fixture f;
+	const DeviceInstanceId id = f.add(cdl::kTraits.tag);
+	REQUIRE(id != kNoInstance);
+	CandleReadingHost host(f.bridge);
+	ui::DeviceControl heat(host, id, cdl::kDescriptor, static_cast<size_t>(cdl::Param::Heat), nullptr, nullptr);
+	ui::DeviceControl pool(host, id, cdl::kDescriptor, static_cast<size_t>(cdl::Param::Pool), nullptr, nullptr);
+	pool.setValue(std::log2(200.0));
+	ui::CandleView view(host, id, heat, pool);
+	view.setBounds(0, 0, 400, 260);
+	for (size_t d = 0; d < static_cast<size_t>(cdl::kShownDrops); ++d) {
+		host.set(R::Drops, 2 * d + 1, -1.0f);
+	}
+	for (size_t b = 0; b < static_cast<size_t>(cdl::kShownBlobs); ++b) {
+		host.set(R::Blobs, 2 * b, -1.0f);
+	}
+	// THE WAX RUNS AT 2 OCTAVES A SECOND in every ring; nothing is running, so no drip is born by itself.
+	for (int r = 0; r < cdl::kRings; ++r) {
+		host.set(R::Fall, static_cast<size_t>(r), 2.0f);
+		host.set(R::Rings, static_cast<size_t>(r), 0.5f);
+	}
+	(void) view.refresh();
+	REQUIRE(view.modelForTest().fall[3] == 2.0f);
+	view.seedMotionForTest(7u);
+	const int ring = 12;
+	const float y0 = view.ringY(ring) + view.radiusY();
+	view.placeDripForTest(ring, y0);
+	// A STEP: it falls 2 x pxPerOctave x dt, restated.
+	const float dt = 0.02f;
+	view.stepMotion(dt);
+	const auto& d = view.dripsForTest()[0];
+	REQUIRE(d.on);
+	CHECK(d.y == doctest::Approx(y0 + 2.0f * view.pxPerOctave() * dt).scale(0.0).epsilon(1.0e-5));
+	CHECK(d.trail[0] == y0);
+	// IT LANDS ON THE POOL: gone, and a ripple where it fell.
+	for (int i = 0; i < 400 && view.dripsForTest()[0].on; ++i) {
+		view.stepMotion(dt);
+	}
+	CHECK_FALSE(view.dripsForTest()[0].on);
+	int ripples = 0;
+	for (const auto& rp : view.ripplesForTest()) {
+		ripples += rp.on ? 1 : 0;
+	}
+	CHECK(ripples == 1);
+	// AND IT TOOK THE FALL's TIME: from y0 to the pool at 2 octaves a second (to within a step).
+	// (the ripple fades within kRippleSeconds)
+	for (int i = 0; i * dt <= ui::CandleView::kRippleSeconds + dt; ++i) {
+		view.stepMotion(dt);
+	}
+	ripples = 0;
+	for (const auto& rp : view.ripplesForTest()) {
+		ripples += rp.on ? 1 : 0;
+	}
+	CHECK(ripples == 0);
+	// RUNNING WAX IS BORN AS DRIPS: half the rings running at full level, over a second, some drips.
+	for (int r = 0; r < cdl::kRings; ++r) {
+		host.set(R::Running, static_cast<size_t>(r), 1.0f);
+		host.set(R::Rings, static_cast<size_t>(r), 1.0f);
+	}
+	(void) view.refresh();
+	for (int i = 0; i < 50; ++i) {
+		view.stepMotion(dt);
+	}
+	int born = 0;
+	for (const auto& dr : view.dripsForTest()) {
+		born += dr.on ? 1 : 0;
+	}
+	CHECK(born > 0);
+	// NO FALL, NO DRIPS: wax that is not moving is born as none.
+	ui::CandleView still(host, id, heat, pool);
+	still.setBounds(0, 0, 400, 260);
+	for (int r = 0; r < cdl::kRings; ++r) {
+		host.set(R::Fall, static_cast<size_t>(r), 0.0f);
+	}
+	(void) still.refresh();
+	for (int i = 0; i < 100; ++i) {
+		still.stepMotion(dt);
+	}
+	for (const auto& dr : still.dripsForTest()) {
+		CHECK_FALSE(dr.on);
+	}
+	// SMOKE RISES: with the smoke's share up, wisps, each above where it was.
+	host.set(R::Smoke, 0, 0.8f);
+	(void) still.refresh();
+	for (int i = 0; i < 25; ++i) {
+		still.stepMotion(dt);
+	}
+	int wisps = 0;
+	for (const auto& w : still.wispsForTest()) {
+		if (w.on) {
+			++wisps;
+			CHECK(w.y < still.heatY(heat.value()));
+		}
+	}
+	CHECK(wisps > 0);
+}
+
+TEST_CASE("Candle's window offers every control its card offers, in every Wick (the tooltips suite's rule, headless)") {
+	// THE TOOLTIPS SUITE's "a device's window offers every control its card offers" needs an X11 window; this is its walk
+	// for Candle alone, so the superset is checked where that suite cannot run: every frame effectively shown asked what it
+	// offers (`ui::ControlFace`), a card face needing a window face, a card-only drag met by either.
+	namespace cdl = fx::candle;
+	const auto collect = [](const visage::Frame* root, std::set<size_t>& face, std::set<size_t>& gesture) {
+		std::vector<const visage::Frame*> stack { root };
+		std::vector<ui::ControlFace::Offered> list;
+		while (!stack.empty()) {
+			const visage::Frame* f = stack.back();
+			stack.pop_back();
+			if (!f->isVisible()) {
+				continue;
+			}
+			if (const auto* cf = dynamic_cast<const ui::ControlFace*>(f)) {
+				list.clear();
+				cf->offeredControls(list);
+				for (const auto& o : list) {
+					for (size_t i = 0; i < std::size(cdl::kParamDescs); ++i) {
+						if (o.control != nullptr && &o.control->desc() == &cdl::kParamDescs[i]) {
+							(o.road == ui::ControlFace::Road::Face ? face : gesture).insert(i);
+						}
+					}
+				}
+			}
+			for (const visage::Frame* c : f->children()) {
+				stack.push_back(c);
+			}
+		}
+	};
+	for (const int wick : { 0, 1, 2 }) {
+		CAPTURE(wick);
+		Fixture f;
+		const DeviceInstanceId id = f.add(cdl::kTraits.tag);
+		REQUIRE(id != kNoInstance);
+		f.bridge.setField(id, static_cast<size_t>(cdl::Param::Wick), static_cast<float>(wick));
+		f.bridge.drain();
+		f.editor.syncCards();
+		f.editor.setBounds(0, 0, rack::RackEditor::kWidth, kEditorHeight);
+		f.editor.resized();
+		ui::CandleCard* card = candleCardOf(f, id);
+		REQUIRE(card != nullptr);
+		card->updateContent();
+		card->resized();
+		ui::WidgetRegistry registry;
+		std::unique_ptr<ui::ExpandedView> window = ui::makeExpandedView(f.bridge, nullptr, registry, id, cdl::kDescriptor);
+		REQUIRE(window != nullptr); // registered
+		REQUIRE(dynamic_cast<ui::CandleExpanded*>(window.get()) != nullptr);
+		window->setBounds(0, 0, window->minimumSize().x, window->minimumSize().y);
+		window->resized();
+		(void)window->updateContent();
+		std::set<size_t> cardFace, cardGesture, windowFace, windowGesture;
+		collect(card, cardFace, cardGesture);
+		collect(window.get(), windowFace, windowGesture);
+		CHECK(cardFace.size() >= 10); // not vacuous: the card's boxes, chips, pad, knobs and wick
+		CHECK(cardGesture.count(static_cast<size_t>(cdl::Param::Heat)) == 1u); // every wick: in Stop the stop's curve
+		const size_t enable = static_cast<size_t>(cdl::Param::Enabled);
+		for (const size_t p : cardFace) {
+			CAPTURE(cdl::kParamDescs[p].name);
+			if (p != enable) {
+				CHECK(windowFace.count(p) == 1);
+			}
+		}
+		for (const size_t p : cardGesture) {
+			CAPTURE(cdl::kParamDescs[p].name);
+			CHECK((windowFace.count(p) + windowGesture.count(p)) >= 1);
+		}
+	}
 }

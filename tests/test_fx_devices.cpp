@@ -35,6 +35,7 @@
 #include "fx/murmuration/murmuration_types.h"
 #include "fx/pond/pond_types.h"
 #include "fx/marble/marble_types.h"
+#include "fx/candle/candle_types.h"
 #include "fx/pitch/pitch_types.h"
 #include "fx/harm/harm.h"
 #include "fx/harm/harm_types.h"
@@ -531,6 +532,15 @@ int framesFor(const device::Descriptor& desc, int base) {
 /// all**, and 3715 against a 4000 halfway mark is a 7% margin — thin enough that a tone tweak would
 /// turn a working device red. 4500 leaves 21%.
 int silentBlocksFor(const device::Descriptor& desc, int base) {
+	// **A CANDLE's TAIL IS ITS LAST WAX BURNING AWAY**: each layer spent at -60 dB of its own peak (`kSpentShare`), which is
+	// what Burn means — so the tail is Burn long. `variedRowFor` sets Burn to 13.4 s, with a pool gathering the wax.
+	// MEASURED 2026-12-24 at those settings, a second of input then silence: the last non-zero block is **2848** (15 s:
+	// the input, Burn, a slice), and `holdsTail` is false once it has gone. 6500 puts halfway at 3250, a 12% margin.
+	// (The 545 measured on 2026-12-23 was not reproduced: a sweep later that day already found 772, past the old halfway
+	// mark of 750.)
+	if (device::sameTag(desc.traits.tag, fx::candle::kTraits.tag)) {
+		return std::max(base, 6500);
+	}
 	if (device::sameTag(desc.traits.tag, fx::delay::kTraits.tag)) {
 		return std::max(base, 9000);
 	}
@@ -1375,7 +1385,10 @@ TEST_CASE("EVERY device with a NOTE road: fields and notes may arrive in either 
 	// MARBLE RUN JOINS IT (2026-12-23) though it makes no notes: a played note drops a marble through its NOTE road
 	// (`fx/note_onsets.h`), and its note context is only where the call starts in the tick, so a note lands on its sample.
 	// Its notes are held by value in test_fx_marble ("Notes drops a marble on every note-on, on its own sample...").
-	const std::vector<std::string> tickOnlyListeners { "Marble Run" };
+	// WAX JOINS IT (2026-12-24) for Marble Run's reason: a note lights the candle (Notes) or moves the pool (Track) through
+	// its NOTE road, and its note context is only the tick phase. Held by value in test_fx_candle ("Wax's feeds...",
+	// "Track: the pool follows the played note...").
+	const std::vector<std::string> tickOnlyListeners { "Marble Run", "Wax" };
 	std::vector<std::string> readsTickOnly;
 	for (const device::Descriptor* desc : devices) {
 		if (desc->audio->setNoteContext == nullptr) {
@@ -1585,7 +1598,7 @@ TEST_CASE("EVERY device with a NOTE road: fields and notes may arrive in either 
 	CHECK(throughMembers == reachesOnlyThroughMembers);
 	// THE FM RACK IS LISTED WITH THE GENERATORS (an empty one adds nothing to a probe, so the probe sweeps are blind on it); its note does reach its lanes, which test_fm_rack holds.
 	std::sort(readsTickOnly.begin(), readsTickOnly.end());
-	CHECK(readsTickOnly == std::vector<std::string> { "Drum", "FM", "Marble Run" });
+	CHECK(readsTickOnly == std::vector<std::string> { "Drum", "FM", "Marble Run", "Wax" });
 }
 
 TEST_CASE("EVERY device with a MONO road: it is the stereo road's left channel, sample for sample") {
@@ -2396,12 +2409,29 @@ DeviceRow honestyBaseFor(const device::Descriptor& desc) {
 		row.field[static_cast<size_t>(fx::marble::Param::Height)] = static_cast<float>(fx::marble::kHeightLog2Min);
 		row.field[static_cast<size_t>(fx::marble::Param::Slope)] = 1.0f;
 	}
+	// **WAX (candle)** heard whole in a second, from the hit the probe starts with: Heat at its top, so the wax reaches a pool
+	// and a blob its landing within it; a quarter-second Wax, so a Stop's hit releases the tape in time for Restart and
+	// Back to be heard; blobs at their most often, so Blob Size and Splat have blobs to act on; the record's noise up, so
+	// every kind's value has a noise to shape.
+	if (device::sameTag(desc.traits.tag, fx::candle::kTraits.tag)) {
+		row.field[static_cast<size_t>(fx::candle::Param::Heat)] = 1.0f;
+		row.field[static_cast<size_t>(fx::candle::Param::Wax)] = -2.0f;
+		row.field[static_cast<size_t>(fx::candle::Param::Blobs)] = 1.0f;
+		row.field[static_cast<size_t>(fx::candle::Param::Noise)] = 0.5f;
+		// HITS ON, so the probe's opening hit is a light (Freeze catches it, Melt knocks a blob off, Stop brakes), and the
+		// shortest stop, so the tape is down and back within the probe.
+		row.field[static_cast<size_t>(fx::candle::Param::FeedHits)] = 1.0f;
+		row.field[static_cast<size_t>(fx::candle::Param::StopTime)] = static_cast<float>(fx::candle::kStopTimeLog2Min);
+	}
 	return row;
 }
 
 int honestyFramesFor(const device::Descriptor& desc, int base) {
 	if (device::sameTag(desc.traits.tag, fx::marble::kTraits.tag)) {
 		return std::max(base, 19200); // 0.4 s at 48 kHz: see `honestyBaseFor`
+	}
+	if (device::sameTag(desc.traits.tag, fx::candle::kTraits.tag)) {
+		return std::max(base, 57600); // 1.2 s at 48 kHz: see `honestyBaseFor`
 	}
 	return framesFor(desc, base);
 }

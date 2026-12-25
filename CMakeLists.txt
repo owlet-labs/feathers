@@ -787,6 +787,9 @@ add_library(feathers-ui STATIC
 	src/plugin/ui/marble_expanded.cpp
 	src/plugin/ui/marble_view.cpp
 	src/plugin/ui/featherverb_cloud_view.cpp
+	src/plugin/ui/candle_card.cpp
+	src/plugin/ui/candle_expanded.cpp
+	src/plugin/ui/candle_view.cpp
 	src/plugin/ui/plugin_card.cpp
 	src/plugin/ui/knob_list.cpp
 	src/plugin/ui/hosted_window.cpp

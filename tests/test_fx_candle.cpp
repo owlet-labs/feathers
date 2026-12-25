@@ -1129,6 +1129,79 @@ TEST_CASE("Tone On All: the Filter and the Grit shape the whole wet, not the noi
 	CHECK(worst < 1.0e-6);
 }
 
+TEST_CASE("every control's row is its own: the descriptor's key at each Param, by name, and nothing left over") {
+	// THE BUG THIS PINS (2026-12-24): Attack and Decay's rows went in before Play's while their Params came after, so
+	// Play's chip drove Attack, Attack's pill Decay, and Decay's pill read Play's On and Off.
+	const std::pair<candle::Param, const char*> rows[] = {
+		{ candle::Param::Enabled, "candle_enabled" },
+		{ candle::Param::Wick, "candle_wick" },
+		{ candle::Param::FeedHits, "candle_hits" },
+		{ candle::Param::FeedClock, "candle_clock" },
+		{ candle::Param::FeedNotes, "candle_notes" },
+		{ candle::Param::Rate, "candle_rate" },
+		{ candle::Param::Poisson, "candle_poisson" },
+		{ candle::Param::Trig, "candle_trig" },
+		{ candle::Param::Catch, "candle_catch" },
+		{ candle::Param::Soak, "candle_soak" },
+		{ candle::Param::Restart, "candle_restart" },
+		{ candle::Param::Heat, "candle_heat" },
+		{ candle::Param::StopTime, "candle_stop_time" },
+		{ candle::Param::Wax, "candle_wax" },
+		{ candle::Param::Drip, "candle_drip" },
+		{ candle::Param::Smear, "candle_smear" },
+		{ candle::Param::Blobs, "candle_blobs" },
+		{ candle::Param::BlobSize, "candle_blob_size" },
+		{ candle::Param::Splat, "candle_splat" },
+		{ candle::Param::Pool, "candle_pool" },
+		{ candle::Param::Smoke, "candle_smoke" },
+		{ candle::Param::Halo, "candle_halo" },
+		{ candle::Param::Flicker, "candle_flicker" },
+		{ candle::Param::WaxLevel, "candle_level_wax" },
+		{ candle::Param::BlobLevel, "candle_level_blobs" },
+		{ candle::Param::SplatLevel, "candle_level_splat" },
+		{ candle::Param::SmokeLevel, "candle_level_smoke" },
+		{ candle::Param::Noise, "candle_noise" },
+		{ candle::Param::Play, "candle_play" },
+		{ candle::Param::NoiseAttack, "candle_noise_attack" },
+		{ candle::Param::NoiseDecay, "candle_noise_decay" },
+		{ candle::Param::NoiseKind, "candle_noise_kind" },
+		{ candle::Param::NoiseCrackle, "candle_noise_crackle" },
+		{ candle::Param::NoiseDigicrack, "candle_noise_digicrack" },
+		{ candle::Param::NoiseHiss, "candle_noise_hiss" },
+		{ candle::Param::NoiseRumble, "candle_noise_rumble" },
+		{ candle::Param::NoiseSputter, "candle_noise_sputter" },
+		{ candle::Param::NoiseRecord, "candle_noise_record" },
+		{ candle::Param::NoiseFilterKind, "candle_noise_filter" },
+		{ candle::Param::NoiseFilterLow, "candle_noise_filter_low" },
+		{ candle::Param::NoiseFilterBand, "candle_noise_filter_band" },
+		{ candle::Param::NoiseFilterHigh, "candle_noise_filter_high" },
+		{ candle::Param::NoiseFilterPhone, "candle_noise_filter_phone" },
+		{ candle::Param::GritKind, "candle_noise_grit" },
+		{ candle::Param::GritWarm, "candle_grit_warm" },
+		{ candle::Param::GritFuzz, "candle_grit_fuzz" },
+		{ candle::Param::GritCrush, "candle_grit_crush" },
+		{ candle::Param::GritDecimate, "candle_grit_decimate" },
+		{ candle::Param::ToneOn, "candle_tone_on" },
+		{ candle::Param::NoiseDensity, "candle_noise_density" },
+		{ candle::Param::NoiseSize, "candle_noise_size" },
+		{ candle::Param::NoiseAmbient, "candle_noise_ambient" },
+		{ candle::Param::Cut, "candle_cut" },
+		{ candle::Param::Wear, "candle_wear" },
+		{ candle::Param::Wow, "candle_wow" },
+		{ candle::Param::Back, "candle_back" },
+		{ candle::Param::HpWet, "candle_hp_wet" },
+		{ candle::Param::SubThru, "candle_sub_thru" },
+		{ candle::Param::Mix, "candle_mix" },
+		{ candle::Param::Seed, "candle_seed" },
+	};
+	REQUIRE(std::size(rows) == static_cast<size_t>(candle::Param::kCount));
+	REQUIRE(candle::kDescriptor.params.size() == static_cast<size_t>(candle::Param::kCount));
+	for (const auto& [param, key] : rows) {
+		CAPTURE(key);
+		CHECK(std::string_view(candle::kDescriptor.params[static_cast<size_t>(param)].key) == key);
+	}
+}
+
 TEST_CASE("Crackle: pops at crackleRateOf(age) a second on average, and a scratch every turn, exactly") {
 	candle::Settings s = allWet(candle::Wick::Melt);
 	s.noise = 1.0f;

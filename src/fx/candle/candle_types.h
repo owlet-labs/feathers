@@ -813,6 +813,11 @@ inline constexpr fx::ParamDesc kParamDescs[] = {
 	 .tooltip = "The mixer: how loud the record's noise is. It follows the wet — whole at the wet's height, however quiet, "
 	            "whatever its fader — and fades with it",
 	 .shortName = "Noise"},
+	{.key = "candle_play", .name = "Wax Play",
+	 .min = 0.0, .max = 1.0, .def = 0.0, .stepped = true, .unit = fx::ParamUnit::Choice, .names = kOffOnNames,
+	 .modulatable = false, .offsetsMayLeaveRange = false,
+	 .tooltip = "The record plays all the time, whatever comes in. Off, it plays while the candle burns — while sound "
+	            "comes in or wax is still out — and stops when they do", .shortName = "Play"},
 	{.key = "candle_noise_attack", .name = "Wax Noise Attack",
 	 .min = kNoiseAttackLog2Min, .max = kNoiseAttackLog2Max, .def = kNoiseAttackLog2Default, .stepped = false,
 	 .unit = fx::ParamUnit::LogSeconds, .names = {}, .modulatable = true, .offsetsMayLeaveRange = false,
@@ -822,11 +827,6 @@ inline constexpr fx::ParamDesc kParamDescs[] = {
 	 .unit = fx::ParamUnit::LogSeconds, .names = {}, .modulatable = true, .offsetsMayLeaveRange = false,
 	 .tooltip = "How slowly the noise falls away after the sound it follows: short, it ducks with every gap; long, the "
 	            "record keeps hissing on after the sound has gone", .shortName = "Decay"},
-	{.key = "candle_play", .name = "Wax Play",
-	 .min = 0.0, .max = 1.0, .def = 0.0, .stepped = true, .unit = fx::ParamUnit::Choice, .names = kOffOnNames,
-	 .modulatable = false, .offsetsMayLeaveRange = false,
-	 .tooltip = "The record plays all the time, whatever comes in. Off, it plays while the candle burns — while sound "
-	            "comes in or wax is still out — and stops when they do", .shortName = "Play"},
 	{.key = "candle_noise_kind", .name = "Wax Noise Kind",
 	 .min = 0.0, .max = static_cast<double>(kNoiseKinds - 1), .def = 0.0, .stepped = true, .unit = fx::ParamUnit::Choice,
 	 .names = kNoiseKindNames, .modulatable = true, .offsetsMayLeaveRange = false,
